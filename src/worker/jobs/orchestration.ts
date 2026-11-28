@@ -405,6 +405,9 @@ export const makeJobOrchestrator = (
                         ...(result.httpStatus === undefined
                             ? {}
                             : { httpStatus: result.httpStatus }),
+                        ...(result.retryAfterMs === undefined
+                            ? {}
+                            : { retryAfterMs: result.retryAfterMs }),
                     },
                 );
                 await repository.recordRefreshFailure({

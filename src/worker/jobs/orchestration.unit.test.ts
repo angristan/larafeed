@@ -276,6 +276,65 @@ describe('job orchestration', () => {
         });
     });
 
+    it('records the Retry-After delay of a failed refresh', async () => {
+        const log = vi
+            .spyOn(console, 'error')
+            .mockImplementation(() => undefined);
+        const recordRefreshFailure = vi.fn(async () => undefined);
+        const service = makeJobOrchestrator({
+            repository: repository({
+                claimRefreshJob: async ({ operationId, owner }) => ({
+                    type: 'claimed',
+                    claim: {
+                        jobId: 10,
+                        operationId,
+                        feedId: 20,
+                        trigger: 'scheduled',
+                        attemptCount: 1,
+                        maxAttempts: 5,
+                        leaseOwner: owner,
+                        leaseExpiresAt: 20_000,
+                    },
+                }),
+                loadFeedInput: async (claim) => ({
+                    ...claim,
+                    feedUrl: 'https://example.test/feed.xml',
+                    siteUrl: null,
+                    etag: null,
+                    lastModified: null,
+                    subscriptionFilters: [],
+                }),
+                recordRefreshFailure,
+            }),
+            queue: { send: async () => undefined },
+            processor: async () => ({
+                type: 'failure',
+                retryable: true,
+                retryAfterMs: 120_000,
+                errorClass: 'FeedHttpError',
+                errorMessage: 'Feed returned HTTP 429',
+                httpStatus: 429,
+            }),
+            now: () => 10_000,
+            generateId: async () => 1_000,
+            generateToken: async () => 'lease-owner',
+        });
+
+        await service.processQueueMessage({ operationId: 'rate-limited' });
+
+        expect(log).toHaveBeenCalledWith(
+            expect.objectContaining({
+                event: 'app.operation.failed',
+                'app.failure.http_status': 429,
+                'app.failure.retry_after_ms': 120_000,
+            }),
+        );
+        expect(recordRefreshFailure).toHaveBeenCalledWith(
+            expect.objectContaining({ retryAfterAt: 130_000 }),
+        );
+        log.mockRestore();
+    });
+
     it('returns individual ack retry and dead decisions without Queue globals', async () => {
         const service = makeJobOrchestrator({
             repository: repository({

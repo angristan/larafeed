@@ -43,6 +43,8 @@ export interface TelemetryFailure {
     readonly stage?: string;
     readonly retryable?: boolean;
     readonly httpStatus?: number;
+    /** Delay the server asked for with Retry-After, capped at 24 hours. */
+    readonly retryAfterMs?: number;
 }
 
 interface TraceOptions {
@@ -95,6 +97,7 @@ const failureAttributes = (failure: TelemetryFailure): TelemetryAttributes => ({
     'app.failure.stage': failure.stage,
     'app.failure.retryable': failure.retryable,
     'app.failure.http_status': failure.httpStatus,
+    'app.failure.retry_after_ms': failure.retryAfterMs,
 });
 
 const markFailure = (
