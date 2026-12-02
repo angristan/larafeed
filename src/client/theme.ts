@@ -27,59 +27,60 @@ const reading =
 const mono =
     '"SFMono-Regular", Consolas, "Liberation Mono", ui-monospace, monospace';
 
-// Neutral grays carry the interface. Each hue has one meaning, listed in
-// DESIGN.md: accent is unread (and the focus ring), rust is failure, sky is
-// a secondary chart series. Selection ("sage") is ink on a gray fill.
+// Warm paper and sand carry the interface. Each hue has one meaning, listed
+// in DESIGN.md: accent (terracotta) is unread and the focus ring, rust is
+// failure, sky is a secondary chart series. Primary actions are warm ink,
+// and selection ("sage") is ink on a sand fill.
 const colors = {
     light: {
-        canvas: '#f3f3f1',
-        paper: '#ffffff',
-        paperMuted: '#f3f3f1',
-        paperStrong: '#e7e7e4',
-        ink: '#1d1d1b',
-        muted: '#5b5b57',
-        subtle: '#64645f',
-        line: '#e2e2de',
-        lineStrong: '#c6c6c0',
-        accent: '#2456d3',
-        sage: '#1d1d1b',
-        sageSurface: '#e7e7e4',
-        sky: '#5b7488',
-        skySurface: '#e6ecf0',
-        rust: '#b3261e',
-        rustStrong: '#8c1d17',
-        rustSurface: '#fbe9e7',
-        panel: '#f3f3f1',
-        panelText: '#1d1d1b',
-        focus: '#2456d3',
-        chart1: '#8f8f89',
-        chart2: '#5b7488',
+        canvas: '#f1ede5',
+        paper: '#fffdf9',
+        paperMuted: '#f1ede5',
+        paperStrong: '#e6dfd3',
+        ink: '#29241f',
+        muted: '#625a52',
+        subtle: '#6b625a',
+        line: '#e4ddd1',
+        lineStrong: '#c6baab',
+        sky: '#55707b',
+        skySurface: '#e3ebec',
+        rust: '#a8382c',
+        rustStrong: '#842a21',
+        rustSurface: '#f8e6e1',
+        panel: '#f1ede5',
+        panelText: '#29241f',
+        chart1: '#958a7d',
+        chart2: '#55707b',
         chart3: '#c8860f',
+        accent: '#a64f31',
+        sage: '#29241f',
+        sageSurface: '#e6dfd3',
+        focus: '#a64f31',
     },
     dark: {
-        canvas: '#161615',
-        paper: '#1d1d1c',
-        paperMuted: '#161615',
-        paperStrong: '#2c2c2a',
-        ink: '#ececea',
-        muted: '#aeaea9',
-        subtle: '#a2a29d',
-        line: '#2f2f2d',
-        lineStrong: '#4a4a47',
-        accent: '#86a8ff',
-        sage: '#ececea',
-        sageSurface: '#2c2c2a',
-        sky: '#93abbd',
-        skySurface: '#22292e',
-        rust: '#ff8f84',
-        rustStrong: '#ffb3ab',
-        rustSurface: '#3a1f1c',
-        panel: '#252524',
-        panelText: '#ececea',
-        focus: '#86a8ff',
-        chart1: '#8a8a85',
-        chart2: '#93abbd',
+        canvas: '#171412',
+        paper: '#1f1b18',
+        paperMuted: '#171412',
+        paperStrong: '#2f2924',
+        ink: '#f2ebe1',
+        muted: '#b9ad9f',
+        subtle: '#aa9d8f',
+        line: '#352e28',
+        lineStrong: '#51473f',
+        sky: '#93b2bc',
+        skySurface: '#1d2a2e',
+        rust: '#f2917f',
+        rustStrong: '#ffb3a5',
+        rustSurface: '#3d221d',
+        panel: '#28231f',
+        panelText: '#f2ebe1',
+        chart1: '#8f8478',
+        chart2: '#93b2bc',
         chart3: '#e0a43a',
+        accent: '#e39272',
+        sage: '#f2ebe1',
+        sageSurface: '#2f2924',
+        focus: '#e39272',
     },
 } as const;
 
@@ -179,18 +180,33 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
     dark: semanticVariables(colors.dark),
 });
 
-// Accent blue: unread and the primary action.
-const blue = [
-    '#edf2ff',
-    '#dbe4ff',
-    '#b5c8fb',
-    '#8aa8f6',
-    '#6690f2',
-    '#4a78e6',
-    '#2f63dc',
-    '#2456d3',
-    '#1b46b0',
-    '#14378b',
+// Primary actions: warm ink. Light mode uses shade 7 (hover 8). Dark mode
+// uses shade 3 (hover 4), so those two shades are cream, out of order.
+const ink = [
+    '#f7f3ec',
+    '#ede7dd',
+    '#ddd5c8',
+    '#efe7db',
+    '#ddd3c5',
+    '#6b625a',
+    '#4f4741',
+    '#29241f',
+    '#1f1b17',
+    '#15120f',
+] as const;
+// Accent: unread marks and the focus ring. Shade 7 is --ds-accent in light
+// mode, shade 3 in dark mode.
+const terracotta = [
+    '#fbefe9',
+    '#f6ddd2',
+    '#ecbaa6',
+    '#e39272',
+    '#d97c5a',
+    '#c96a47',
+    '#b85d3c',
+    '#a64f31',
+    '#873f27',
+    '#68301e',
 ] as const;
 const slate = [
     '#f0f4f7',
@@ -241,16 +257,16 @@ const red = [
     '#4f130f',
 ] as const;
 const neutral = [
-    '#f8f8f7',
-    '#f3f3f1',
-    '#e7e7e4',
-    '#d2d2cd',
-    '#b4b4ae',
-    '#8f8f89',
-    '#64645f',
-    '#4b4b47',
-    '#333331',
-    '#1d1d1b',
+    '#fbf9f5',
+    '#f1ede5',
+    '#e6dfd3',
+    '#d3cabd',
+    '#b8ad9f',
+    '#958a7d',
+    '#6b625a',
+    '#4f4741',
+    '#36302b',
+    '#29241f',
 ] as const;
 
 const inputClassNames = {
@@ -268,14 +284,15 @@ const overlayClassNames = {
 };
 
 export const theme = createTheme({
-    primaryColor: 'blue',
+    primaryColor: 'ink',
     primaryShade: { light: 7, dark: 3 },
     autoContrast: true,
     luminanceThreshold: 0.45,
     black: colors.light.ink,
     white: colors.light.paper,
     colors: {
-        blue,
+        ink,
+        terracotta,
         green,
         red,
         orange: amber,
@@ -283,21 +300,21 @@ export const theme = createTheme({
         gray: neutral,
         // Older components ask for these names. They map onto the palette
         // above so no extra hue enters the interface.
-        sage: blue,
+        sage: ink,
         sky: slate,
         honey: amber,
         rust: red,
         dark: [
-            '#ececea',
-            '#c9c9c5',
-            '#aeaea9',
-            '#8a8a85',
-            '#4a4a47',
-            '#2f2f2d',
-            '#252524',
-            '#1d1d1c',
-            '#161615',
-            '#101010',
+            '#f2ebe1',
+            '#cfc4b6',
+            '#b9ad9f',
+            '#958a7d',
+            '#51473f',
+            '#352e28',
+            '#28231f',
+            '#1f1b18',
+            '#171412',
+            '#110f0d',
         ],
     },
     fontFamily: sans,
@@ -349,7 +366,7 @@ export const theme = createTheme({
         Button: Button.extend({
             defaultProps: { radius: 'sm' },
             // Quiet buttons without an explicit color are ink. The accent
-            // stays for unread and the one primary action (DESIGN.md).
+            // is only for unread (DESIGN.md).
             vars: (_theme, props) =>
                 props.color === undefined &&
                 (props.variant === 'light' || props.variant === 'subtle')

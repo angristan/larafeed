@@ -34,6 +34,13 @@
     background: var(--button-hover);
 }
 
+/* Mantine picks filled text color from the light-mode shade only. Dark mode
+   fills with light shades (primaryShade.dark is 3), so the text is paper. */
+:global([data-mantine-color-scheme='dark'])
+    .buttonRoot[data-variant='filled']:not(:disabled, [data-disabled]) {
+    color: var(--ds-paper);
+}
+
 /* Subtle and light buttons are quiet: no border, a tint only on hover. */
 .buttonRoot[data-variant='subtle'],
 .buttonRoot[data-variant='light'] {
