@@ -22,59 +22,58 @@ import classes from './theme.module.css';
 
 const sans =
     'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+const reading =
+    'Charter, "Iowan Old Style", "Palatino Linotype", Georgia, serif';
 const mono =
     '"SFMono-Regular", Consolas, "Liberation Mono", ui-monospace, monospace';
 
+// Neutral grays carry the interface. Each hue has one meaning, listed in
+// DESIGN.md: accent is unread (and the focus ring), rust is failure, sky is
+// a secondary chart series. Selection ("sage") is ink on a gray fill.
 const colors = {
     light: {
-        canvas: '#ebe7df',
-        paper: '#fffdf8',
-        paperMuted: '#f4efe7',
-        paperStrong: '#e2dacf',
-        ink: '#29241f',
-        muted: '#655d55',
-        // 4.8:1 on the canvas and 5.9:1 on paper. The previous #766d64 was
-        // 4.1:1 on the canvas, below the WCAG AA minimum for body text.
-        subtle: '#6b625a',
-        line: '#d3c8ba',
-        lineStrong: '#897b6e',
-        accent: '#c87352',
-        accentBorder: '#824630',
-        sage: '#0c746f',
-        sageSurface: '#d9ece7',
-        sky: '#476f7c',
-        skySurface: '#dce9eb',
-        rust: '#aa4437',
-        rustStrong: '#803229',
-        rustSurface: '#f4ddd6',
-        panel: '#302722',
-        panelText: '#f7eee2',
-        focus: '#0c746f',
-        shadow: 'rgba(59, 45, 35, 0.2)',
+        canvas: '#f3f3f1',
+        paper: '#ffffff',
+        paperMuted: '#f3f3f1',
+        paperStrong: '#e7e7e4',
+        ink: '#1d1d1b',
+        muted: '#5b5b57',
+        subtle: '#64645f',
+        line: '#e2e2de',
+        lineStrong: '#c6c6c0',
+        accent: '#2456d3',
+        sage: '#1d1d1b',
+        sageSurface: '#e7e7e4',
+        sky: '#5b7488',
+        skySurface: '#e6ecf0',
+        rust: '#b3261e',
+        rustStrong: '#8c1d17',
+        rustSurface: '#fbe9e7',
+        panel: '#f3f3f1',
+        panelText: '#1d1d1b',
+        focus: '#2456d3',
     },
     dark: {
-        canvas: '#151210',
-        paper: '#211d1a',
-        paperMuted: '#191614',
-        paperStrong: '#342c26',
-        ink: '#f5ecdf',
-        muted: '#cbbdaf',
-        subtle: '#aa9a8b',
-        line: '#493f37',
-        lineStrong: '#78685b',
-        accent: '#e18a68',
-        accentBorder: '#aa5d40',
-        sage: '#6bc4b9',
-        sageSurface: '#1b3733',
-        sky: '#91b8c3',
-        skySurface: '#1b3035',
-        rust: '#f08a76',
-        rustStrong: '#ffae99',
-        rustSurface: '#42251f',
-        panel: '#0b0908',
-        panelText: '#f5ecdf',
-        focus: '#6bc4b9',
-        shadow: 'rgba(0, 0, 0, 0.48)',
+        canvas: '#161615',
+        paper: '#1d1d1c',
+        paperMuted: '#161615',
+        paperStrong: '#2c2c2a',
+        ink: '#ececea',
+        muted: '#aeaea9',
+        subtle: '#a2a29d',
+        line: '#2f2f2d',
+        lineStrong: '#4a4a47',
+        accent: '#86a8ff',
+        sage: '#ececea',
+        sageSurface: '#2c2c2a',
+        sky: '#93abbd',
+        skySurface: '#22292e',
+        rust: '#ff8f84',
+        rustStrong: '#ffb3ab',
+        rustSurface: '#3a1f1c',
+        panel: '#252524',
+        panelText: '#ececea',
+        focus: '#86a8ff',
     },
 } as const;
 
@@ -82,48 +81,45 @@ type SemanticPalette = {
     [Key in keyof (typeof colors)['light']]: string;
 };
 
-const semanticVariables = (
-    palette: SemanticPalette,
-    scheme: 'light' | 'dark',
-) => {
-    const dark = scheme === 'dark';
-    return {
-        '--ds-canvas': palette.canvas,
-        '--ds-paper': palette.paper,
-        '--ds-paper-muted': palette.paperMuted,
-        '--ds-paper-strong': palette.paperStrong,
-        '--ds-ink': palette.ink,
-        '--ds-muted': palette.muted,
-        // Mantine's c="dimmed" defaults to gray.6, which is too light on
-        // the canvas. Use the muted ink instead in both color schemes.
-        '--mantine-color-dimmed': palette.muted,
-        '--ds-subtle': palette.subtle,
-        '--ds-line': palette.line,
-        '--ds-line-strong': palette.lineStrong,
-        '--ds-accent': palette.accent,
-        '--ds-accent-border': palette.accentBorder,
-        '--ds-accent-surface': `color-mix(in srgb, ${palette.accent} 14%, ${palette.paper})`,
-        '--ds-sage': palette.sage,
-        '--ds-sage-surface': palette.sageSurface,
-        '--ds-sky': palette.sky,
-        '--ds-sky-surface': palette.skySurface,
-        '--ds-rust': palette.rust,
-        '--ds-rust-strong': palette.rustStrong,
-        '--ds-rust-surface': palette.rustSurface,
-        '--ds-panel': palette.panel,
-        '--ds-panel-text': palette.panelText,
-        '--ds-focus': palette.focus,
-        '--ds-shadow-color': palette.shadow,
-        '--ds-glass-overlay': `color-mix(in srgb, ${palette.paper} ${dark ? 88 : 86}%, transparent)`,
-        '--ds-glass-line': dark
-            ? `color-mix(in srgb, ${palette.ink} 20%, transparent)`
-            : `color-mix(in srgb, ${palette.lineStrong} 56%, transparent)`,
-    };
-};
+const semanticVariables = (palette: SemanticPalette) => ({
+    '--ds-canvas': palette.canvas,
+    '--ds-paper': palette.paper,
+    '--ds-paper-muted': palette.paperMuted,
+    '--ds-paper-strong': palette.paperStrong,
+    '--ds-ink': palette.ink,
+    '--ds-muted': palette.muted,
+    // Mantine's c="dimmed" defaults to gray.6, which is too light on the
+    // canvas. Use the muted ink instead in both color schemes.
+    '--mantine-color-dimmed': palette.muted,
+    '--ds-subtle': palette.subtle,
+    '--ds-line': palette.line,
+    '--ds-line-strong': palette.lineStrong,
+    '--ds-accent': palette.accent,
+    '--ds-accent-border': palette.accent,
+    '--ds-accent-surface': `color-mix(in srgb, ${palette.accent} 10%, ${palette.paper})`,
+    '--ds-sage': palette.sage,
+    '--ds-sage-surface': palette.sageSurface,
+    '--ds-sky': palette.sky,
+    '--ds-sky-surface': palette.skySurface,
+    '--ds-rust': palette.rust,
+    '--ds-rust-strong': palette.rustStrong,
+    '--ds-rust-surface': palette.rustSurface,
+    '--ds-panel': palette.panel,
+    '--ds-panel-text': palette.panelText,
+    '--ds-focus': palette.focus,
+    // Older screens still read the glass tokens. They resolve to a plain
+    // surface and line, so no screen draws blur or translucency.
+    '--ds-glass-overlay': palette.paper,
+    '--ds-glass-line': palette.line,
+});
+
+const flat = 'none';
+const radius = '4px';
 
 export const cssVariablesResolver: CSSVariablesResolver = () => ({
     variables: {
         '--ds-font-sans': sans,
+        '--ds-font-reading': reading,
         '--ds-font-mono': mono,
         '--ds-space-1': '4px',
         '--ds-space-2': '8px',
@@ -132,111 +128,118 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
         '--ds-space-5': '24px',
         '--ds-space-6': '34px',
         '--ds-space-7': '48px',
-        '--ds-radius-xs': '3px',
-        '--ds-radius-sm': '6px',
-        '--ds-radius-md': '10px',
-        '--ds-radius-lg': '14px',
-        '--ds-radius-xl': '18px',
+        // One control radius. The scale names stay so older CSS keeps
+        // working; they all resolve to it.
+        '--ds-radius-xs': radius,
+        '--ds-radius-sm': radius,
+        '--ds-radius-md': radius,
+        '--ds-radius-lg': radius,
+        '--ds-radius-xl': radius,
         '--ds-motion-fast': '120ms',
         '--ds-motion-standard': '180ms',
         '--ds-motion-slow': '240ms',
         '--ds-motion-easing': 'cubic-bezier(0.2, 0, 0, 1)',
-        '--ds-font-size-metric': '1.5rem',
-        '--ds-prose-width': '760px',
+        '--ds-font-size-metric': '1.25rem',
+        '--ds-prose-width': '42rem',
         '--ds-content-width': '1000px',
         '--ds-shell-width': '1460px',
-        '--ds-on-accent': '#21140f',
-        '--ds-glass-blur': '26px',
-        '--ds-glass-saturate': '1.28',
-        '--ds-surface-inset': 'var(--ds-paper-muted)',
+        '--ds-on-accent': '#ffffff',
+        '--ds-glass-blur': '0px',
+        '--ds-glass-saturate': '1',
+        '--ds-surface-inset': 'var(--ds-paper)',
         '--ds-surface-work': 'var(--ds-paper)',
-        '--ds-surface-work-header':
-            'color-mix(in srgb, var(--ds-paper-muted) 88%, var(--ds-paper))',
-        '--ds-work-line':
-            'color-mix(in srgb, var(--ds-line-strong) 72%, var(--ds-line))',
-        '--ds-shadow-inset':
-            'inset 0 1px 2px color-mix(in srgb, var(--ds-ink) 9%, transparent)',
-        '--ds-shadow-work':
-            '0 1px 2px color-mix(in srgb, var(--ds-ink) 8%, transparent)',
-        '--ds-shadow-control':
-            '0 8px 18px -14px color-mix(in srgb, var(--ds-ink) 50%, transparent)',
-        '--ds-shadow-control-hover':
-            '0 12px 24px -16px color-mix(in srgb, var(--ds-ink) 58%, transparent)',
-        '--ds-shadow-xs': '2px 2px 0 var(--ds-shadow-color)',
-        '--ds-shadow-sm':
-            '0 8px 18px -14px color-mix(in srgb, var(--ds-ink) 42%, transparent)',
-        '--ds-shadow-md':
-            '0 18px 40px -28px color-mix(in srgb, var(--ds-ink) 46%, transparent)',
-        '--ds-shadow-lg':
-            '0 24px 58px -30px color-mix(in srgb, var(--ds-ink) 52%, transparent)',
-        '--ds-shadow-xl':
-            '0 30px 72px -34px color-mix(in srgb, var(--ds-ink) 58%, transparent)',
+        '--ds-surface-work-header': 'var(--ds-paper-muted)',
+        '--ds-work-line': 'var(--ds-line)',
+        // Only floating layers (menus, popovers, dialogs) cast a shadow.
+        // The other shadow names stay for older CSS and draw nothing.
         '--ds-shadow-float':
-            '0 24px 56px -28px color-mix(in srgb, var(--ds-ink) 58%, transparent)',
+            '0 10px 30px -12px color-mix(in srgb, var(--ds-ink) 30%, transparent), 0 0 0 1px var(--ds-line)',
+        '--ds-shadow-inset': flat,
+        '--ds-shadow-work': flat,
+        '--ds-shadow-control': flat,
+        '--ds-shadow-control-hover': flat,
+        '--ds-shadow-xs': flat,
+        '--ds-shadow-sm': flat,
+        '--ds-shadow-md': 'var(--ds-shadow-float)',
+        '--ds-shadow-lg': 'var(--ds-shadow-float)',
+        '--ds-shadow-xl': 'var(--ds-shadow-float)',
     },
-    light: semanticVariables(colors.light, 'light'),
-    dark: semanticVariables(colors.dark, 'dark'),
+    light: semanticVariables(colors.light),
+    dark: semanticVariables(colors.dark),
 });
 
-const sage = [
-    '#ecf8f5',
-    '#d9ece7',
-    '#b5ddd5',
-    '#87c8bd',
-    '#58aea4',
-    '#319188',
-    '#187b75',
-    '#126d69',
-    '#105754',
-    '#0e4543',
+// Accent blue: unread and the primary action.
+const blue = [
+    '#edf2ff',
+    '#dbe4ff',
+    '#b5c8fb',
+    '#8aa8f6',
+    '#6690f2',
+    '#4a78e6',
+    '#2f63dc',
+    '#2456d3',
+    '#1b46b0',
+    '#14378b',
 ] as const;
-const sky = [
-    '#f0f7f8',
-    '#dce9eb',
-    '#bfd8de',
-    '#99c0ca',
-    '#73a7b4',
-    '#588d9c',
-    '#416c7b',
-    '#345866',
-    '#2b4853',
-    '#243a43',
+const slate = [
+    '#f0f4f7',
+    '#e6ecf0',
+    '#c9d5de',
+    '#a9bccb',
+    '#8aa3b6',
+    '#6f8ca2',
+    '#5b7488',
+    '#4a5f70',
+    '#3b4c59',
+    '#2d3a44',
 ] as const;
-const honey = [
-    '#fbf1ec',
-    '#f5dfd5',
-    '#ebc3b1',
-    '#dfa288',
-    '#d08362',
-    '#bd6b49',
-    '#a7593b',
-    '#8d4c35',
-    '#75432f',
-    '#5f3729',
+const green = [
+    '#eaf7ee',
+    '#d3eedb',
+    '#a6dcb6',
+    '#76c98f',
+    '#4fb46e',
+    '#36a05a',
+    '#2a8a4b',
+    '#21743e',
+    '#1a5d32',
+    '#134726',
 ] as const;
-const rust = [
-    '#fff3ed',
-    '#fbe2d6',
-    '#f3c1aa',
-    '#e99b79',
-    '#de7952',
-    '#c85f3d',
-    '#a94b31',
-    '#873d2b',
-    '#6d3327',
-    '#572b23',
+const amber = [
+    '#fff6e5',
+    '#feebc6',
+    '#fbd68c',
+    '#f6bd51',
+    '#eea72a',
+    '#d98f12',
+    '#b5740c',
+    '#8f5b0b',
+    '#6e460c',
+    '#51340b',
 ] as const;
-const warmGray = [
-    '#faf8f4',
-    '#f1ede7',
-    '#e2dbd2',
-    '#cfc4b8',
-    '#b5a79a',
-    '#96877a',
-    '#6b625a',
-    '#5c534c',
-    '#3e3732',
-    '#27221e',
+const red = [
+    '#fdeeec',
+    '#fbe9e7',
+    '#f5c2bd',
+    '#ec958d',
+    '#e06a60',
+    '#d0453b',
+    '#b3261e',
+    '#8c1d17',
+    '#6c1813',
+    '#4f130f',
+] as const;
+const neutral = [
+    '#f8f8f7',
+    '#f3f3f1',
+    '#e7e7e4',
+    '#d2d2cd',
+    '#b4b4ae',
+    '#8f8f89',
+    '#64645f',
+    '#4b4b47',
+    '#333331',
+    '#1d1d1b',
 ] as const;
 
 const inputClassNames = {
@@ -254,42 +257,44 @@ const overlayClassNames = {
 };
 
 export const theme = createTheme({
-    primaryColor: 'sage',
-    primaryShade: { light: 7, dark: 4 },
+    primaryColor: 'blue',
+    primaryShade: { light: 7, dark: 3 },
     autoContrast: true,
     luminanceThreshold: 0.45,
     black: colors.light.ink,
     white: colors.light.paper,
     colors: {
-        sage,
-        sky,
-        honey,
-        rust,
-        blue: sky,
-        green: sage,
-        orange: honey,
-        red: rust,
-        gray: warmGray,
+        blue,
+        green,
+        red,
+        orange: amber,
+        yellow: amber,
+        gray: neutral,
+        // Older components ask for these names. They map onto the palette
+        // above so no extra hue enters the interface.
+        sage: blue,
+        sky: slate,
+        honey: amber,
+        rust: red,
         dark: [
-            '#f4e4ce',
-            '#dfcdb9',
-            '#cdb9a5',
-            '#ad9988',
-            '#755c4d',
-            '#49392f',
-            '#33251f',
-            '#211a17',
-            '#1b1614',
-            '#13100f',
+            '#ececea',
+            '#c9c9c5',
+            '#aeaea9',
+            '#8a8a85',
+            '#4a4a47',
+            '#2f2f2d',
+            '#252524',
+            '#1d1d1c',
+            '#161615',
+            '#101010',
         ],
     },
     fontFamily: sans,
     fontFamilyMonospace: mono,
     // One short type scale for the app chrome: 12px (xs) is the floor for
     // labels, badges and meta text, 14px (sm) is body and control text,
-    // 16px (md) is a section heading, 20px (xl) is a page heading and
-    // --ds-font-size-metric is a headline number. Article text in the
-    // reader keeps its own reading sizes.
+    // 16px (md) is a section heading, 20px (xl) is a page heading. Article
+    // text in the reader keeps its own reading sizes.
     fontSizes: {
         xs: '0.75rem',
         sm: '0.875rem',
@@ -299,7 +304,7 @@ export const theme = createTheme({
     },
     headings: {
         fontFamily: sans,
-        fontWeight: '650',
+        fontWeight: '600',
         textWrap: 'balance',
         sizes: {
             h1: { fontSize: '1.25rem', lineHeight: '1.3' },
@@ -310,8 +315,8 @@ export const theme = createTheme({
             h6: { fontSize: '0.75rem', lineHeight: '1.4' },
         },
     },
-    defaultRadius: 'md',
-    radius: { xs: '3px', sm: '6px', md: '10px', lg: '14px', xl: '18px' },
+    defaultRadius: 'sm',
+    radius: { xs: radius, sm: radius, md: radius, lg: radius, xl: radius },
     spacing: { xs: '8px', sm: '12px', md: '18px', lg: '24px', xl: '34px' },
     breakpoints: {
         xs: '30em',
@@ -321,17 +326,24 @@ export const theme = createTheme({
         xl: '90em',
     },
     shadows: {
-        xs: 'var(--ds-shadow-xs)',
-        sm: 'var(--ds-shadow-sm)',
-        md: 'var(--ds-shadow-md)',
-        lg: 'var(--ds-shadow-lg)',
-        xl: 'var(--ds-shadow-xl)',
+        xs: flat,
+        sm: flat,
+        md: 'var(--ds-shadow-float)',
+        lg: 'var(--ds-shadow-float)',
+        xl: 'var(--ds-shadow-float)',
     },
     respectReducedMotion: true,
     cursorType: 'pointer',
     components: {
         Button: Button.extend({
-            defaultProps: { radius: 'md' },
+            defaultProps: { radius: 'sm' },
+            // Quiet buttons without an explicit color are ink. The accent
+            // stays for unread and the one primary action (DESIGN.md).
+            vars: (_theme, props) =>
+                props.color === undefined &&
+                (props.variant === 'light' || props.variant === 'subtle')
+                    ? { root: { '--button-color': 'var(--ds-ink)' } }
+                    : { root: {} },
             classNames: {
                 root: classes.buttonRoot,
                 label: classes.buttonLabel,
@@ -339,11 +351,11 @@ export const theme = createTheme({
             },
         }),
         ActionIcon: ActionIcon.extend({
-            defaultProps: { radius: 'md' },
+            defaultProps: { radius: 'sm' },
             classNames: { root: classes.actionIconRoot },
         }),
         SegmentedControl: SegmentedControl.extend({
-            defaultProps: { radius: 'md', withItemsBorders: false },
+            defaultProps: { radius: 'sm', withItemsBorders: false },
             classNames: {
                 root: classes.segmentedRoot,
                 label: classes.segmentedLabel,
@@ -351,11 +363,11 @@ export const theme = createTheme({
             },
         }),
         Paper: Paper.extend({
-            defaultProps: { radius: 'lg' },
+            defaultProps: { radius: 'sm' },
             classNames: { root: classes.paperRoot },
         }),
         Alert: Alert.extend({
-            defaultProps: { radius: 'md', variant: 'light' },
+            defaultProps: { radius: 'sm', variant: 'light' },
             classNames: {
                 root: classes.alertRoot,
                 title: classes.alertTitle,

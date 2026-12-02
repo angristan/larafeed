@@ -261,11 +261,12 @@ export function ApplicationPage({
 
     return (
         <AppShell
-            header={{ height: { base: 72, sm: 0 } }}
+            header={{ height: { base: 52, sm: 0 } }}
             navbar={{
                 width: {
                     base: 'min(88vw, 320px)',
-                    sm: hasSidebar ? 364 : 88,
+                    // 56px rail + 1px line, plus the context pane.
+                    sm: hasSidebar ? 337 : 57,
                 },
                 breakpoint: 'sm',
                 collapsed: { mobile: !hasSidebar || !navbarOpened },

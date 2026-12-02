@@ -9,9 +9,10 @@
 
 .sectionLabel {
     display: block;
-    padding: var(--ds-space-2) var(--ds-space-4) var(--ds-space-1);
+    padding: var(--ds-space-3) var(--ds-space-4) var(--ds-space-1);
+    color: var(--ds-subtle);
     font-size: var(--mantine-font-size-xs);
-    font-weight: 700;
+    font-weight: 600;
 }
 
 .mainLinks {
@@ -40,24 +41,20 @@
     min-height: 32px;
     align-items: center;
     padding: 3px var(--ds-space-2);
-    border: 1px solid transparent;
+    border: 0;
     border-radius: var(--ds-radius-sm);
-    color: var(--ds-muted);
-    font-size: var(--mantine-font-size-xs);
-    font-weight: 650;
+    color: var(--ds-ink);
+    font-size: var(--mantine-font-size-sm);
+    font-weight: 400;
     text-decoration: none;
-    transform-origin: center;
     transition:
-        transform var(--ds-motion-fast) var(--ds-motion-easing),
         color var(--ds-motion-fast) var(--ds-motion-easing),
-        border-color var(--ds-motion-fast) var(--ds-motion-easing),
-        background-color var(--ds-motion-fast) var(--ds-motion-easing),
-        box-shadow var(--ds-motion-fast) var(--ds-motion-easing);
+        background-color var(--ds-motion-fast) var(--ds-motion-easing);
 }
 
 .mainLink:hover {
     color: var(--ds-ink);
-    background: color-mix(in srgb, var(--ds-paper-strong) 58%, transparent);
+    background: var(--ds-paper-strong);
 }
 
 .mainLink:focus-visible,
@@ -86,7 +83,7 @@
     width: 16px;
     height: 16px;
     flex: 0 0 auto;
-    color: var(--ds-subtle);
+    color: var(--ds-muted);
 }
 
 .mainLinkBadge {
@@ -99,13 +96,16 @@
     color: var(--ds-subtle);
     background: transparent;
     pointer-events: none;
+    font-size: var(--mantine-font-size-xs);
+    font-weight: 400;
     font-variant-numeric: tabular-nums;
 }
 
+/* The unread count is the one number in the accent color. */
 .mainLinkBadge[data-variant='filled'] {
-    border-color: var(--ds-sage);
-    color: var(--ds-paper);
-    background: var(--ds-sage);
+    border-color: transparent;
+    color: var(--ds-accent);
+    background: transparent;
 }
 
 .feedMenuIcon {
@@ -170,22 +170,12 @@
 }
 
 .managementMenuTarget:hover,
-.managementControl:hover .managementMenuTarget {
-    border-color: color-mix(in srgb, var(--ds-sage) 52%, var(--ds-line)) !important;
-    color: var(--ds-sage) !important;
-    background: var(--ds-sage-surface) !important;
-}
-
-.managementMenuTarget:focus-visible {
-    color: var(--ds-sage) !important;
-    background: color-mix(in srgb, var(--ds-sage-surface) 54%, transparent) !important;
-}
-
+.managementControl:hover .managementMenuTarget,
+.managementMenuTarget:focus-visible,
 .managementMenuTarget[data-expanded],
 .managementMenuTarget[aria-expanded='true'] {
-    border-color: color-mix(in srgb, var(--ds-sage) 24%, transparent) !important;
-    color: var(--ds-sage) !important;
-    background: color-mix(in srgb, var(--ds-sage-surface) 68%, transparent) !important;
+    color: var(--ds-ink) !important;
+    background: var(--ds-paper-strong) !important;
 }
 
 .feedRow:hover .managementCount,
@@ -203,18 +193,15 @@
     width: 100%;
     min-height: 32px;
     align-items: center;
-    border: 1px solid transparent;
+    border: 0;
     border-radius: var(--ds-radius-sm);
-    transition:
-        color var(--ds-motion-fast) var(--ds-motion-easing),
-        border-color var(--ds-motion-fast) var(--ds-motion-easing),
-        background-color var(--ds-motion-fast) var(--ds-motion-easing),
-        box-shadow var(--ds-motion-fast) var(--ds-motion-easing);
+    transition: background-color var(--ds-motion-fast)
+        var(--ds-motion-easing);
 }
 
 .categoryRow:hover {
     color: var(--ds-ink);
-    background: color-mix(in srgb, var(--ds-paper-strong) 58%, transparent);
+    background: var(--ds-paper-strong);
 }
 
 .categoryNavigation,
@@ -228,7 +215,8 @@
     color: inherit;
     background: transparent;
     box-shadow: none;
-    font-size: var(--mantine-font-size-xs);
+    font-size: var(--mantine-font-size-sm);
+    font-weight: 600;
     transform: none;
 }
 
@@ -250,7 +238,7 @@
 
 .categoryDisclosure:hover,
 .categoryDisclosure:focus-visible {
-    background: color-mix(in srgb, var(--ds-paper-strong) 58%, transparent) !important;
+    background: var(--ds-paper-strong) !important;
     transform: none;
 }
 
@@ -260,22 +248,22 @@
     transform: rotate(90deg);
 }
 
+/* Category names are group headings: the one 600 weight in the list. */
+.categoryNavigation :global(.mantine-NavLink-label) {
+    font-weight: 600;
+}
+
 .categoryFeeds {
     display: grid;
     min-width: 0;
     grid-template-columns: minmax(0, 1fr);
     gap: 1px;
-    padding-left: 8px;
-    margin-left: 11px;
-    border-left: 1px solid color-mix(in srgb, var(--ds-line) 72%, transparent);
 }
 
-/* The virtualized library renders feed rows one by one, so each row carries
-   the indent and guide line the category container used to draw. */
+/* Feeds line up under their category name; spacing alone shows the
+   nesting, so there is no guide line. */
 .virtualFeedRow {
-    padding-left: 8px;
-    margin-left: 11px;
-    border-left: 1px solid color-mix(in srgb, var(--ds-line) 72%, transparent);
+    padding-left: 0;
 }
 
 .virtualFeedRow .collectionLink {
@@ -293,38 +281,32 @@
 .collectionLink {
     display: block;
     min-width: 0;
-    min-height: 28px;
-    padding: 1px 4px;
-    border: 1px solid transparent;
+    min-height: 30px;
+    padding: 4px 4px 4px var(--ds-space-2);
+    border: 0;
     border-radius: var(--ds-radius-sm);
-    color: var(--ds-muted);
-    font-size: var(--mantine-font-size-xs);
-    font-weight: 600;
-    line-height: 1.2;
+    color: var(--ds-ink);
+    font-size: var(--mantine-font-size-sm);
+    font-weight: 400;
+    line-height: 1.3;
     text-decoration: none;
-    transition:
-        color var(--ds-motion-fast) var(--ds-motion-easing),
-        border-color var(--ds-motion-fast) var(--ds-motion-easing),
-        background-color var(--ds-motion-fast) var(--ds-motion-easing),
-        box-shadow var(--ds-motion-fast) var(--ds-motion-easing);
+    transition: background-color var(--ds-motion-fast)
+        var(--ds-motion-easing);
 }
 
 .collectionLink:hover {
     color: var(--ds-ink);
-    background: color-mix(in srgb, var(--ds-paper-strong) 58%, transparent);
+    background: var(--ds-paper-strong);
 }
 
-.activeFeed {
-    border-color: color-mix(in srgb, var(--ds-sage) 34%, var(--ds-line));
+.activeFeed,
+.activeFeed:hover {
     color: var(--ds-sage);
     background: var(--ds-sage-surface);
 }
 
-.categoryRow.activeFeed,
-.collectionLink.activeFeed {
-    border-color: transparent;
-    color: var(--ds-sage);
-    background: color-mix(in srgb, var(--ds-sage-surface) 72%, transparent);
+.collectionLink.activeFeed .feedName {
+    font-weight: 600;
 }
 
 .feedRow {
@@ -354,23 +336,34 @@
     display: flex;
     min-width: 0;
     flex: 1;
-    align-items: center;
-    gap: 9px;
+    align-items: flex-start;
+    gap: var(--ds-space-2);
 }
 
-/* Keeps the favicon badge box tight around the icon so the dot sits on its
-   corner and the icon never shrinks next to long feed names. */
-.feedFailureIndicator {
-    display: inline-flex;
-    flex-shrink: 0;
+.feedRowLeft > :first-child {
+    flex: 0 0 auto;
+    margin-top: 2px;
 }
 
-.feedName {
+.feedLabel {
+    display: grid;
     min-width: 0;
     flex: 1;
+}
+
+.feedName,
+.feedHealth {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+/* A feed whose last refresh failed says why under its name (DESIGN.md). */
+.feedHealth {
+    color: var(--ds-rust);
+    font-size: var(--mantine-font-size-xs);
+    line-height: 1.35;
 }
 
 .managementMenuDropdown {
@@ -389,7 +382,7 @@
 .managementMenuItem:hover,
 .managementMenuItem[data-hovered] {
     color: var(--ds-ink);
-    background: color-mix(in srgb, var(--ds-sage-surface) 58%, transparent);
+    background: var(--ds-paper-strong);
 }
 
 .managementMenuItem[data-color='red']:hover,
@@ -401,12 +394,6 @@
 .managementMenuLabel {
     padding: 6px 9px 4px;
     font-size: var(--mantine-font-size-xs);
-}
-
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-    .mainLink:hover:not(:active) {
-        transform: translateY(-1px);
-    }
 }
 
 @media (hover: none), (pointer: coarse) {

@@ -20,7 +20,6 @@
     gap: 0;
     padding: 0;
     overflow: hidden;
-    border-left: 1px solid var(--ds-work-line);
     background: var(--ds-paper);
 }
 
@@ -92,13 +91,8 @@
     right: 0;
     left: 0;
     overflow: hidden;
-    isolation: isolate;
-    border-bottom: 1px solid var(--ds-glass-line);
-    background: var(--ds-glass-overlay) !important;
-    box-shadow: 0 12px 24px -20px
-        color-mix(in srgb, var(--ds-ink) 36%, transparent);
-    backdrop-filter: blur(var(--ds-glass-blur))
-        saturate(var(--ds-glass-saturate));
+    border-bottom: 1px solid var(--ds-line);
+    background: var(--ds-paper) !important;
 }
 
 /* 55px content + the 1px border on .detailToolbar totals 56px, matching
@@ -133,15 +127,14 @@
 .entryActions :global(.mantine-ActionIcon-root) {
     flex: 0 0 auto;
     border-color: transparent;
+    color: var(--ds-muted);
     background: transparent;
-    box-shadow: none;
-    backdrop-filter: none;
 }
 
 .accessActions :global(.mantine-ActionIcon-root):hover,
 .entryActions :global(.mantine-ActionIcon-root):hover {
-    border-color: color-mix(in srgb, var(--ds-line-strong) 48%, transparent);
-    background: color-mix(in srgb, var(--ds-paper) 48%, transparent);
+    color: var(--ds-ink);
+    background: var(--ds-paper-strong);
 }
 
 .toolbarDivider {
@@ -149,25 +142,14 @@
     height: 18px;
     flex: 0 0 auto;
     margin-inline: var(--ds-space-2);
-    background: color-mix(in srgb, var(--ds-line-strong) 44%, transparent);
+    background: var(--ds-line);
 }
 
-.detailToolbar .fullToggle[data-full-article] {
-    border-color: color-mix(
-        in srgb,
-        var(--mantine-primary-color-filled) 72%,
-        var(--ds-ink)
-    );
-    color: var(--mantine-primary-color-contrast, var(--ds-paper));
-    background: var(--mantine-primary-color-filled);
-}
-
+/* A pressed toggle reads as selected: ink on the gray fill. */
+.detailToolbar .fullToggle[data-full-article],
 .detailToolbar .fullToggle[data-full-article]:hover {
-    background: color-mix(
-        in srgb,
-        var(--mantine-primary-color-filled) 88%,
-        var(--ds-ink)
-    );
+    color: var(--ds-sage);
+    background: var(--ds-sage-surface);
 }
 
 .sidebarScroll,
@@ -220,6 +202,10 @@
     background: var(--ds-paper);
 }
 
+.emptyDetail svg {
+    display: none;
+}
+
 .entryList {
     position: relative;
     display: flex;
@@ -241,28 +227,11 @@
     min-height: 56px;
     align-items: center;
     justify-content: space-between;
-    padding: var(--ds-space-2) var(--ds-space-4);
+    padding: var(--ds-space-2) var(--ds-space-3) var(--ds-space-2)
+        var(--ds-space-4);
     overflow: hidden;
-    isolation: isolate;
-    border-bottom: 1px solid var(--ds-glass-line);
-    background: transparent;
-    box-shadow: 0 12px 24px -20px
-        color-mix(in srgb, var(--ds-ink) 36%, transparent);
-}
-
-.listHeader::before {
-    position: absolute;
-    z-index: 0;
-    inset: 0;
-    background: var(--ds-glass-overlay);
-    backdrop-filter: blur(16px) saturate(var(--ds-glass-saturate));
-    content: '';
-    pointer-events: none;
-}
-
-.listHeader > * {
-    position: relative;
-    z-index: 1;
+    border-bottom: 1px solid var(--ds-line);
+    background: var(--ds-paper);
 }
 
 .listHeaderCopy {
@@ -300,38 +269,17 @@
 }
 
 .entryItem + .entryItem {
-    border-top: 1px solid
-        color-mix(in srgb, var(--ds-line) 68%, transparent);
-}
-
-/* Rows rise in when the scope changes or entries first load. The list is
-   virtualized: the <li> carries the virtualizer's positioning transform, so
-   the animation must run on the inner link — a transform keyframe on the
-   <li> would override it and drop rows at the top of the list. Only rows
-   present when the scope loaded get .rowEnter; rows mounted later by
-   scrolling must not animate, or the stagger delay holds them at opacity 0
-   and fast scrolling flashes blank rows. */
-.rowEnter .entry {
-    animation: entry-in var(--ds-motion-standard) var(--ds-motion-easing)
-        both;
-    animation-delay: var(--entry-enter-delay, 0ms);
-}
-
-@keyframes entry-in {
-    from {
-        opacity: 0;
-        transform: translateY(5px);
-    }
+    border-top: 1px solid var(--ds-line);
 }
 
 .entry {
     position: relative;
     display: grid;
     min-height: 64px;
-    grid-template-columns: 12px minmax(0, 1fr);
-    gap: var(--ds-space-3);
+    grid-template-columns: 8px minmax(0, 1fr);
+    gap: 10px;
     align-items: stretch;
-    padding: 10px var(--ds-space-4) 10px var(--ds-space-3);
+    padding: 10px var(--ds-space-4) 11px 10px;
     scroll-margin-block-start: 57px;
     color: var(--ds-ink);
     text-decoration: none;
@@ -352,7 +300,7 @@
 }
 
 .entry:hover {
-    background: color-mix(in srgb, var(--ds-paper-strong) 52%, var(--ds-paper));
+    background: var(--ds-paper-muted);
 }
 
 .entry:focus-visible {
@@ -361,47 +309,34 @@
     outline-offset: -3px;
 }
 
-.activeEntry {
-    color: var(--ds-ink);
-    background: color-mix(in srgb, var(--ds-sage-surface) 78%, var(--ds-paper));
-    box-shadow: inset 2px 0 0 var(--ds-sage);
-}
-
+/* Read rows differ by weight and text color only; the selected row is the
+   one gray fill in the list. */
 .readEntry {
-    color: color-mix(in srgb, var(--ds-muted) 88%, var(--ds-ink));
-    background: color-mix(in srgb, var(--ds-paper-muted) 58%, var(--ds-paper));
+    color: var(--ds-muted);
 }
 
-.readEntry:hover {
-    background: color-mix(
-        in srgb,
-        var(--ds-paper-strong) 50%,
-        var(--ds-paper-muted)
-    );
-}
-
+.activeEntry,
+.activeEntry:hover,
 .activeEntry.readEntry {
     color: var(--ds-ink);
-    background: color-mix(in srgb, var(--ds-sage-surface) 78%, var(--ds-paper));
+    background: var(--ds-sage-surface);
 }
 
 .unreadMarker {
     display: grid;
-    width: 12px;
-    height: 12px;
+    width: 8px;
+    height: 8px;
     align-self: start;
     place-items: center;
-    margin-top: 4px;
+    margin-top: 6px;
     color: var(--ds-subtle);
 }
 
 .unreadMarker::before {
-    width: 7px;
-    height: 7px;
-    border: 1px solid var(--ds-accent-border);
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
     background: var(--ds-accent);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ds-accent) 10%, transparent);
     content: '';
 }
 
@@ -414,7 +349,7 @@
     min-width: 0;
     flex-direction: column;
     justify-content: center;
-    gap: 6px;
+    gap: 4px;
 }
 
 .entryList[data-density='compact'] .entryCopy {
@@ -422,7 +357,7 @@
 }
 
 .entryList[data-density='spacious'] .entryCopy {
-    gap: 7px;
+    gap: 6px;
 }
 
 .entryTitle {
@@ -433,30 +368,20 @@
     display: -webkit-box;
     overflow: hidden;
     font-size: var(--mantine-font-size-sm);
-    font-weight: 650;
-    line-height: 1.35;
+    font-weight: 600;
+    line-height: 1.4;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
 }
 
 .readEntry .entryCopy > .entryTitle {
-    font-weight: 500;
-}
-
-.readEntry .feedMeta :is(img, svg) {
-    filter: grayscale(0.65);
-    opacity: 0.68;
-}
-
-.activeEntry.readEntry .feedMeta :is(img, svg) {
-    filter: none;
-    opacity: 1;
+    font-weight: 400;
 }
 
 .starredIcon {
     display: inline;
     margin-left: var(--ds-space-1);
-    color: var(--ds-accent);
+    color: var(--ds-ink);
     vertical-align: -2px;
 }
 
@@ -470,12 +395,12 @@
 .entryMeta {
     justify-content: space-between;
     gap: var(--ds-space-2);
-    color: var(--ds-muted);
+    color: var(--ds-subtle);
     font-size: var(--mantine-font-size-xs);
 }
 
 .feedMeta {
-    gap: var(--ds-space-2);
+    gap: 6px;
     overflow: hidden;
 }
 
@@ -533,7 +458,7 @@
     --mantine-h5-font-size: 0.9375rem;
     --mantine-h6-font-size: 0.875rem;
     width: min(100%, var(--ds-prose-width));
-    padding: var(--ds-space-5) var(--ds-space-2) var(--ds-space-7);
+    padding: var(--ds-space-6) var(--ds-space-5) var(--ds-space-7);
     margin-inline: auto;
     color: var(--ds-ink);
 }
@@ -541,17 +466,27 @@
 .articleTypography h1 {
     margin: 0 0 var(--ds-space-2) !important;
     color: var(--ds-ink);
-    font-size: 1.55rem;
-    line-height: 1.3;
-    letter-spacing: -0.015em;
+    font-family: var(--ds-font-reading);
+    font-size: 1.625rem;
+    font-weight: 600;
+    line-height: 1.25;
+    /* Balance splits titles at hyphens inside code names; pretty only
+       avoids a short last line. */
+    text-wrap: pretty;
 }
 
 .articleContent {
     margin-top: var(--ds-space-5);
     overflow-wrap: anywhere;
     color: var(--ds-ink);
-    font-size: 1rem;
-    line-height: 1.72;
+    font-family: var(--ds-font-reading);
+    font-size: 1.0625rem;
+    line-height: 1.6;
+}
+
+.articleContent :is(h1, h2, h3, h4, h5, h6) {
+    font-family: var(--ds-font-reading);
+    font-weight: 600;
 }
 
 /* Laying out a long article in one frame delays the first paint on open.
@@ -584,12 +519,13 @@
 }
 
 .articleContent :global(a) {
-    color: var(--ds-sky);
+    color: inherit;
+    text-decoration-color: var(--ds-line-strong);
     text-decoration-thickness: 1px;
 }
 
 .articleContent :global(a:hover) {
-    color: color-mix(in srgb, var(--ds-sky) 78%, var(--ds-ink));
+    text-decoration-color: currentColor;
 }
 
 .articleContent :global(pre),
@@ -600,15 +536,18 @@
 }
 
 .articleContent :global(code) {
-    padding: 2px 6px;
+    padding: 1px 4px;
     font-family: var(--ds-font-mono);
-    font-size: 0.9em;
+    font-size: 0.82em;
 }
 
 .articleContent :global(pre) {
     max-width: 100%;
-    padding: var(--ds-space-4);
+    padding: var(--ds-space-3) var(--ds-space-4);
     overflow-x: auto;
+    border: 1px solid var(--ds-line);
+    font-size: 0.9375rem;
+    line-height: 1.5;
 }
 
 .articleContent :global(pre code) {
@@ -617,12 +556,10 @@
 }
 
 .articleContent :global(blockquote) {
-    padding: var(--ds-space-3) var(--ds-space-4);
+    padding: 0 0 0 var(--ds-space-4);
     margin: var(--ds-space-5) 0;
-    border-left: 3px solid var(--ds-accent);
-    border-radius: 0 var(--ds-radius-sm) var(--ds-radius-sm) 0;
+    border-left: 2px solid var(--ds-line-strong);
     color: var(--ds-muted);
-    background: var(--ds-paper-muted);
 }
 
 .articleContent :global(table) {
@@ -640,11 +577,10 @@
 }
 
 .articleContent :global(th) {
-    background: var(--ds-surface-work-header);
-}
-
-.articleContent :global(tr:nth-child(even)) {
     background: var(--ds-paper-muted);
+    font-family: var(--ds-font-sans);
+    font-size: var(--mantine-font-size-sm);
+    font-weight: 600;
 }
 
 .articleContent :global(hr) {
@@ -763,12 +699,16 @@
     }
 
     .articleTypography {
-        padding: var(--ds-space-4) 0 var(--ds-space-7);
+        padding: var(--ds-space-4) var(--ds-space-4) var(--ds-space-7);
+    }
+
+    .articleTypography h1 {
+        font-size: 1.375rem;
     }
 
     .articleContent {
-        font-size: 0.9375rem;
-        line-height: 1.65;
+        font-size: 1.0625rem;
+        line-height: 1.55;
     }
 }
 
@@ -799,28 +739,10 @@
     }
 }
 
-@supports not (backdrop-filter: blur(1px)) {
-    .detailToolbar,
-    .listHeader,
-    .listHeader::before {
-        background: var(--ds-paper-muted) !important;
-    }
-}
-
-@media (prefers-reduced-transparency: reduce) {
-    .detailToolbar,
-    .listHeader,
-    .listHeader::before {
-        background: var(--ds-paper-muted) !important;
-        backdrop-filter: none;
-    }
-}
-
 @media (prefers-reduced-motion: reduce) {
     /* Same selector as the animation gate so this override wins on source
        order at equal specificity. */
-    .newEntriesChip,
-    .rowEnter .entry {
+    .newEntriesChip {
         animation: none;
     }
 

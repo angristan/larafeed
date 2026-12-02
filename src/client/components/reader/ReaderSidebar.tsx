@@ -6,7 +6,6 @@ import {
     Badge,
     Button,
     Group,
-    Indicator,
     Menu,
     Modal,
     NativeSelect,
@@ -75,6 +74,7 @@ import type {
     SubscriptionFilterRules,
 } from '../../api/subscriptions';
 import { buildAddFeedBookmarklet } from '../../bookmarklet';
+import { feedHealthNote } from '../../feedHealth';
 import {
     categoryReadThroughMutationOptions,
     readThroughMutationOptions,
@@ -1812,7 +1812,8 @@ const FeedRow = memo(function FeedRow({
     readonly subscription: ReaderSubscriptionList['subscriptions'][number];
 }) {
     const name = subscription.customFeedName ?? subscription.feedName;
-    const failing = managed !== undefined && managed.consecutiveFailures > 0;
+    const healthNote =
+        managed === undefined ? null : feedHealthNote(managed, Date.now());
 
     return (
         <Tooltip
@@ -1835,32 +1836,25 @@ const FeedRow = memo(function FeedRow({
                         to={href}
                     >
                         <div className={classes.feedRowLeft}>
-                            {/* Badge the favicon, not the whole row: on a
-                                row-wide wrapper the dot lands in the middle of
-                                long names. */}
-                            <Indicator
-                                className={classes.feedFailureIndicator}
-                                color="orange"
-                                disabled={!failing}
-                                inline
-                                size={8}
-                                withBorder
-                            >
-                                <FeedFavicon
-                                    isDark={subscription.faviconIsDark}
-                                    size={18}
-                                    src={subscription.faviconUrl}
-                                />
-                            </Indicator>
-                            <span className={classes.feedName}>{name}</span>
+                            <FeedFavicon
+                                isDark={subscription.faviconIsDark}
+                                size={16}
+                                src={subscription.faviconUrl}
+                            />
+                            <span className={classes.feedLabel}>
+                                <span className={classes.feedName}>{name}</span>
+                                {healthNote !== null && (
+                                    <span className={classes.feedHealth}>
+                                        <VisuallyHidden>
+                                            Refresh failing:{' '}
+                                        </VisuallyHidden>
+                                        {healthNote}
+                                    </span>
+                                )}
+                            </span>
                             <UnreadCountLabel
                                 count={subscription.unreadCount}
                             />
-                            {failing && (
-                                <VisuallyHidden>
-                                    , last refresh failed
-                                </VisuallyHidden>
-                            )}
                         </div>
                     </Link>
                     <FeedActions

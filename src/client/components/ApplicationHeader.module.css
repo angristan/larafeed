@@ -2,10 +2,11 @@
     display: flex;
     flex-direction: row;
     overflow: hidden;
-    border: 1px solid var(--ds-line);
-    border-radius: var(--ds-radius-lg);
+    border: 0;
+    border-right: 1px solid var(--ds-line);
+    border-radius: 0;
     color: var(--ds-ink);
-    background: var(--ds-paper-muted);
+    background: var(--ds-canvas);
 }
 
 .desktopRail {
@@ -27,20 +28,16 @@
 
 .mobileHeader {
     position: fixed;
-    top: 8px;
-    right: 8px;
-    left: 8px;
+    top: 0;
+    right: 0;
+    left: 0;
     width: auto;
-    height: 56px;
+    height: 52px;
     overflow: hidden;
-    isolation: isolate;
-    border: 1px solid var(--ds-glass-line);
-    border-radius: var(--ds-radius-lg);
+    border: 0;
+    border-bottom: 1px solid var(--ds-line);
     color: var(--ds-ink);
-    background: var(--ds-glass-overlay);
-    box-shadow: var(--ds-shadow-float);
-    backdrop-filter: blur(var(--ds-glass-blur))
-        saturate(var(--ds-glass-saturate));
+    background: var(--ds-paper);
 }
 
 .mobileHeaderInner {
@@ -70,13 +67,13 @@
 }
 
 .user {
-    width: 36px;
-    height: 36px;
-    border: 1px solid color-mix(in srgb, var(--ds-sage) 50%, var(--ds-line));
-    color: var(--ds-sage);
-    background: var(--ds-sage-surface);
+    width: 32px;
+    height: 32px;
+    border: 1px solid var(--ds-line-strong);
+    color: var(--ds-ink);
+    background: var(--ds-paper);
     font-size: var(--mantine-font-size-xs);
-    font-weight: 750;
+    font-weight: 600;
 }
 
 .user:focus-visible {
@@ -87,22 +84,16 @@
 .mobileNavigation {
     position: fixed;
     z-index: 300;
-    right: 8px;
-    bottom: max(8px, env(safe-area-inset-bottom));
-    left: 8px;
+    right: 0;
+    bottom: 0;
+    left: 0;
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    min-height: 58px;
-    padding: 4px;
-    overflow: hidden;
-    isolation: isolate;
-    border: 1px solid var(--ds-glass-line);
-    border-radius: var(--ds-radius-lg);
+    min-height: 56px;
+    padding: 0 0 env(safe-area-inset-bottom);
+    border-top: 1px solid var(--ds-line);
     color: var(--ds-ink);
-    background: var(--ds-glass-overlay);
-    box-shadow: var(--ds-shadow-float);
-    backdrop-filter: blur(var(--ds-glass-blur))
-        saturate(var(--ds-glass-saturate));
+    background: var(--ds-paper);
 }
 
 .mobileNavigationLink {
@@ -115,24 +106,17 @@
     align-items: center;
     justify-content: center;
     gap: 3px;
-    border: 1px solid transparent;
-    border-radius: var(--ds-radius-md);
     color: var(--ds-muted);
     font-size: var(--mantine-font-size-xs);
-    font-weight: 650;
+    font-weight: 400;
     line-height: 1;
     text-decoration: none;
-    transition:
-        transform var(--ds-motion-fast) var(--ds-motion-easing),
-        color var(--ds-motion-fast) var(--ds-motion-easing),
-        border-color var(--ds-motion-fast) var(--ds-motion-easing),
-        background-color var(--ds-motion-fast) var(--ds-motion-easing),
-        box-shadow var(--ds-motion-fast) var(--ds-motion-easing);
+    transition: color var(--ds-motion-fast) var(--ds-motion-easing);
 }
 
 .mobileNavigationLink[data-active] {
-    color: var(--ds-sage);
-    background: var(--ds-sage-surface);
+    color: var(--ds-ink);
+    font-weight: 600;
 }
 
 .mobileNavigationLink:focus-visible {
@@ -142,24 +126,16 @@
 
 @media (max-width: 43.74em) {
     .workspaceNavbar {
-        top: 72px;
-        bottom: 80px;
+        top: 52px;
+        bottom: 56px;
         left: 0;
         width: var(--app-shell-navbar-width);
         height: auto;
-        padding-inline: 8px;
-        overflow: visible;
-        border: 0;
-        border-radius: 0;
-        background: transparent;
-    }
-
-    .contextPane {
         overflow: hidden;
-        border: 1px solid var(--ds-line);
-        border-radius: var(--ds-radius-lg);
-        background: var(--ds-paper);
-        box-shadow: var(--ds-shadow-float);
+        border-right: 1px solid var(--ds-line);
+        background: var(--ds-canvas);
+        /* No shadow: the closed drawer sits just off screen, and any shadow
+           would show along the left edge. */
     }
 }
 
@@ -170,32 +146,31 @@
     }
 
     .workspaceNavbar {
-        top: 12px;
-        bottom: 12px;
-        left: 12px;
-        width: calc(var(--app-shell-navbar-width) - 24px);
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: var(--app-shell-navbar-width);
         height: auto;
-        border-radius: var(--ds-radius-xl);
     }
 
     .desktopRail {
         position: relative;
         z-index: 1;
         display: flex;
-        width: 64px;
-        min-width: 64px;
+        width: 56px;
+        min-width: 56px;
         min-height: 0;
         flex-direction: column;
         align-items: center;
-        padding: var(--ds-space-3) 8px;
+        padding: var(--ds-space-3) 6px;
         border-right: 1px solid var(--ds-line);
         color: var(--ds-ink);
     }
 
     .railBrand {
         display: grid;
-        width: 44px;
-        height: 44px;
+        width: 40px;
+        height: 40px;
         flex: 0 0 auto;
         place-items: center;
         border: 1px solid transparent;
@@ -210,7 +185,7 @@
     }
 
     .railBrand:hover {
-        background: color-mix(in srgb, var(--ds-paper-strong) 58%, transparent);
+        background: var(--ds-paper-strong);
     }
 
     .railBrand:focus-visible,
@@ -231,11 +206,11 @@
     .railLink {
         position: relative;
         display: grid;
-        width: 44px;
-        height: 44px;
+        width: 40px;
+        height: 40px;
         place-items: center;
-        border: 1px solid transparent;
-        border-radius: var(--ds-radius-md);
+        border: 0;
+        border-radius: var(--ds-radius-sm);
         color: var(--ds-muted);
         text-decoration: none;
         transition:
@@ -248,11 +223,10 @@
 
     .railLink:hover {
         color: var(--ds-ink);
-        background: color-mix(in srgb, var(--ds-paper-strong) 58%, transparent);
+        background: var(--ds-paper-strong);
     }
 
     .railLink[data-active] {
-        border-color: color-mix(in srgb, var(--ds-sage) 34%, var(--ds-line));
         color: var(--ds-sage);
         background: var(--ds-sage-surface);
     }
@@ -286,15 +260,12 @@
     .railUtilities :global(.mantine-ActionIcon-root):hover {
         border-color: transparent;
         color: var(--ds-ink);
-        background: color-mix(in srgb, var(--ds-paper-strong) 58%, transparent);
+        background: var(--ds-paper-strong);
         box-shadow: none;
     }
 
     .railUtilities .user {
         margin-top: var(--ds-space-2);
-        border-color: color-mix(in srgb, var(--ds-sage) 48%, transparent);
-        color: var(--ds-sage);
-        background: var(--ds-sage-surface);
     }
 
     .workspaceNavbar:not(:has(.contextPane)) .desktopRail {
@@ -309,30 +280,6 @@
 @media (max-width: 23.5em) {
     .mobileBrand span {
         display: none;
-    }
-}
-
-@supports not (backdrop-filter: blur(1px)) {
-    .mobileHeader,
-    .mobileNavigation {
-        background: var(--ds-paper);
-    }
-}
-
-@media (prefers-reduced-transparency: reduce) {
-    .mobileHeader,
-    .mobileNavigation {
-        background: var(--ds-paper);
-        backdrop-filter: none;
-    }
-}
-
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-    .mobileNavigationLink:hover:not(:active),
-    .railBrand:hover:not(:active),
-    .railLink:hover:not(:active),
-    .railUtilities :global(.mantine-ActionIcon-root):hover:not(:active) {
-        transform: translateY(-1px);
     }
 }
 

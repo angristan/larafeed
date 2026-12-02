@@ -465,9 +465,10 @@ export function ReaderPage() {
     return (
         <AppShell
             className={classes.shell}
-            header={{ height: { base: 72, sm: 0 } }}
+            header={{ height: { base: 52, sm: 0 } }}
             navbar={{
-                width: { base: 'min(88vw, 320px)', sm: 364 },
+                // 56px rail + 1px line, plus the feed library.
+                width: { base: 'min(88vw, 320px)', sm: 337 },
                 breakpoint: 'sm',
                 collapsed: { mobile: !navbarOpened },
             }}

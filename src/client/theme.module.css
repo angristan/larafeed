@@ -1,16 +1,16 @@
+/* Shared Mantine component styles. The rules come from DESIGN.md: flat
+   controls with a 1px line, one 4px radius, weights 400 and 600, and a
+   shadow only on floating layers. Hover changes color, never position. */
+
 .buttonRoot {
-    --button-rest-shadow: var(--ds-shadow-control);
-    --button-hover-shadow: var(--ds-shadow-control-hover);
     gap: var(--ds-space-2);
     border: 1px solid var(--ds-line-strong);
     color: var(--ds-ink);
     background: var(--ds-paper);
-    box-shadow: var(--button-rest-shadow);
-    font-weight: 700;
-    transform-origin: center;
+    font-weight: 600;
     transition:
-        transform var(--ds-motion-fast) var(--ds-motion-easing),
-        box-shadow var(--ds-motion-fast) var(--ds-motion-easing),
+        color var(--ds-motion-fast) var(--ds-motion-easing),
+        border-color var(--ds-motion-fast) var(--ds-motion-easing),
         background-color var(--ds-motion-fast) var(--ds-motion-easing);
 }
 
@@ -21,68 +21,45 @@
 .buttonRoot:hover:not(:disabled, [data-disabled]) {
     color: var(--ds-ink);
     background: var(--ds-paper-muted);
-    box-shadow: var(--button-hover-shadow);
-}
-
-.buttonRoot:active:not(:disabled, [data-disabled]) {
-    color: var(--ds-ink);
-    box-shadow: inset 0 2px 4px
-        color-mix(in srgb, var(--ds-ink) 16%, transparent);
-    transform: scale(0.97);
 }
 
 .buttonRoot[data-variant='filled'] {
-    border-color: color-mix(in srgb, var(--button-bg) 72%, var(--ds-ink));
+    border-color: var(--button-bg);
     color: var(--button-color);
     background: var(--button-bg);
-    box-shadow: var(--button-rest-shadow);
 }
 
 .buttonRoot[data-variant='filled']:hover:not(:disabled, [data-disabled]) {
     color: var(--button-color);
     background: var(--button-hover);
-    box-shadow: var(--button-hover-shadow);
 }
 
-.buttonRoot[data-variant='subtle'] {
-    border-color: color-mix(in srgb, var(--button-color) 35%, var(--ds-line));
-    color: var(--button-color);
-    background: color-mix(in srgb, var(--button-color) 7%, var(--ds-paper));
-    box-shadow: var(--button-rest-shadow);
-}
-
-.buttonRoot[data-variant='subtle']:hover:not(:disabled, [data-disabled]) {
-    color: var(--button-color);
-    background: color-mix(in srgb, var(--button-color) 13%, var(--ds-paper));
-    box-shadow: var(--button-hover-shadow);
-}
-
+/* Subtle and light buttons are quiet: no border, a tint only on hover. */
+.buttonRoot[data-variant='subtle'],
 .buttonRoot[data-variant='light'] {
-    border-color: color-mix(in srgb, var(--button-color) 40%, var(--ds-line));
+    border-color: transparent;
     color: var(--button-color);
-    background: color-mix(in srgb, var(--button-color) 10%, var(--ds-paper));
-    box-shadow: var(--button-rest-shadow);
+    background: transparent;
 }
 
+.buttonRoot[data-variant='subtle']:hover:not(:disabled, [data-disabled]),
 .buttonRoot[data-variant='light']:hover:not(:disabled, [data-disabled]) {
     color: var(--button-color);
-    background: color-mix(in srgb, var(--button-color) 17%, var(--ds-paper));
-    box-shadow: var(--button-hover-shadow);
+    background: var(--ds-paper-strong);
 }
 
 .buttonRoot:disabled,
 .buttonRoot[data-disabled] {
     border-color: var(--ds-line);
     color: var(--ds-subtle);
-    background: var(--ds-paper-strong);
-    box-shadow: none;
+    background: var(--ds-paper-muted);
     opacity: 0.72;
 }
 
 .buttonRoot:focus-visible,
 .actionIconRoot:focus-visible {
     outline: 2px solid var(--ds-focus);
-    outline-offset: 3px;
+    outline-offset: 2px;
 }
 
 .buttonLabel {
@@ -103,42 +80,29 @@
 }
 
 .actionIconRoot {
-    border: 1px solid var(--ds-line);
-    color: var(--ds-ink);
-    background: var(--ds-paper);
-    box-shadow: var(--ds-shadow-control);
-    transform-origin: center;
+    border: 1px solid transparent;
+    color: var(--ds-muted);
+    background: transparent;
     transition:
-        transform var(--ds-motion-fast) var(--ds-motion-easing),
-        box-shadow var(--ds-motion-fast) var(--ds-motion-easing),
-        background-color var(--ds-motion-fast) var(--ds-motion-easing),
-        border-color var(--ds-motion-fast) var(--ds-motion-easing);
+        color var(--ds-motion-fast) var(--ds-motion-easing),
+        background-color var(--ds-motion-fast) var(--ds-motion-easing);
 }
 
 .actionIconRoot:hover:not(:disabled, [data-disabled]) {
-    border-color: var(--ds-line-strong);
-    background: var(--ds-paper-muted);
-    box-shadow: var(--ds-shadow-control-hover);
-}
-
-.actionIconRoot:active:not(:disabled, [data-disabled]) {
-    box-shadow: inset 0 2px 4px
-        color-mix(in srgb, var(--ds-ink) 16%, transparent);
-    transform: scale(0.94);
+    color: var(--ds-ink);
+    background: var(--ds-paper-strong);
 }
 
 .actionIconRoot[data-variant='filled'] {
-    border-color: color-mix(in srgb, var(--ai-bg) 72%, var(--ds-ink));
+    border-color: var(--ai-bg);
     color: var(--ai-color);
     background: var(--ai-bg);
-    box-shadow: var(--ds-shadow-control);
 }
 
-.actionIconRoot[data-variant='subtle'] {
-    border-color: color-mix(in srgb, var(--ai-color) 28%, var(--ds-line));
-    color: var(--ai-color);
-    background: color-mix(in srgb, var(--ai-color) 6%, var(--ds-paper));
-    box-shadow: var(--ds-shadow-control);
+.actionIconRoot[data-variant='default'] {
+    border-color: var(--ds-line-strong);
+    color: var(--ds-ink);
+    background: var(--ds-paper);
 }
 
 .segmentedRoot {
@@ -150,42 +114,40 @@
 .segmentedIndicator {
     border: 1px solid var(--ds-line-strong);
     background: var(--ds-paper);
-    box-shadow: var(--ds-shadow-control);
+    box-shadow: none;
 }
 
 .segmentedLabel {
     display: grid;
     place-items: center;
     color: var(--ds-muted);
-    font-weight: 600;
-    transition:
-        color var(--ds-motion-fast) var(--ds-motion-easing),
-        background-color var(--ds-motion-fast) var(--ds-motion-easing);
+    font-weight: 400;
+    transition: color var(--ds-motion-fast) var(--ds-motion-easing);
 }
 
 .segmentedLabel[data-active] {
     color: var(--ds-ink);
-    font-weight: 700;
+    font-weight: 600;
 }
 
 .paperRoot {
-    border-color: var(--ds-work-line);
+    border-color: var(--ds-line);
     color: var(--ds-ink);
-    background: var(--ds-surface-work);
-    box-shadow: var(--ds-shadow-work);
+    background: var(--ds-paper);
+    box-shadow: none;
 }
 
 .alertRoot {
-    border: 1px solid color-mix(in srgb, var(--alert-color) 45%, var(--ds-line));
+    border: 1px solid color-mix(in srgb, var(--alert-color) 35%, var(--ds-line));
     color: var(--ds-ink);
-    background: color-mix(in srgb, var(--alert-color) 9%, var(--ds-paper));
+    background: color-mix(in srgb, var(--alert-color) 6%, var(--ds-paper));
     box-shadow: none;
 }
 
 .alertTitle {
     color: var(--ds-ink);
     font-size: var(--mantine-font-size-sm);
-    font-weight: 700;
+    font-weight: 600;
 }
 
 .alertMessage {
@@ -194,30 +156,31 @@
     line-height: 1.5;
 }
 
+/* Badges are text with a hairline, not filled pills. */
 .badgeRoot {
-    height: 25px;
-    border: 1px solid color-mix(in srgb, var(--badge-color) 55%, var(--ds-line));
+    height: 22px;
+    padding-inline: 6px;
+    border: 1px solid color-mix(in srgb, var(--badge-color) 40%, var(--ds-line));
     color: var(--badge-color);
-    background: var(--badge-bg);
+    background: transparent;
 }
 
 .badgeLabel {
     font-size: var(--mantine-font-size-xs);
-    font-weight: 700;
-    letter-spacing: 0.01em;
+    font-weight: 600;
     text-transform: none;
 }
 
 .inputLabel {
-    margin-bottom: 7px;
-    color: var(--ds-muted);
+    margin-bottom: 6px;
+    color: var(--ds-ink);
     font-size: var(--mantine-font-size-sm);
-    font-weight: 650;
+    font-weight: 600;
 }
 
 .inputDescription {
-    margin-top: -3px;
-    margin-bottom: 7px;
+    margin-top: -2px;
+    margin-bottom: 6px;
     color: var(--ds-subtle);
     font-size: var(--mantine-font-size-xs);
 }
@@ -226,23 +189,22 @@
     border: 1px solid var(--ds-line-strong);
     color: var(--ds-ink);
     background: var(--ds-paper);
-    box-shadow: var(--ds-shadow-inset);
 }
 
 .input:hover:not(:disabled) {
-    border-color: color-mix(in srgb, var(--ds-sage) 62%, var(--ds-line));
+    border-color: var(--ds-subtle);
 }
 
 .input:focus,
 .input:focus-within {
-    border-color: var(--ds-sage);
-    outline: 2px solid color-mix(in srgb, var(--ds-sage) 22%, transparent);
-    outline-offset: 1px;
+    border-color: var(--ds-focus);
+    outline: 1px solid var(--ds-focus);
+    outline-offset: 0;
 }
 
 .input:disabled {
     color: var(--ds-subtle);
-    background: var(--ds-paper-strong);
+    background: var(--ds-paper-muted);
     opacity: 0.78;
 }
 
@@ -252,8 +214,8 @@
 
 .dropdown,
 .overlayContent {
-    border: 1px solid var(--ds-line);
-    border-radius: var(--ds-radius-lg);
+    border: 0;
+    border-radius: var(--ds-radius-md);
     color: var(--ds-ink);
     background: var(--ds-paper);
     box-shadow: var(--ds-shadow-float);
@@ -271,14 +233,15 @@
 .menuItem:hover,
 .menuItem[data-hovered] {
     color: var(--ds-ink);
-    background: color-mix(in srgb, var(--ds-paper-strong) 84%, transparent);
+    background: var(--ds-paper-strong);
 }
 
 .menuItem[data-color='red'] {
     color: var(--ds-rust);
 }
 
-.menuItem[data-color='red']:hover {
+.menuItem[data-color='red']:hover,
+.menuItem[data-color='red'][data-hovered] {
     background: var(--ds-rust-surface);
 }
 
@@ -294,50 +257,42 @@
 
 .overlayTitle {
     color: var(--ds-ink);
-    font-size: var(--mantine-font-size-xl);
-    font-weight: 650;
-    letter-spacing: -0.02em;
+    font-size: var(--mantine-font-size-md);
+    font-weight: 600;
 }
 
 .navLinkRoot {
-    min-height: 44px;
-    border: 1px solid transparent;
-    border-radius: var(--ds-radius-md);
+    min-height: 36px;
+    border: 0;
+    border-radius: var(--ds-radius-sm);
     color: var(--ds-muted);
-    transform-origin: center;
     transition:
-        transform var(--ds-motion-fast) var(--ds-motion-easing),
         color var(--ds-motion-fast) var(--ds-motion-easing),
-        background-color var(--ds-motion-fast) var(--ds-motion-easing),
-        border-color var(--ds-motion-fast) var(--ds-motion-easing),
-        box-shadow var(--ds-motion-fast) var(--ds-motion-easing);
+        background-color var(--ds-motion-fast) var(--ds-motion-easing);
 }
 
 .navLinkRoot:hover {
     color: var(--ds-ink);
-    background: color-mix(in srgb, var(--ds-paper-strong) 58%, transparent);
+    background: var(--ds-paper-strong);
 }
 
-.navLinkRoot[data-active] {
-    border-color: color-mix(in srgb, var(--ds-sage) 38%, var(--ds-line));
+.navLinkRoot[data-active],
+.navLinkRoot[data-active]:hover {
     color: var(--ds-sage);
     background: var(--ds-sage-surface);
 }
 
-.navLinkRoot:active {
-    transform: scale(0.985);
-}
-
-/* The ring sits inside the item. Drawn outside, it put a second rounded
-   box around an inactive item, which read as a bordered card next to the
-   filled active one. */
 .navLinkRoot:focus-visible {
     outline: 2px solid var(--ds-focus);
     outline-offset: -2px;
 }
 
 .navLinkLabel {
-    font-weight: 650;
+    font-weight: 400;
+}
+
+.navLinkRoot[data-active] .navLinkLabel {
+    font-weight: 600;
 }
 
 .navLinkDescription {
@@ -349,29 +304,11 @@
     color: currentColor;
 }
 
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-    .buttonRoot:hover:not(:active, :disabled, [data-disabled]),
-    .actionIconRoot:hover:not(:active, :disabled, [data-disabled]),
-    .navLinkRoot:hover:not(:active),
-    /* A control keeps its lift while the menu it opened stays open, so it
-       does not shift down when the pointer moves into the dropdown. */
-    .buttonRoot[aria-expanded='true']:not(:active, :disabled, [data-disabled]),
-    .actionIconRoot[aria-expanded='true']:not(:active, :disabled, [data-disabled]) {
-        transform: translateY(-1px);
-    }
-}
-
 @media (prefers-reduced-motion: reduce) {
     .buttonRoot,
     .actionIconRoot,
     .segmentedLabel,
     .navLinkRoot {
         transition: none;
-    }
-
-    .buttonRoot:active:not(:disabled, [data-disabled]),
-    .actionIconRoot:active:not(:disabled, [data-disabled]),
-    .navLinkRoot:active {
-        transform: none;
     }
 }

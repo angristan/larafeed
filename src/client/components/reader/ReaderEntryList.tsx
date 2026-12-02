@@ -21,7 +21,7 @@ import {
     IconStarFilled,
 } from '@tabler/icons-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { type CSSProperties, memo, useEffect, useRef, useState } from 'react';
+import { type CSSProperties, memo, useEffect, useRef } from 'react';
 import { Link } from 'react-router';
 
 import type { ReaderEntryPage } from '../../api/reader';
@@ -224,12 +224,6 @@ export const ReaderEntryList = memo(function ReaderEntryList({
     const sentinel = useRef<HTMLDivElement>(null);
     const loadMore = useRef(onLoadMore);
     loadMore.current = onLoadMore;
-    // Indices of the rows present when the scope changed or entries first
-    // loaded; only those get the enter animation.
-    const [animateRows, setAnimateRows] = useState<ReadonlySet<number> | null>(
-        null,
-    );
-
     const virtualizer = useVirtualizer({
         count: entries.length,
         getScrollElement: () => viewport.current,
@@ -245,44 +239,11 @@ export const ReaderEntryList = memo(function ReaderEntryList({
     const emptyState = emptyStates[state.filter];
     const scopeKey = `${state.feedId}:${state.categoryId}:${state.filter}:${state.orderBy}`;
     const previousScope = useRef(scopeKey);
-    const wasEmpty = useRef(entries.length === 0);
-    const animationTimer = useRef<number | null>(null);
     useEffect(() => {
-        const scopeChanged = previousScope.current !== scopeKey;
-        const entriesArrived = wasEmpty.current && entries.length > 0;
+        if (previousScope.current === scopeKey) return;
         previousScope.current = scopeKey;
-        wasEmpty.current = entries.length === 0;
-        if (scopeChanged) {
-            viewport.current?.scrollTo({ top: 0, behavior: 'instant' });
-        }
-        if (!scopeChanged && !entriesArrived) {
-            return;
-        }
-        // Rows mount and unmount as the virtual window moves, so the enter
-        // animation only plays for rows present when the scope changes or
-        // entries first load; scroll-mounted rows must not animate (the
-        // stagger delay would hold them at opacity 0). The expiry timer
-        // lives in a ref: effect re-runs caused by pagination must not
-        // cancel it, or the gate would stay on indefinitely.
-        setAnimateRows(
-            new Set(virtualizer.getVirtualItems().map((item) => item.index)),
-        );
-        if (animationTimer.current !== null) {
-            window.clearTimeout(animationTimer.current);
-        }
-        animationTimer.current = window.setTimeout(() => {
-            animationTimer.current = null;
-            setAnimateRows(null);
-        }, 900);
-    }, [scopeKey, entries.length, virtualizer.getVirtualItems]);
-    useEffect(
-        () => () => {
-            if (animationTimer.current !== null) {
-                window.clearTimeout(animationTimer.current);
-            }
-        },
-        [],
-    );
+        viewport.current?.scrollTo({ top: 0, behavior: 'instant' });
+    }, [scopeKey]);
 
     // Scroll to the selected row only when the selection changes or the list
     // first loads with a selection (deep link). Refetches can shift the row's
@@ -601,7 +562,6 @@ export const ReaderEntryList = memo(function ReaderEntryList({
                     {entries.length > 0 && (
                         <ul
                             className={classes.entriesList}
-                            data-animating={animateRows !== null || undefined}
                             style={{
                                 height: `${virtualizer.getTotalSize()}px`,
                             }}
@@ -615,7 +575,7 @@ export const ReaderEntryList = memo(function ReaderEntryList({
                                     }
                                     return (
                                         <li
-                                            className={`${classes.entryItem}${animateRows?.has(virtualItem.index) ? ` ${classes.rowEnter}` : ''}`}
+                                            className={classes.entryItem}
                                             data-index={virtualItem.index}
                                             key={entry.id}
                                             ref={virtualizer.measureElement}
@@ -626,7 +586,6 @@ export const ReaderEntryList = memo(function ReaderEntryList({
                                                     left: 0,
                                                     width: '100%',
                                                     transform: `translateY(${virtualItem.start}px)`,
-                                                    '--entry-enter-delay': `${Math.min(virtualItem.index, 12) * 16}ms`,
                                                 } as CSSProperties
                                             }
                                         >
