@@ -1,0 +1,52 @@
+/* Each import is a row: file and state, then one line of counts. */
+.row {
+    display: grid;
+    gap: var(--ds-space-2);
+    padding: var(--ds-space-4) 0;
+    border-top: 1px solid var(--ds-line);
+}
+
+.row:first-child {
+    padding-top: 0;
+    border-top: 0;
+}
+
+.row:last-child {
+    padding-bottom: 0;
+}
+
+.rowHeader {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--ds-space-3);
+}
+
+.rowTitle {
+    display: grid;
+    min-width: 0;
+    gap: 2px;
+}
+
+.rowTitle h3 {
+    overflow-wrap: anywhere;
+}
+
+.facts {
+    color: var(--ds-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.facts [data-failure] {
+    color: var(--ds-rust);
+}
+
+.errors {
+    display: grid;
+    gap: var(--ds-space-2);
+    margin: var(--ds-space-1) 0 0;
+    padding: 0 0 0 var(--ds-space-3);
+    border-left: 2px solid
+        color-mix(in srgb, var(--ds-rust) 45%, var(--ds-line));
+    list-style: none;
+}

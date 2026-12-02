@@ -1,4 +1,5 @@
 import {
+    ActionIcon,
     Alert,
     Button,
     Checkbox,
@@ -8,24 +9,20 @@ import {
     Loader,
     Modal,
     Stack,
+    Table,
     Text,
     TextInput,
-    Title,
+    Tooltip,
+    VisuallyHidden,
 } from '@mantine/core';
 import type { AppTokenScope } from '@shared/schemas/auth';
-import {
-    IconAlertTriangle,
-    IconCheck,
-    IconCopy,
-    IconKey,
-    IconRefresh,
-    IconTrash,
-} from '@tabler/icons-react';
+import { IconCheck, IconCopy, IconKey, IconRefresh } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, useCallback, useMemo, useState } from 'react';
 import type { AppToken, CreatedAppToken } from '../api/appTokens';
 import {
     ApplicationPage,
+    ApplicationSectionHeader,
     ApplicationSettingsContent,
     ApplicationWorkSurface,
 } from '../components/ApplicationPage';
@@ -35,7 +32,11 @@ import {
     revokeAppTokenMutationOptions,
 } from '../queries/appTokens';
 import { authSessionQueryOptions } from '../queries/auth';
+import classes from './AppTokensPage.module.css';
 
+const dateFormatter = new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+});
 const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
     dateStyle: 'medium',
     timeStyle: 'short',
@@ -59,90 +60,96 @@ function isAppTokenScope(value: string): value is AppTokenScope {
     return value === 'google-reader' || value === 'fever';
 }
 
-function formatTimestamp(timestamp: number): string {
-    return dateTimeFormatter.format(new Date(timestamp));
+function TokenDate({ timestamp }: { readonly timestamp: number | null }) {
+    if (timestamp === null) {
+        return (
+            <Text c="dimmed" size="sm" span>
+                Never
+            </Text>
+        );
+    }
+    return (
+        <time
+            dateTime={new Date(timestamp).toISOString()}
+            title={dateTimeFormatter.format(new Date(timestamp))}
+        >
+            {dateFormatter.format(new Date(timestamp))}
+        </time>
+    );
 }
 
-function AppTokenCard({
-    token,
-    onRevoke,
+function CopyValue({
+    label,
+    value,
 }: {
-    readonly token: AppToken;
-    readonly onRevoke: (token: AppToken) => void;
+    readonly label: string;
+    readonly value: string;
 }) {
-    const headingId = `app-token-${token.id}`;
-
     return (
-        <Stack
-            component="li"
-            aria-labelledby={headingId}
-            gap="md"
-            py="md"
-            style={{
-                borderBottom: '1px solid var(--ds-line)',
-                listStyle: 'none',
-            }}
-        >
-            <Group justify="space-between" align="flex-start" wrap="wrap">
-                <Stack gap={3}>
-                    <Title id={headingId} order={3} size="h4">
-                        {token.name}
-                    </Title>
-                    <Text c="dimmed" size="sm">
-                        Token prefix <Code>{token.prefix}…</Code>
-                    </Text>
-                </Stack>
-                <Button
-                    color="red"
-                    leftSection={<IconTrash aria-hidden="true" size={16} />}
-                    onClick={() => onRevoke(token)}
-                    size="xs"
-                    variant="light"
-                >
-                    Revoke
-                </Button>
-            </Group>
+        <span className={classes.copyValue}>
+            <code className={classes.machineValue}>{value}</code>
+            <CopyButton timeout={1500} value={value}>
+                {({ copied, copy }) => (
+                    <Tooltip label={copied ? 'Copied' : 'Copy'} withArrow>
+                        <ActionIcon
+                            aria-label={`Copy ${label}`}
+                            onClick={copy}
+                            size="sm"
+                            variant="subtle"
+                        >
+                            {copied ? (
+                                <IconCheck aria-hidden="true" size={14} />
+                            ) : (
+                                <IconCopy aria-hidden="true" size={14} />
+                            )}
+                        </ActionIcon>
+                    </Tooltip>
+                )}
+            </CopyButton>
+        </span>
+    );
+}
 
+function ConnectionDetails({
+    apiOrigin,
+    username,
+}: {
+    readonly apiOrigin: string;
+    readonly username: string;
+}) {
+    return (
+        <Stack gap="sm">
+            <dl className={classes.details}>
+                <dt>Google Reader endpoint</dt>
+                <dd>
+                    <CopyValue
+                        label="Google Reader endpoint"
+                        value={`${apiOrigin}/api/reader`}
+                    />
+                </dd>
+                <dt>Fever endpoint</dt>
+                <dd>
+                    <CopyValue
+                        label="Fever endpoint"
+                        value={`${apiOrigin}/api/fever/`}
+                    />
+                </dd>
+                <dt>Username</dt>
+                <dd>
+                    <CopyValue label="username" value={username} />
+                </dd>
+                <dt>Password</dt>
+                <dd>Paste the app token you created.</dd>
+            </dl>
             <Text c="dimmed" size="xs">
-                Allowed APIs:{' '}
-                {token.scopes
-                    .map((scope) => scopePresentation[scope].label)
-                    .join(' · ')}
+                Fever clients derive their API key from the username and token.
+                Do not hash the token yourself.
             </Text>
-
-            <Group gap="xl" align="flex-start" wrap="wrap">
-                <Stack gap={0}>
-                    <Text c="dimmed" size="xs">
-                        Created
-                    </Text>
-                    <Text size="sm">{formatTimestamp(token.createdAt)}</Text>
-                </Stack>
-                <Stack gap={0}>
-                    <Text c="dimmed" size="xs">
-                        Last used
-                    </Text>
-                    <Text size="sm">
-                        {token.lastUsedAt === null
-                            ? 'Never'
-                            : formatTimestamp(token.lastUsedAt)}
-                    </Text>
-                </Stack>
-                <Stack gap={0}>
-                    <Text c="dimmed" size="xs">
-                        Expires
-                    </Text>
-                    <Text size="sm">
-                        {token.expiresAt === null
-                            ? 'Never'
-                            : formatTimestamp(token.expiresAt)}
-                    </Text>
-                </Stack>
-            </Group>
         </Stack>
     );
 }
 
-function AppTokenList({
+function AppTokenTable({
     tokens,
     onRevoke,
 }: {
@@ -151,26 +158,71 @@ function AppTokenList({
 }) {
     if (tokens.length === 0) {
         return (
-            <Stack gap={2} py="md">
-                <Text fw={600}>No app tokens</Text>
-                <Text c="dimmed" maw={500} size="sm">
-                    Create a token when you connect a Google Reader or Fever
-                    client.
-                </Text>
-            </Stack>
+            <Text c="dimmed" size="sm">
+                No app tokens yet. Create one for each reader app you connect.
+            </Text>
         );
     }
 
     return (
-        <Stack component="ul" gap={0} m={0} p={0}>
-            {tokens.map((token) => (
-                <AppTokenCard
-                    key={token.id}
-                    token={token}
-                    onRevoke={onRevoke}
-                />
-            ))}
-        </Stack>
+        <Table.ScrollContainer minWidth={600}>
+            <Table className={classes.table} verticalSpacing={8}>
+                <Table.Thead>
+                    <Table.Tr>
+                        <Table.Th>Token</Table.Th>
+                        <Table.Th>Allowed APIs</Table.Th>
+                        <Table.Th>Created</Table.Th>
+                        <Table.Th>Last used</Table.Th>
+                        <Table.Th>Expires</Table.Th>
+                        <Table.Th>
+                            <VisuallyHidden>Actions</VisuallyHidden>
+                        </Table.Th>
+                    </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                    {tokens.map((token) => (
+                        <Table.Tr key={token.id}>
+                            <Table.Td>
+                                <Text fw={600} size="sm">
+                                    {token.name}
+                                </Text>
+                                <code className={classes.prefix}>
+                                    {token.prefix}…
+                                </code>
+                            </Table.Td>
+                            <Table.Td>
+                                {token.scopes
+                                    .map(
+                                        (scope) =>
+                                            scopePresentation[scope].label,
+                                    )
+                                    .join(', ')}
+                            </Table.Td>
+                            <Table.Td>
+                                <TokenDate timestamp={token.createdAt} />
+                            </Table.Td>
+                            <Table.Td>
+                                <TokenDate timestamp={token.lastUsedAt} />
+                            </Table.Td>
+                            <Table.Td>
+                                <TokenDate timestamp={token.expiresAt} />
+                            </Table.Td>
+                            <Table.Td ta="right">
+                                <Button
+                                    aria-label={`Revoke ${token.name}`}
+                                    color="red"
+                                    onClick={() => onRevoke(token)}
+                                    size="compact-sm"
+                                    variant="subtle"
+                                >
+                                    Revoke
+                                </Button>
+                            </Table.Td>
+                        </Table.Tr>
+                    ))}
+                </Table.Tbody>
+            </Table>
+        </Table.ScrollContainer>
     );
 }
 
@@ -318,11 +370,9 @@ export function AppTokensPage() {
                         </Button>
                         <Button
                             color="red"
-                            leftSection={
-                                <IconTrash aria-hidden="true" size={16} />
-                            }
                             loading={revokeMutation.isPending}
                             onClick={confirmRevoke}
+                            variant="filled"
                         >
                             Revoke token
                         </Button>
@@ -334,339 +384,255 @@ export function AppTokensPage() {
                 description="Give compatible feed reader apps limited, revocable access without sharing your passkey."
                 title="App tokens"
             >
-                <Stack gap="md">
-                    <ApplicationWorkSurface>
-                        <Stack
-                            component="section"
-                            aria-labelledby="connection-details-heading"
-                            gap="md"
-                        >
-                            <Stack gap="md">
-                                <Stack gap={4}>
-                                    <Title
-                                        id="connection-details-heading"
-                                        order={2}
+                <ApplicationWorkSurface>
+                    <section aria-labelledby="active-tokens-heading">
+                        <ApplicationSectionHeader
+                            actions={
+                                tokensQuery.isFetching &&
+                                !tokensQuery.isPending ? (
+                                    <Group
+                                        aria-live="polite"
+                                        gap="xs"
+                                        role="status"
                                     >
-                                        Connect a reader app
-                                    </Title>
-                                    <Text c="dimmed" size="sm">
-                                        Create a token with the API your client
-                                        uses, then enter these details in the
-                                        client. Use the token as the password.
-                                        Do not use your passkey.
-                                    </Text>
-                                </Stack>
-
-                                <Stack gap={4}>
-                                    <Text fw={600}>Google Reader</Text>
-                                    <Text component="div" size="sm">
-                                        Endpoint base:{' '}
-                                        <Code>{apiOrigin}/api/reader</Code>
-                                    </Text>
-                                    <Text component="div" size="sm">
-                                        Username: <Code>{username}</Code>
-                                    </Text>
-                                    <Text component="div" size="sm">
-                                        Password: <Code>the app token</Code>
-                                    </Text>
-                                </Stack>
-
-                                <Stack gap={4}>
-                                    <Text fw={600}>Fever</Text>
-                                    <Text component="div" size="sm">
-                                        Endpoint:{' '}
-                                        <Code>{apiOrigin}/api/fever/</Code>
-                                    </Text>
-                                    <Text component="div" size="sm">
-                                        Username: <Code>{username}</Code>
-                                    </Text>
-                                    <Text component="div" size="sm">
-                                        Password: <Code>the app token</Code>
-                                    </Text>
-                                    <Text c="dimmed" size="xs">
-                                        A standard Fever client calculates its
-                                        API key from the username and token. Do
-                                        not hash the token yourself.
-                                    </Text>
-                                </Stack>
-                            </Stack>
-                        </Stack>
-                    </ApplicationWorkSurface>
-
-                    <ApplicationWorkSurface>
-                        <Stack gap="xl">
-                            {plaintextToken !== null && (
-                                <Alert
-                                    color="orange"
-                                    icon={
-                                        <IconAlertTriangle
-                                            aria-hidden="true"
-                                            size={20}
-                                        />
-                                    }
-                                    title="Copy this token now"
-                                    role="status"
-                                >
-                                    <Stack gap="sm">
-                                        <Text size="sm">
-                                            This is the only time Larafeed will
-                                            show the token. It cannot be
-                                            recovered after you dismiss this
-                                            message or leave this page.
+                                        <Loader size="xs" />
+                                        <Text c="dimmed" size="xs">
+                                            Updating…
                                         </Text>
-                                        <Code
-                                            block
-                                            aria-label="New app token"
-                                            style={{
-                                                overflowWrap: 'anywhere',
-                                                whiteSpace: 'pre-wrap',
-                                            }}
-                                        >
-                                            {plaintextToken}
-                                        </Code>
-                                        <Group gap="sm">
-                                            <CopyButton value={plaintextToken}>
-                                                {({ copied, copy }) => (
-                                                    <Button
-                                                        color={
-                                                            copied
-                                                                ? 'teal'
-                                                                : 'blue'
-                                                        }
-                                                        leftSection={
-                                                            copied ? (
-                                                                <IconCheck
-                                                                    aria-hidden="true"
-                                                                    size={16}
-                                                                />
-                                                            ) : (
-                                                                <IconCopy
-                                                                    aria-hidden="true"
-                                                                    size={16}
-                                                                />
-                                                            )
-                                                        }
-                                                        onClick={copy}
-                                                        size="xs"
-                                                        variant="light"
-                                                    >
-                                                        {copied
-                                                            ? 'Copied'
-                                                            : 'Copy token'}
-                                                    </Button>
-                                                )}
-                                            </CopyButton>
-                                            <Button
-                                                color="gray"
-                                                onClick={() =>
-                                                    setPlaintextToken(null)
-                                                }
-                                                size="xs"
-                                                variant="subtle"
-                                            >
-                                                I saved it
-                                            </Button>
-                                        </Group>
-                                    </Stack>
-                                </Alert>
-                            )}
+                                    </Group>
+                                ) : undefined
+                            }
+                            title={
+                                <span id="active-tokens-heading">
+                                    Active tokens
+                                </span>
+                            }
+                        />
 
-                            <Stack
-                                component="section"
-                                aria-labelledby="create-token-heading"
-                                gap="md"
-                                maw={600}
+                        {tokensQuery.isPending && (
+                            <Group aria-live="polite" gap="xs" role="status">
+                                <Loader size="xs" />
+                                <Text c="dimmed" size="sm">
+                                    Loading app tokens…
+                                </Text>
+                            </Group>
+                        )}
+
+                        {tokensQuery.isError && (
+                            <Alert
+                                color="red"
+                                title="App tokens are unavailable"
+                                role="alert"
                             >
-                                <form
-                                    autoComplete="off"
-                                    onSubmit={handleSubmit}
+                                <Stack align="flex-start" gap="sm">
+                                    <Text size="sm">
+                                        {tokensQuery.error.message}
+                                    </Text>
+                                    <Button
+                                        leftSection={
+                                            <IconRefresh
+                                                aria-hidden="true"
+                                                size={16}
+                                            />
+                                        }
+                                        onClick={() =>
+                                            void tokensQuery.refetch()
+                                        }
+                                        size="xs"
+                                        variant="default"
+                                    >
+                                        Retry
+                                    </Button>
+                                </Stack>
+                            </Alert>
+                        )}
+
+                        {tokensQuery.data !== undefined && (
+                            <AppTokenTable
+                                tokens={sortedTokens}
+                                onRevoke={openRevokeConfirmation}
+                            />
+                        )}
+                    </section>
+                </ApplicationWorkSurface>
+
+                <ApplicationWorkSurface>
+                    <section aria-labelledby="create-token-heading">
+                        <ApplicationSectionHeader
+                            description="Use a separate token for each client so you can revoke access independently."
+                            title={
+                                <span id="create-token-heading">
+                                    Create an app token
+                                </span>
+                            }
+                        />
+                        <form autoComplete="off" onSubmit={handleSubmit}>
+                            <Stack gap="md">
+                                <TextInput
+                                    disabled={createMutation.isPending}
+                                    error={nameTouched ? nameError : undefined}
+                                    label="Token name"
+                                    maxLength={100}
+                                    onBlur={() => setNameTouched(true)}
+                                    onChange={(event) => {
+                                        setName(event.currentTarget.value);
+                                        createMutation.reset();
+                                    }}
+                                    placeholder="Phone reader"
+                                    required
+                                    value={name}
+                                />
+
+                                <Checkbox.Group
+                                    error={
+                                        scopesTouched ? scopesError : undefined
+                                    }
+                                    label="Allowed APIs"
+                                    onChange={handleScopeChange}
+                                    required
+                                    value={[...scopes]}
                                 >
-                                    <Stack gap="md">
-                                        <Stack gap={4}>
-                                            <Title
-                                                id="create-token-heading"
-                                                order={2}
-                                            >
-                                                Create an app token
-                                            </Title>
-                                            <Text c="dimmed" size="sm">
-                                                Use a separate token for each
-                                                client so you can revoke access
-                                                independently.
-                                            </Text>
-                                        </Stack>
-
-                                        <TextInput
-                                            disabled={createMutation.isPending}
-                                            error={
-                                                nameTouched
-                                                    ? nameError
-                                                    : undefined
-                                            }
-                                            label="Token name"
-                                            maxLength={100}
-                                            onBlur={() => setNameTouched(true)}
-                                            onChange={(event) => {
-                                                setName(
-                                                    event.currentTarget.value,
-                                                );
-                                                createMutation.reset();
-                                            }}
-                                            placeholder="Phone reader"
-                                            required
-                                            value={name}
-                                        />
-
-                                        <Checkbox.Group
-                                            error={
-                                                scopesTouched
-                                                    ? scopesError
-                                                    : undefined
-                                            }
-                                            label="Allowed APIs"
-                                            onChange={handleScopeChange}
-                                            required
-                                            value={[...scopes]}
-                                        >
-                                            <Stack gap="sm" mt="xs">
-                                                {(
-                                                    Object.entries(
-                                                        scopePresentation,
-                                                    ) as [
-                                                        AppTokenScope,
-                                                        (typeof scopePresentation)[AppTokenScope],
-                                                    ][]
-                                                ).map(
-                                                    ([scope, presentation]) => (
-                                                        <Checkbox
-                                                            description={
-                                                                presentation.description
-                                                            }
-                                                            disabled={
-                                                                createMutation.isPending
-                                                            }
-                                                            key={scope}
-                                                            label={
-                                                                presentation.label
-                                                            }
-                                                            value={scope}
-                                                        />
-                                                    ),
-                                                )}
-                                            </Stack>
-                                        </Checkbox.Group>
-
-                                        {createMutation.isError && (
-                                            <Alert
-                                                color="red"
-                                                title="Token could not be created"
-                                                role="alert"
-                                            >
-                                                {createMutation.error.message}
-                                            </Alert>
-                                        )}
-
-                                        <Group justify="flex-end">
-                                            <Button
+                                    <Stack gap="sm" mt="xs">
+                                        {(
+                                            Object.entries(
+                                                scopePresentation,
+                                            ) as [
+                                                AppTokenScope,
+                                                (typeof scopePresentation)[AppTokenScope],
+                                            ][]
+                                        ).map(([scope, presentation]) => (
+                                            <Checkbox
+                                                description={
+                                                    presentation.description
+                                                }
                                                 disabled={
-                                                    nameError !== undefined ||
-                                                    scopesError !== undefined
-                                                }
-                                                leftSection={
-                                                    <IconKey
-                                                        aria-hidden="true"
-                                                        size={18}
-                                                    />
-                                                }
-                                                loading={
                                                     createMutation.isPending
                                                 }
-                                                type="submit"
-                                            >
-                                                Create token
-                                            </Button>
-                                        </Group>
+                                                key={scope}
+                                                label={presentation.label}
+                                                value={scope}
+                                            />
+                                        ))}
                                     </Stack>
-                                </form>
-                            </Stack>
-                        </Stack>
-                    </ApplicationWorkSurface>
+                                </Checkbox.Group>
 
-                    <ApplicationWorkSurface>
-                        <Stack
-                            component="section"
-                            gap="md"
-                            aria-labelledby="active-tokens-heading"
-                        >
-                            <Group justify="space-between" align="center">
-                                <Title id="active-tokens-heading" order={2}>
-                                    Active tokens
-                                </Title>
-                                {tokensQuery.isFetching &&
-                                    !tokensQuery.isPending && (
-                                        <Group
-                                            gap="xs"
-                                            role="status"
-                                            aria-live="polite"
-                                        >
-                                            <Loader size="xs" />
-                                            <Text c="dimmed" size="xs">
-                                                Updating…
-                                            </Text>
-                                        </Group>
-                                    )}
-                            </Group>
+                                {createMutation.isError && (
+                                    <Alert
+                                        color="red"
+                                        title="Token could not be created"
+                                        role="alert"
+                                    >
+                                        {createMutation.error.message}
+                                    </Alert>
+                                )}
 
-                            {tokensQuery.isPending && (
-                                <Group
-                                    aria-live="polite"
-                                    justify="center"
-                                    py="xl"
-                                    role="status"
-                                >
-                                    <Loader size="sm" />
-                                    <Text size="sm">Loading app tokens…</Text>
+                                <Group mt="xs">
+                                    <Button
+                                        disabled={
+                                            nameError !== undefined ||
+                                            scopesError !== undefined
+                                        }
+                                        leftSection={
+                                            <IconKey
+                                                aria-hidden="true"
+                                                size={16}
+                                            />
+                                        }
+                                        loading={createMutation.isPending}
+                                        type="submit"
+                                        variant="filled"
+                                    >
+                                        Create token
+                                    </Button>
                                 </Group>
-                            )}
 
-                            {tokensQuery.isError && (
-                                <Alert
-                                    color="red"
-                                    title="App tokens are unavailable"
-                                    role="alert"
-                                >
-                                    <Stack align="flex-start" gap="sm">
-                                        <Text size="sm">
-                                            {tokensQuery.error.message}
-                                        </Text>
-                                        <Button
-                                            leftSection={
-                                                <IconRefresh
-                                                    aria-hidden="true"
-                                                    size={16}
-                                                />
-                                            }
-                                            onClick={() =>
-                                                void tokensQuery.refetch()
-                                            }
-                                            size="xs"
-                                            variant="light"
-                                        >
-                                            Retry
-                                        </Button>
-                                    </Stack>
-                                </Alert>
-                            )}
+                                {plaintextToken !== null && (
+                                    <Alert
+                                        color="gray"
+                                        title="Copy this token now"
+                                        role="status"
+                                    >
+                                        <Stack gap="sm">
+                                            <Text size="sm">
+                                                Larafeed shows it only once. It
+                                                cannot be recovered after you
+                                                dismiss this message or leave
+                                                this page.
+                                            </Text>
+                                            <Code
+                                                block
+                                                aria-label="New app token"
+                                                className={classes.secret}
+                                            >
+                                                {plaintextToken}
+                                            </Code>
+                                            <Group gap="xs">
+                                                <CopyButton
+                                                    value={plaintextToken}
+                                                >
+                                                    {({ copied, copy }) => (
+                                                        <Button
+                                                            leftSection={
+                                                                copied ? (
+                                                                    <IconCheck
+                                                                        aria-hidden="true"
+                                                                        size={
+                                                                            16
+                                                                        }
+                                                                    />
+                                                                ) : (
+                                                                    <IconCopy
+                                                                        aria-hidden="true"
+                                                                        size={
+                                                                            16
+                                                                        }
+                                                                    />
+                                                                )
+                                                            }
+                                                            onClick={copy}
+                                                            size="xs"
+                                                            variant="default"
+                                                        >
+                                                            {copied
+                                                                ? 'Copied'
+                                                                : 'Copy token'}
+                                                        </Button>
+                                                    )}
+                                                </CopyButton>
+                                                <Button
+                                                    onClick={() =>
+                                                        setPlaintextToken(null)
+                                                    }
+                                                    size="xs"
+                                                    variant="subtle"
+                                                >
+                                                    I saved it
+                                                </Button>
+                                            </Group>
+                                        </Stack>
+                                    </Alert>
+                                )}
+                            </Stack>
+                        </form>
+                    </section>
+                </ApplicationWorkSurface>
 
-                            {tokensQuery.data !== undefined && (
-                                <AppTokenList
-                                    tokens={sortedTokens}
-                                    onRevoke={openRevokeConfirmation}
-                                />
-                            )}
-                        </Stack>
-                    </ApplicationWorkSurface>
-                </Stack>
+                <ApplicationWorkSurface>
+                    <section aria-labelledby="connection-details-heading">
+                        <ApplicationSectionHeader
+                            description="Enter these details in your reader app. Do not use your passkey."
+                            title={
+                                <span id="connection-details-heading">
+                                    Connect a reader app
+                                </span>
+                            }
+                        />
+                        <ConnectionDetails
+                            apiOrigin={apiOrigin}
+                            username={username}
+                        />
+                    </section>
+                </ApplicationWorkSurface>
             </ApplicationSettingsContent>
         </ApplicationPage>
     );

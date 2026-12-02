@@ -1,19 +1,56 @@
 .canvas {
+    display: grid;
     min-height: 100dvh;
+    padding: var(--ds-space-7) var(--ds-space-5);
     color: var(--ds-ink);
-    background: var(--ds-canvas);
+    background: var(--ds-paper);
+    place-items: center;
 }
 
-.brand {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--ds-space-3);
-    color: var(--ds-ink);
-    letter-spacing: -0.025em;
+/* Sits a little above the middle, where the eye lands first. */
+.column {
+    display: grid;
+    width: 100%;
+    max-width: 22rem;
+    gap: var(--ds-space-5);
+    margin-bottom: 12vh;
 }
 
-.panel {
-    border: 1px solid var(--ds-work-line);
-    background: var(--ds-surface-work);
-    box-shadow: var(--ds-shadow-work);
+.logo {
+    display: block;
+    color: var(--ds-ink);
+}
+
+.heading {
+    display: grid;
+    gap: var(--ds-space-2);
+}
+
+.title {
+    color: var(--ds-ink);
+    font-family: var(--ds-font-reading);
+    font-size: 1.75rem;
+    font-weight: 600;
+    line-height: 1.2;
+}
+
+.description {
+    color: var(--ds-muted);
+    font-size: var(--mantine-font-size-sm);
+    line-height: 1.5;
+}
+
+@media (max-width: 43.74em) {
+    .canvas {
+        align-items: start;
+        padding-top: 18vh;
+    }
+
+    .column {
+        margin-bottom: 0;
+    }
+
+    .title {
+        font-size: 1.5rem;
+    }
 }

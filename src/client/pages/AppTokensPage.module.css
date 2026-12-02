@@ -1,0 +1,77 @@
+/* Connection details: a two-column list of labels and copyable values. */
+.details {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: 6px var(--ds-space-5);
+    margin: 0;
+    font-size: var(--mantine-font-size-sm);
+}
+
+.details dt {
+    color: var(--ds-muted);
+}
+
+.details dd {
+    min-width: 0;
+    margin: 0;
+    color: var(--ds-ink);
+}
+
+.copyValue {
+    display: inline-flex;
+    max-width: 100%;
+    align-items: center;
+    gap: var(--ds-space-1);
+}
+
+.machineValue,
+.prefix {
+    font-family: var(--ds-font-mono);
+    overflow-wrap: anywhere;
+}
+
+.machineValue {
+    color: var(--ds-ink);
+    font-size: 0.8125rem;
+}
+
+.prefix {
+    color: var(--ds-muted);
+    font-size: var(--mantine-font-size-xs);
+}
+
+.table td {
+    font-size: var(--mantine-font-size-sm);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.table td:first-child {
+    white-space: normal;
+}
+
+.secret {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+@media (max-width: 30em) {
+    .details {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 2px;
+    }
+
+    .details dd + dt {
+        margin-top: var(--ds-space-2);
+    }
+}
+
+/* Tables sit flush with the section text. */
+.table :is(th, td):first-child {
+    padding-inline-start: 0;
+}
+
+.table :is(th, td):last-child {
+    padding-inline-end: 0;
+}

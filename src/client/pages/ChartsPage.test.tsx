@@ -146,8 +146,9 @@ describe('chart report pages', () => {
         expect(refreshAttemptSeries).toContainEqual({
             name: 'totalAttempts',
             label: 'Total attempts',
-            color: 'sky.6',
+            color: 'var(--ds-chart-1)',
         });
+        expect(markup).toContain('aria-label="Refresh health summary"');
         expect(markup).not.toContain('Reading density');
     });
 

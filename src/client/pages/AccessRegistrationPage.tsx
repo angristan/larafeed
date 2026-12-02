@@ -1,12 +1,4 @@
-import {
-    Alert,
-    Button,
-    Group,
-    Loader,
-    Stack,
-    Text,
-    TextInput,
-} from '@mantine/core';
+import { Alert, Button, Stack, Text, TextInput } from '@mantine/core';
 import type { AccessLinkPurpose } from '@shared/schemas/auth';
 import { IconFingerprint, IconInfoCircle } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -191,7 +183,7 @@ export function AccessRegistrationPage({
             : {
                   title: 'Recover your account',
                   description:
-                      'Create a new passkey. Existing sessions will be signed out.',
+                      'Saving a new passkey signs out your other sessions.',
                   submit: 'Create recovery passkey',
               };
 
@@ -210,7 +202,7 @@ export function AccessRegistrationPage({
 
             {!passkeysSupported && (
                 <Alert
-                    color="orange"
+                    color="red"
                     icon={<IconInfoCircle aria-hidden="true" size={18} />}
                     title="Passkeys are not supported"
                     role="alert"
@@ -220,21 +212,14 @@ export function AccessRegistrationPage({
                 </Alert>
             )}
 
-            {configQuery.isPending && (
-                <Group justify="center" py="md" aria-live="polite">
-                    <Loader size="sm" />
-                    <Text size="sm">Preparing secure setup…</Text>
-                </Group>
-            )}
-
             {configQuery.isError && (
                 <Alert color="red" title="Setup is unavailable" role="alert">
-                    <Stack gap="sm">
+                    <Stack align="flex-start" gap="sm">
                         <Text size="sm">{configQuery.error.message}</Text>
                         <Button
                             onClick={() => void configQuery.refetch()}
                             size="xs"
-                            variant="light"
+                            variant="default"
                         >
                             Retry
                         </Button>
@@ -252,7 +237,7 @@ export function AccessRegistrationPage({
                 <Stack gap="md">
                     <TextInput
                         label="Passkey name"
-                        description="Use a name that helps you recognize this device."
+                        description="Helps you tell your devices apart later."
                         placeholder="MacBook Touch ID"
                         value={name}
                         onChange={(event) => setName(event.currentTarget.value)}
@@ -275,11 +260,15 @@ export function AccessRegistrationPage({
                     <Button
                         type="submit"
                         size="md"
+                        variant="filled"
                         fullWidth
                         leftSection={
                             <IconFingerprint aria-hidden="true" size={20} />
                         }
-                        loading={registrationMutation.isPending}
+                        loading={
+                            registrationMutation.isPending ||
+                            configQuery.isPending
+                        }
                         disabled={
                             accessToken === undefined ||
                             !passkeysSupported ||

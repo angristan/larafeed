@@ -4,10 +4,8 @@ import { BarChart, Heatmap, LineChart } from '@mantine/charts';
 import {
     Alert,
     Button,
-    Group,
     Loader,
     NavLink,
-    Paper,
     SegmentedControl,
     Select,
     Skeleton,
@@ -15,12 +13,12 @@ import {
     Table,
     Text,
     TextInput,
-    Title,
     VisuallyHidden,
 } from '@mantine/core';
 import {
     IconActivity,
     IconChartHistogram,
+    IconChevronRight,
     IconListDetails,
     IconRefresh,
 } from '@tabler/icons-react';
@@ -30,7 +28,6 @@ import {
     type ReactNode,
     type PointerEvent as ReactPointerEvent,
     useEffect,
-    useId,
     useMemo,
     useState,
 } from 'react';
@@ -43,9 +40,14 @@ import {
     parseChartState,
 } from '../chartState';
 import {
+    ApplicationContent,
     ApplicationPage,
+    ApplicationSectionHeader,
     ApplicationSidebarHeader,
     ApplicationSidebarNavigation,
+    ApplicationSummary,
+    type ApplicationSummaryItem,
+    ApplicationWorkSurface,
 } from '../components/ApplicationPage';
 import { chartQueryOptions } from '../queries/charts';
 import { subscriptionManagementQueryOptions } from '../queries/subscriptions';
@@ -53,30 +55,64 @@ import classes from './ChartsPage.module.css';
 
 type ChartReportView = 'overview' | 'reading' | 'refresh' | 'backlog';
 
-// Each measure keeps one theme color on every chart and heatmap: received
-// is sage, read is sky, favorites are honey, the unread backlog is gray,
-// and refresh failures are rust.
-export const refreshAttemptSeries = [
-    {
-        name: 'successes',
-        label: 'Successful',
-        color: 'sage.6',
-    },
-    {
-        name: 'failures',
-        label: 'Failed',
-        color: 'rust.6',
-    },
+interface ChartSeries {
+    readonly name: string;
+    readonly label: string;
+    readonly color: string;
+}
+
+// Each measure keeps one chart token on every chart and heatmap (DESIGN.md):
+// received is neutral, read is slate, favorites are amber. Single-measure
+// lines are ink, and refresh failures are rust.
+const seriesColor = {
+    received: 'var(--ds-chart-1)',
+    read: 'var(--ds-chart-2)',
+    saved: 'var(--ds-chart-3)',
+    line: 'var(--ds-ink)',
+    failure: 'var(--ds-rust)',
+} as const;
+
+const readingFlowSeries: readonly ChartSeries[] = [
+    { name: 'received', label: 'Received', color: seriesColor.received },
+    { name: 'read', label: 'Read', color: seriesColor.read },
+    { name: 'saved', label: 'Favorites', color: seriesColor.saved },
+];
+
+export const refreshAttemptSeries: readonly ChartSeries[] = [
     {
         name: 'totalAttempts',
         label: 'Total attempts',
-        color: 'sky.6',
+        color: seriesColor.received,
     },
+    { name: 'successes', label: 'Successful', color: seriesColor.read },
+    { name: 'failures', label: 'Failed', color: seriesColor.failure },
 ];
 
-// Drop date ticks that would collide instead of forcing a minimum chart
-// width, so charts fit a phone screen without sideways scrolling.
-const dateAxisProps = { minTickGap: 24 } as const;
+// Hairline grid, no axis titles; the section heading names the measure.
+// Tick text color comes from ChartsPage.module.css. Date ticks that would collide are dropped so charts fit a phone screen.
+const chartFrameProps = {
+    gridColor: 'var(--ds-line)',
+    strokeDasharray: '0',
+    tickLine: 'none',
+    withLegend: false,
+    xAxisProps: { minTickGap: 24 },
+} as const;
+
+const lineProps = {
+    ...chartFrameProps,
+    curveType: 'linear',
+    dotProps: { r: 0 },
+    activeDotProps: { r: 3.5, strokeWidth: 0 },
+    strokeWidth: 1.5,
+} as const;
+
+const percentAxis = { domain: [0, 100] };
+
+const formatCount = (value: number) =>
+    Number.isFinite(value) ? Number(value).toLocaleString() : '–';
+const formatRate = (value: number) =>
+    Number.isFinite(value) ? Number(value).toFixed(1) : '–';
+const formatPercent = (value: number | null) => `${(value ?? 0).toFixed(1)}%`;
 
 const formatDate = (date: string) =>
     new Date(`${date}T00:00:00.000Z`).toLocaleDateString('en-US', {
@@ -94,73 +130,61 @@ const formatShortDate = (date: string) =>
         timeZone: 'UTC',
     });
 
-function SummaryMetric({
-    label,
-    value,
-    description,
-}: {
-    readonly label: string;
-    readonly value: string;
-    readonly description?: string;
-}) {
+function formatWindow({ startDate, endDate }: ChartData['window']): string {
+    const year = (date: string) => date.slice(0, 4);
+    const withYear = (date: string) =>
+        `${formatShortDate(date)}, ${year(date)}`;
+    return year(startDate) === year(endDate)
+        ? `${formatShortDate(startDate)} – ${withYear(endDate)}`
+        : `${withYear(startDate)} – ${withYear(endDate)}`;
+}
+
+function SeriesKey({ series }: { readonly series: readonly ChartSeries[] }) {
     return (
-        <div className={classes.summaryMetric}>
-            <Text className={classes.metricLabel} component="span">
-                {label}
-            </Text>
-            <Text className={classes.metricValue} component="strong">
-                {value}
-            </Text>
-            {description !== undefined && (
-                <Text c="dimmed" component="span" size="xs">
-                    {description}
-                </Text>
-            )}
+        <ul aria-label="Series" className={classes.seriesKey}>
+            {series.map((item) => (
+                <li key={item.name}>
+                    <span
+                        aria-hidden="true"
+                        className={classes.swatch}
+                        style={{ background: item.color }}
+                    />
+                    {item.label}
+                </li>
+            ))}
+        </ul>
+    );
+}
+
+function HeatmapKey({ color }: { readonly color: string }) {
+    return (
+        <div aria-hidden="true" className={classes.seriesKey}>
+            <span>Less</span>
+            {heatmapRamp(color).map((shade) => (
+                <span
+                    className={classes.swatch}
+                    key={shade}
+                    style={{ background: shade }}
+                />
+            ))}
+            <span>More</span>
         </div>
     );
 }
 
-interface InstrumentMetric {
-    readonly description?: string;
-    readonly label: string;
-    readonly value: string;
-}
-
-function InstrumentStrip({
-    label,
-    metrics,
-}: {
-    readonly label: string;
-    readonly metrics: readonly InstrumentMetric[];
-}) {
-    return (
-        <Paper
-            aria-label={`${label} summary`}
-            className={classes.instrumentStrip}
-            component="section"
-            p={0}
-        >
-            <div className={classes.instrumentMetrics}>
-                {metrics.map((metric) => (
-                    <SummaryMetric key={metric.label} {...metric} />
-                ))}
-            </div>
-        </Paper>
-    );
-}
-
-function ChartSurface({
+function ChartSection({
     children,
     detail,
-    primary = false,
+    footer,
+    keySeries,
     title,
 }: {
     readonly children: ReactNode;
     readonly detail?: string;
-    readonly primary?: boolean;
+    readonly footer?: ReactNode;
+    readonly keySeries?: ReactNode;
     readonly title: string;
 }) {
-    const titleId = useId();
     const trackTooltip = (event: ReactPointerEvent<HTMLDivElement>) => {
         if (event.pointerType !== 'mouse') return;
         const region = event.currentTarget;
@@ -180,30 +204,17 @@ function ChartSurface({
     };
 
     return (
-        <Paper
-            aria-labelledby={titleId}
-            className={`${classes.chartSurface} ${
-                primary ? classes.primaryChart : ''
-            }`}
-            component="section"
-            p={0}
-        >
-            <header className={classes.surfaceHeader}>
-                <div>
-                    <Title id={titleId} order={3}>
-                        {title}
-                    </Title>
-                    {detail !== undefined && (
-                        <Text c="dimmed" size="xs">
-                            {detail}
-                        </Text>
-                    )}
-                </div>
-            </header>
+        <ApplicationWorkSurface>
+            <ApplicationSectionHeader
+                actions={keySeries}
+                description={detail}
+                title={title}
+            />
             <div className={classes.chartBody} onPointerMove={trackTooltip}>
                 {children}
             </div>
-        </Paper>
+            {footer}
+        </ApplicationWorkSurface>
     );
 }
 
@@ -223,9 +234,17 @@ function ChartDataDisclosure({
 
     return (
         <details className={classes.dataDisclosure}>
-            <summary>View daily chart data</summary>
+            <summary>
+                <IconChevronRight
+                    aria-hidden="true"
+                    className={classes.disclosureIcon}
+                    size={14}
+                    stroke={1.5}
+                />
+                View daily chart data
+            </summary>
             <Table.ScrollContainer minWidth={reading ? 560 : 500}>
-                <Table striped withRowBorders>
+                <Table className={classes.dataTable} withRowBorders>
                     <Table.Thead>
                         <Table.Tr>
                             <Table.Th>Date</Table.Th>
@@ -322,6 +341,89 @@ function heatmapData(
     return result;
 }
 
+function heatmapRamp(color: string): string[] {
+    return [30, 55, 80, 100].map((share) =>
+        share === 100
+            ? color
+            : `color-mix(in srgb, ${color} ${share}%, var(--ds-paper))`,
+    );
+}
+
+function DensityHeatmap({
+    color,
+    data,
+    days,
+    label,
+    window,
+}: {
+    readonly color: string;
+    readonly data: Record<string, number>;
+    readonly days: number;
+    readonly label: (value: number) => string;
+    readonly window: ChartData['window'];
+}) {
+    // Short windows get larger cells so a month does not shrink to a stamp.
+    const rectSize = days <= 120 ? 16 : 9;
+    return (
+        <Heatmap
+            colors={heatmapRamp(color)}
+            data={data}
+            endDate={window.endDate}
+            gap={days <= 120 ? 3 : 2}
+            getTooltipLabel={({ date, value }) =>
+                `${formatDate(date)} – ${label(value ?? 0)}`
+            }
+            rectRadius={2}
+            rectSize={rectSize}
+            startDate={window.startDate}
+            withMonthLabels
+            withTooltip
+            withWeekdayLabels
+        />
+    );
+}
+
+function ReadingFlowChart({
+    data,
+    withCoverage = false,
+}: {
+    readonly data: ChartData;
+    readonly withCoverage?: boolean;
+}) {
+    const readingFlow = data.days.map((day) => ({
+        date: formatShortDate(day.date),
+        received: day.received,
+        read: day.markedRead ?? 0,
+        saved: day.saved ?? 0,
+    }));
+    const coverage =
+        data.activityCoverageStart === null
+            ? 'Reader activity tracking starts after this chart window.'
+            : `Reader activity tracking is complete from ${data.activityCoverageStart}. Earlier days are shown as unavailable.`;
+    return (
+        <ChartSection
+            detail="Received, read, and added to favorites"
+            footer={
+                withCoverage ? (
+                    <Text className={classes.note}>{coverage}</Text>
+                ) : undefined
+            }
+            keySeries={<SeriesKey series={readingFlowSeries} />}
+            title="Reading flow"
+        >
+            <BarChart
+                {...chartFrameProps}
+                data={readingFlow}
+                dataKey="date"
+                h={280}
+                maxBarWidth={14}
+                series={[...readingFlowSeries]}
+                valueFormatter={formatCount}
+            />
+        </ChartSection>
+    );
+}
+
 function ChartsDashboard({
     data,
     view,
@@ -329,15 +431,6 @@ function ChartsDashboard({
     readonly data: ChartData;
     readonly view: ChartReportView;
 }) {
-    const reads = heatmapData(data.days, 'markedRead');
-    const entries = heatmapData(data.days, 'received');
-    const saved = heatmapData(data.days, 'saved');
-    const readingFlow = data.days.map((day) => ({
-        date: formatShortDate(day.date),
-        received: day.received,
-        read: day.markedRead ?? 0,
-        saved: day.saved ?? 0,
-    }));
     const refreshActivity = data.days.map((day) => ({
         date: formatShortDate(day.date),
         successes: day.refreshSuccesses,
@@ -361,479 +454,318 @@ function ChartsDashboard({
         date: formatShortDate(day.date),
         rate: day.cohortReadThroughRate,
     }));
-    const instrument = {
+    const { summary } = data;
+    const summaries: Record<
+        ChartReportView,
+        { label: string; items: ApplicationSummaryItem[] }
+    > = {
         overview: {
             label: 'Overview',
-            metrics: [
+            items: [
                 {
-                    label: 'Entries received',
-                    value: data.summary.received.toLocaleString(),
+                    label: 'entries received',
+                    value: summary.received.toLocaleString(),
                 },
                 {
-                    label: 'Read-through',
-                    value: `${(data.summary.cohortReadThroughRate ?? 0).toFixed(
-                        1,
-                    )}%`,
+                    label: 'read-through',
+                    value: formatPercent(summary.cohortReadThroughRate),
                 },
                 {
-                    label: 'Current backlog',
-                    value: data.summary.currentUnread.toLocaleString(),
+                    label: 'unread backlog',
+                    value: summary.currentUnread.toLocaleString(),
                 },
                 {
-                    label: 'Refresh success',
-                    value: `${(data.summary.refreshSuccessRate ?? 0).toFixed(
-                        1,
-                    )}%`,
+                    label: 'refresh success',
+                    value: formatPercent(summary.refreshSuccessRate),
                 },
             ],
         },
         reading: {
             label: 'Reading activity',
-            metrics: [
+            items: [
                 {
-                    label: 'Received',
-                    value: data.summary.received.toLocaleString(),
+                    label: 'received',
+                    value: summary.received.toLocaleString(),
                 },
                 {
-                    label: 'Read',
-                    value: data.summary.currentlyRead.toLocaleString(),
+                    label: 'read',
+                    value: summary.currentlyRead.toLocaleString(),
                 },
                 {
-                    label: 'Favorites',
-                    value: data.summary.currentlySaved.toLocaleString(),
+                    label: 'favorites',
+                    value: summary.currentlySaved.toLocaleString(),
                 },
                 {
-                    label: 'Read-through',
-                    value: `${(data.summary.cohortReadThroughRate ?? 0).toFixed(
-                        1,
-                    )}%`,
+                    label: 'read-through',
+                    value: formatPercent(summary.cohortReadThroughRate),
                 },
             ],
         },
         refresh: {
             label: 'Refresh health',
-            metrics: [
+            items: [
                 {
-                    label: 'Attempts',
-                    value: data.summary.refreshAttempts.toLocaleString(),
+                    label: 'attempts',
+                    value: summary.refreshAttempts.toLocaleString(),
                 },
                 {
-                    label: 'Success rate',
-                    value: `${(data.summary.refreshSuccessRate ?? 0).toFixed(
-                        1,
-                    )}%`,
+                    label: 'success rate',
+                    value: formatPercent(summary.refreshSuccessRate),
                 },
                 {
-                    label: 'Failures',
-                    value: data.summary.refreshFailures.toLocaleString(),
+                    label: 'failures',
+                    value: summary.refreshFailures.toLocaleString(),
+                    tone: summary.refreshFailures > 0 ? 'failure' : undefined,
                 },
                 {
-                    label: 'Entries created',
-                    value: data.summary.refreshEntriesCreated.toLocaleString(),
+                    label: 'entries created',
+                    value: summary.refreshEntriesCreated.toLocaleString(),
                 },
             ],
         },
         backlog: {
             label: 'Backlog pressure',
-            metrics: [
+            items: [
                 {
-                    label: 'Current backlog',
-                    value: data.summary.currentUnread.toLocaleString(),
+                    label: 'unread backlog',
+                    value: summary.currentUnread.toLocaleString(),
                 },
                 {
-                    label: 'Read-through',
-                    value: `${(data.summary.cohortReadThroughRate ?? 0).toFixed(
-                        1,
-                    )}%`,
+                    label: 'read-through',
+                    value: formatPercent(summary.cohortReadThroughRate),
                 },
                 {
-                    label: 'Received',
-                    value: data.summary.received.toLocaleString(),
+                    label: 'received',
+                    value: summary.received.toLocaleString(),
                 },
                 {
-                    label: 'Read',
-                    value: data.summary.currentlyRead.toLocaleString(),
+                    label: 'read',
+                    value: summary.currentlyRead.toLocaleString(),
                 },
             ],
         },
-    }[view];
+    };
+    const current = summaries[view];
+    const dayCount = data.days.length;
+
+    const backlogChart = (title: string, detail: string, h: number) => (
+        <ChartSection detail={detail} title={title}>
+            <LineChart
+                {...lineProps}
+                data={backlog}
+                dataKey="date"
+                h={h}
+                series={[
+                    {
+                        name: 'backlog',
+                        label: 'Unread backlog',
+                        color: seriesColor.line,
+                    },
+                ]}
+                valueFormatter={formatCount}
+            />
+        </ChartSection>
+    );
+    const successRateChart = (title: string) => (
+        <ChartSection detail="Successful attempts by day" title={title}>
+            <LineChart
+                {...lineProps}
+                connectNulls={false}
+                data={refreshRates}
+                dataKey="date"
+                h={220}
+                series={[
+                    {
+                        name: 'successRate',
+                        label: 'Success rate',
+                        color: seriesColor.line,
+                    },
+                ]}
+                unit="%"
+                valueFormatter={formatRate}
+                yAxisProps={percentAxis}
+            />
+        </ChartSection>
+    );
 
     return (
-        <Stack gap="md">
-            <InstrumentStrip {...instrument} />
+        <>
+            <ApplicationSummary
+                items={current.items}
+                label={`${current.label} summary`}
+            />
 
             {view === 'overview' && (
-                <Stack gap="md">
-                    <ChartSurface
-                        detail="Received, read, and added to favorites"
-                        primary
-                        title="Reading flow"
-                    >
-                        <BarChart
-                            data={readingFlow}
-                            dataKey="date"
-                            xAxisProps={dateAxisProps}
-                            h={300}
-                            maxBarWidth={18}
-                            series={[
-                                {
-                                    name: 'received',
-                                    label: 'Received',
-                                    color: 'sage.6',
-                                },
-                                {
-                                    name: 'read',
-                                    label: 'Read',
-                                    color: 'sky.6',
-                                },
-                                {
-                                    name: 'saved',
-                                    label: 'Favorites',
-                                    color: 'honey.6',
-                                },
-                            ]}
-                            valueFormatter={(value) =>
-                                Number(value).toLocaleString()
-                            }
-                            withLegend
-                            xAxisLabel="Date"
-                            yAxisLabel="Entries"
-                        />
-                    </ChartSurface>
+                <>
+                    <ReadingFlowChart data={data} />
                     <div className={classes.reportGrid}>
-                        <ChartSurface title="Unread backlog">
-                            <LineChart
-                                data={backlog}
-                                dataKey="date"
-                                xAxisProps={dateAxisProps}
-                                h={260}
-                                series={[
-                                    {
-                                        name: 'backlog',
-                                        label: 'Unread backlog',
-                                        color: 'gray.6',
-                                    },
-                                ]}
-                                valueFormatter={(value) =>
-                                    Number.isFinite(value)
-                                        ? Number(value).toLocaleString()
-                                        : '–'
-                                }
-                                withLegend={false}
-                                xAxisLabel="Date"
-                                yAxisLabel="Entries"
-                            />
-                        </ChartSurface>
-                        <ChartSurface title="Refresh success rate">
-                            <LineChart
-                                connectNulls={false}
-                                data={refreshRates}
-                                dataKey="date"
-                                xAxisProps={dateAxisProps}
-                                h={260}
-                                series={[
-                                    {
-                                        name: 'successRate',
-                                        label: 'Success rate %',
-                                        color: 'sage.6',
-                                    },
-                                ]}
-                                unit="%"
-                                valueFormatter={(value) =>
-                                    Number.isFinite(value)
-                                        ? Number(value).toFixed(1)
-                                        : '–'
-                                }
-                                withLegend={false}
-                                xAxisLabel="Date"
-                            />
-                        </ChartSurface>
+                        {backlogChart(
+                            'Unread backlog',
+                            'Unread pressure over time',
+                            220,
+                        )}
+                        {successRateChart('Refresh success rate')}
                     </div>
-                </Stack>
+                </>
             )}
 
             {view === 'reading' && (
-                <Stack component="section" gap="md">
-                    <ChartSurface
-                        detail="Received, read, and added to favorites"
-                        primary
-                        title="Reading flow"
-                    >
-                        <BarChart
-                            data={readingFlow}
-                            dataKey="date"
-                            xAxisProps={dateAxisProps}
-                            h={300}
-                            maxBarWidth={18}
-                            series={[
-                                {
-                                    name: 'received',
-                                    label: 'Received',
-                                    color: 'sage.6',
-                                },
-                                {
-                                    name: 'read',
-                                    label: 'Read',
-                                    color: 'sky.6',
-                                },
-                                {
-                                    name: 'saved',
-                                    label: 'Favorites',
-                                    color: 'honey.6',
-                                },
-                            ]}
-                            valueFormatter={(value) =>
-                                Number(value).toLocaleString()
-                            }
-                            withLegend
-                            xAxisLabel="Date"
-                            yAxisLabel="Entries"
-                        />
-                    </ChartSurface>
+                <>
+                    <ReadingFlowChart data={data} withCoverage />
                     <div className={classes.reportGrid}>
-                        <ChartSurface
+                        <ChartSection
                             detail="Reads per calendar day"
+                            keySeries={<HeatmapKey color={seriesColor.read} />}
                             title="Reading density"
                         >
-                            <Heatmap
-                                colors={[
-                                    'var(--mantine-color-sky-1)',
-                                    'var(--mantine-color-sky-4)',
-                                    'var(--mantine-color-sky-6)',
-                                    'var(--mantine-color-sky-8)',
-                                ]}
-                                data={reads}
-                                endDate={data.window.endDate}
-                                getTooltipLabel={({ date, value }) =>
-                                    `${formatDate(date)} – ${
-                                        value === null || value === 0
-                                            ? 'No reads'
-                                            : `${value} read${value > 1 ? 's' : ''}`
-                                    }`
+                            <DensityHeatmap
+                                color={seriesColor.read}
+                                data={heatmapData(data.days, 'markedRead')}
+                                days={dayCount}
+                                label={(value) =>
+                                    value === 0
+                                        ? 'No reads'
+                                        : `${value} read${value > 1 ? 's' : ''}`
                                 }
-                                startDate={data.window.startDate}
-                                withMonthLabels
-                                withTooltip
-                                withWeekdayLabels
+                                window={data.window}
                             />
-                        </ChartSurface>
-                        <ChartSurface
+                        </ChartSection>
+                        <ChartSection
                             detail="Entries added to favorites per calendar day"
+                            keySeries={<HeatmapKey color={seriesColor.saved} />}
                             title="Favorites density"
                         >
-                            <Heatmap
-                                colors={[
-                                    'var(--mantine-color-honey-1)',
-                                    'var(--mantine-color-honey-4)',
-                                    'var(--mantine-color-honey-6)',
-                                    'var(--mantine-color-honey-8)',
-                                ]}
-                                data={saved}
-                                endDate={data.window.endDate}
-                                getTooltipLabel={({ date, value }) =>
-                                    `${formatDate(date)} – ${
-                                        value === null || value === 0
-                                            ? 'No favorites'
-                                            : `${value} favorite${value > 1 ? 's' : ''}`
-                                    }`
+                            <DensityHeatmap
+                                color={seriesColor.saved}
+                                data={heatmapData(data.days, 'saved')}
+                                days={dayCount}
+                                label={(value) =>
+                                    value === 0
+                                        ? 'No favorites'
+                                        : `${value} favorite${value > 1 ? 's' : ''}`
                                 }
-                                startDate={data.window.startDate}
-                                withMonthLabels
-                                withTooltip
-                                withWeekdayLabels
+                                window={data.window}
                             />
-                        </ChartSurface>
+                        </ChartSection>
                     </div>
-                    <Alert color="blue" variant="light">
-                        {data.activityCoverageStart === null
-                            ? 'Reader activity tracking starts after this chart window.'
-                            : `Reader activity tracking is complete from ${data.activityCoverageStart}. Earlier days are shown as unavailable.`}
-                    </Alert>
-                </Stack>
+                </>
             )}
 
-            {view === 'refresh' && (
-                <Stack component="section" gap="md">
-                    {data.summary.refreshAttempts > 0 ? (
-                        <Stack gap="md">
-                            <ChartSurface
-                                detail="Successful and failed refreshes"
-                                primary
-                                title="Refresh attempts"
+            {view === 'refresh' &&
+                (summary.refreshAttempts > 0 ? (
+                    <>
+                        <ChartSection
+                            detail="Successful and failed refreshes"
+                            keySeries={
+                                <SeriesKey series={refreshAttemptSeries} />
+                            }
+                            title="Refresh attempts"
+                        >
+                            <LineChart
+                                {...lineProps}
+                                data={refreshActivity}
+                                dataKey="date"
+                                h={280}
+                                series={[...refreshAttemptSeries]}
+                                valueFormatter={formatCount}
+                            />
+                        </ChartSection>
+                        <div className={classes.reportGrid}>
+                            {successRateChart('Success rate')}
+                            <ChartSection
+                                detail="New entries found during refreshes"
+                                title="Entries created"
                             >
                                 <LineChart
+                                    {...lineProps}
                                     data={refreshActivity}
                                     dataKey="date"
-                                    xAxisProps={dateAxisProps}
-                                    h={300}
-                                    series={refreshAttemptSeries}
-                                    valueFormatter={(value) =>
-                                        Number.isFinite(value)
-                                            ? Number(value).toLocaleString()
-                                            : '–'
-                                    }
-                                    withLegend
-                                    xAxisLabel="Date"
-                                    yAxisLabel="Attempts"
+                                    h={220}
+                                    series={[
+                                        {
+                                            name: 'entriesCreated',
+                                            label: 'Entries created',
+                                            color: seriesColor.line,
+                                        },
+                                    ]}
+                                    valueFormatter={formatCount}
                                 />
-                            </ChartSurface>
-                            <div className={classes.reportGrid}>
-                                <ChartSurface
-                                    detail="Successful attempts by day"
-                                    title="Success rate"
-                                >
-                                    <LineChart
-                                        connectNulls={false}
-                                        data={refreshRates}
-                                        dataKey="date"
-                                        xAxisProps={dateAxisProps}
-                                        h={300}
-                                        series={[
-                                            {
-                                                name: 'successRate',
-                                                label: 'Success rate %',
-                                                color: 'sage.6',
-                                            },
-                                        ]}
-                                        unit="%"
-                                        valueFormatter={(value) =>
-                                            Number.isFinite(value)
-                                                ? Number(value).toFixed(1)
-                                                : '–'
-                                        }
-                                        withLegend={false}
-                                        xAxisLabel="Date"
-                                    />
-                                </ChartSurface>
-                                <ChartSurface
-                                    detail="New entries found during refreshes"
-                                    title="Entries created"
-                                >
-                                    <LineChart
-                                        data={refreshActivity}
-                                        dataKey="date"
-                                        xAxisProps={dateAxisProps}
-                                        h={260}
-                                        series={[
-                                            {
-                                                name: 'entriesCreated',
-                                                label: 'Entries created',
-                                                color: 'sky.6',
-                                            },
-                                        ]}
-                                        valueFormatter={(value) =>
-                                            Number(value).toLocaleString()
-                                        }
-                                        withLegend={false}
-                                        xAxisLabel="Date"
-                                        yAxisLabel="Entries"
-                                    />
-                                </ChartSurface>
-                            </div>
-                        </Stack>
-                    ) : (
-                        <Text
-                            className={classes.emptyState}
-                            c="dimmed"
-                            size="sm"
-                        >
+                            </ChartSection>
+                        </div>
+                    </>
+                ) : (
+                    <ApplicationWorkSurface>
+                        <Text c="dimmed" size="sm">
                             No refresh activity recorded for this period.
                         </Text>
-                    )}
-                </Stack>
-            )}
+                    </ApplicationWorkSurface>
+                ))}
 
             {view === 'backlog' && (
-                <Stack component="section" gap="md">
-                    <ChartSurface
-                        detail="Unread pressure over time"
-                        primary
-                        title="Unread backlog"
-                    >
-                        <LineChart
-                            data={backlog}
-                            dataKey="date"
-                            xAxisProps={dateAxisProps}
-                            h={300}
-                            series={[
-                                {
-                                    name: 'backlog',
-                                    label: 'Unread backlog',
-                                    color: 'gray.6',
-                                },
-                            ]}
-                            valueFormatter={(value) =>
-                                Number.isFinite(value)
-                                    ? Number(value).toLocaleString()
-                                    : '–'
-                            }
-                            withLegend
-                            xAxisLabel="Date"
-                            yAxisLabel="Entries"
-                        />
-                    </ChartSurface>
+                <>
+                    {backlogChart(
+                        'Unread backlog',
+                        'Unread pressure over time',
+                        280,
+                    )}
                     <div className={classes.reportGrid}>
-                        <ChartSurface
+                        <ChartSection
                             detail="Cohort completion by day"
                             title="Read-through rate"
                         >
                             <LineChart
+                                {...lineProps}
                                 connectNulls={false}
                                 data={readThrough}
                                 dataKey="date"
-                                xAxisProps={dateAxisProps}
-                                h={300}
+                                h={220}
                                 series={[
                                     {
                                         name: 'rate',
-                                        label: 'Read-through %',
-                                        color: 'sky.6',
+                                        label: 'Read-through',
+                                        color: seriesColor.line,
                                     },
                                 ]}
                                 unit="%"
-                                valueFormatter={(value) =>
-                                    Number.isFinite(value)
-                                        ? Number(value).toFixed(1)
-                                        : '–'
-                                }
-                                withLegend
-                                xAxisLabel="Date"
+                                valueFormatter={formatRate}
+                                yAxisProps={percentAxis}
                             />
-                        </ChartSurface>
-                        <ChartSurface
+                        </ChartSection>
+                        <ChartSection
                             detail="New entries per calendar day"
+                            keySeries={
+                                <HeatmapKey color={seriesColor.received} />
+                            }
                             title="Arrival density"
                         >
-                            <Heatmap
-                                colors={[
-                                    'var(--mantine-color-sage-1)',
-                                    'var(--mantine-color-sage-4)',
-                                    'var(--mantine-color-sage-6)',
-                                    'var(--mantine-color-sage-8)',
-                                ]}
-                                data={entries}
-                                endDate={data.window.endDate}
-                                getTooltipLabel={({ date, value }) =>
-                                    `${formatDate(date)} – ${
-                                        value === null || value === 0
-                                            ? 'No entries'
-                                            : `${value} entr${value > 1 ? 'ies' : 'y'}`
-                                    }`
+                            <DensityHeatmap
+                                color={seriesColor.received}
+                                data={heatmapData(data.days, 'received')}
+                                days={dayCount}
+                                label={(value) =>
+                                    value === 0
+                                        ? 'No entries'
+                                        : `${value} entr${value > 1 ? 'ies' : 'y'}`
                                 }
-                                startDate={data.window.startDate}
-                                withMonthLabels
-                                withTooltip
-                                withWeekdayLabels
+                                window={data.window}
                             />
-                        </ChartSurface>
+                        </ChartSection>
                     </div>
-                </Stack>
+                </>
             )}
 
-            <ChartDataDisclosure data={data} view={view} />
-        </Stack>
+            <ApplicationWorkSurface>
+                <ChartDataDisclosure data={data} view={view} />
+            </ApplicationWorkSurface>
+        </>
     );
 }
+
+const rangeOptions = [
+    { value: '30', short: '30d', long: '30 days' },
+    { value: '90', short: '90d', long: '90 days' },
+    { value: '365', short: '1y', long: '1 year' },
+] as const;
 
 function ChartReportWorkspace({ view }: { readonly view: ChartReportView }) {
     const [searchParameters] = useSearchParams();
@@ -951,167 +883,96 @@ function ChartReportWorkspace({ view }: { readonly view: ChartReportView }) {
         });
     };
 
+    const rangeControl = (
+        <fieldset aria-label="Chart date range" className={classes.rangeGroup}>
+            <SegmentedControl
+                aria-label="Date range"
+                data={[
+                    ...rangeOptions.map((option) => ({
+                        value: option.value,
+                        label: (
+                            <span>
+                                <span aria-hidden="true">{option.short}</span>
+                                <VisuallyHidden>{option.long}</VisuallyHidden>
+                            </span>
+                        ),
+                    })),
+                    { value: 'custom', label: 'Custom' },
+                ]}
+                onChange={(value) => {
+                    const range = value as ChartRequest['range'];
+                    const custom = defaultCustomDates(Date.now());
+                    update({
+                        ...state,
+                        range,
+                        startDate: range === 'custom' ? custom.startDate : null,
+                        endDate: range === 'custom' ? custom.endDate : null,
+                    });
+                }}
+                size="sm"
+                value={state.range}
+            />
+        </fieldset>
+    );
+
     return (
         <ApplicationPage activePage="charts" sidebar={sidebar}>
-            <Stack className={classes.content} gap="md">
-                <Paper
-                    aria-label="Chart date range"
-                    className={classes.filterTopbar}
-                    component="section"
-                    p={0}
-                >
-                    <header className={classes.topbarHeader}>
-                        <Title order={1}>{title}</Title>
-                    </header>
-                    <Stack className={classes.filterBody} gap="sm">
-                        <Group
-                            className={classes.toolbarRow}
-                            gap="sm"
-                            wrap="wrap"
+            <ApplicationContent actions={rangeControl} gap="lg" title={title}>
+                <div className={classes.toolbar}>
+                    <Select
+                        aria-label="Chart scope"
+                        className={classes.scopeSelect}
+                        data={scopeOptions}
+                        disabled={subscriptions.isError}
+                        nothingFoundMessage="No matching feeds or categories"
+                        onChange={updateScope}
+                        rightSection={
+                            subscriptions.isPending ? (
+                                <Loader size="xs" />
+                            ) : undefined
+                        }
+                        searchable
+                        size="xs"
+                        value={scopeValue}
+                    />
+                    {state.range === 'custom' && (
+                        <form
+                            className={classes.dateForm}
+                            onSubmit={applyDates}
                         >
-                            <SegmentedControl
-                                aria-label="Date range"
-                                data={[
-                                    {
-                                        value: '30',
-                                        label: (
-                                            <span>
-                                                <span aria-hidden="true">
-                                                    30d
-                                                </span>
-                                                <VisuallyHidden>
-                                                    30 days
-                                                </VisuallyHidden>
-                                            </span>
-                                        ),
-                                    },
-                                    {
-                                        value: '90',
-                                        label: (
-                                            <span>
-                                                <span aria-hidden="true">
-                                                    90d
-                                                </span>
-                                                <VisuallyHidden>
-                                                    90 days
-                                                </VisuallyHidden>
-                                            </span>
-                                        ),
-                                    },
-                                    {
-                                        value: '365',
-                                        label: (
-                                            <span>
-                                                <span aria-hidden="true">
-                                                    1y
-                                                </span>
-                                                <VisuallyHidden>
-                                                    1 year
-                                                </VisuallyHidden>
-                                            </span>
-                                        ),
-                                    },
-                                    { value: 'custom', label: 'Custom' },
-                                ]}
-                                onChange={(value) => {
-                                    const range =
-                                        value as ChartRequest['range'];
-                                    const custom = defaultCustomDates(
-                                        Date.now(),
-                                    );
-                                    update({
-                                        ...state,
-                                        range,
-                                        startDate:
-                                            range === 'custom'
-                                                ? custom.startDate
-                                                : null,
-                                        endDate:
-                                            range === 'custom'
-                                                ? custom.endDate
-                                                : null,
-                                    });
-                                }}
-                                value={state.range}
+                            <TextInput
+                                aria-label="Start"
+                                max={endDate}
+                                onChange={(event) =>
+                                    setStartDate(event.currentTarget.value)
+                                }
+                                size="xs"
+                                type="date"
+                                value={startDate}
                             />
-                            {state.range === 'custom' && (
-                                <form onSubmit={applyDates}>
-                                    <Group
-                                        align="flex-end"
-                                        gap="xs"
-                                        wrap="wrap"
-                                    >
-                                        <TextInput
-                                            label="Start"
-                                            max={endDate}
-                                            onChange={(event) =>
-                                                setStartDate(
-                                                    event.currentTarget.value,
-                                                )
-                                            }
-                                            size="sm"
-                                            type="date"
-                                            value={startDate}
-                                        />
-                                        <TextInput
-                                            label="End"
-                                            max={
-                                                defaultCustomDates(Date.now())
-                                                    .endDate
-                                            }
-                                            min={startDate}
-                                            onChange={(event) =>
-                                                setEndDate(
-                                                    event.currentTarget.value,
-                                                )
-                                            }
-                                            size="sm"
-                                            type="date"
-                                            value={endDate}
-                                        />
-                                        <Button size="sm" type="submit">
-                                            Apply
-                                        </Button>
-                                    </Group>
-                                </form>
-                            )}
-                        </Group>
-                    </Stack>
-                </Paper>
-
-                <Group
-                    className={classes.scopeRow}
-                    justify="space-between"
-                    wrap="wrap"
-                >
-                    <Group gap="xs" wrap="nowrap">
-                        <Text fw={700} size="xs">
-                            Scope
-                        </Text>
-                        <Select
-                            aria-label="Chart scope"
-                            className={classes.scopeSelect}
-                            data={scopeOptions}
-                            disabled={subscriptions.isError}
-                            nothingFoundMessage="No matching feeds or categories"
-                            onChange={updateScope}
-                            rightSection={
-                                subscriptions.isPending ? (
-                                    <Loader size="xs" />
-                                ) : undefined
-                            }
-                            searchable
-                            size="xs"
-                            value={scopeValue}
-                        />
-                    </Group>
+                            <span aria-hidden="true">–</span>
+                            <TextInput
+                                aria-label="End"
+                                max={defaultCustomDates(Date.now()).endDate}
+                                min={startDate}
+                                onChange={(event) =>
+                                    setEndDate(event.currentTarget.value)
+                                }
+                                size="xs"
+                                type="date"
+                                value={endDate}
+                            />
+                            <Button size="xs" type="submit" variant="default">
+                                Apply
+                            </Button>
+                        </form>
+                    )}
                     {charts.data !== undefined && (
-                        <Text c="dimmed" size="xs">
-                            {formatDate(charts.data.window.startDate)} →{' '}
-                            {formatDate(charts.data.window.endDate)}
+                        <Text className={classes.window}>
+                            {formatWindow(charts.data.window)}
                         </Text>
                     )}
-                </Group>
+                </div>
 
                 {subscriptions.isError && (
                     <Alert color="red" title="Chart scopes unavailable">
@@ -1120,7 +981,7 @@ function ChartReportWorkspace({ view }: { readonly view: ChartReportView }) {
                             <Button
                                 onClick={() => void subscriptions.refetch()}
                                 size="xs"
-                                variant="light"
+                                variant="default"
                             >
                                 Retry
                             </Button>
@@ -1129,20 +990,10 @@ function ChartReportWorkspace({ view }: { readonly view: ChartReportView }) {
                 )}
 
                 {charts.isPending && (
-                    <Paper
-                        aria-label="Loading charts"
-                        className={classes.summarySurface}
-                        p={0}
-                    >
-                        <div className={classes.loadingHeader}>
-                            <Skeleton height={22} width={140} />
-                        </div>
-                        <div className={classes.summaryStrip}>
-                            {['one', 'two', 'three', 'four'].map((key) => (
-                                <Skeleton key={key} height={58} />
-                            ))}
-                        </div>
-                    </Paper>
+                    <Stack aria-label="Loading charts" gap="lg" role="status">
+                        <Skeleton height={30} width="60%" />
+                        <Skeleton height={280} />
+                    </Stack>
                 )}
                 {charts.isError && (
                     <Alert color="red" role="alert" title="Charts unavailable">
@@ -1154,7 +1005,7 @@ function ChartReportWorkspace({ view }: { readonly view: ChartReportView }) {
                                 }
                                 onClick={() => void charts.refetch()}
                                 size="xs"
-                                variant="light"
+                                variant="default"
                             >
                                 Retry
                             </Button>
@@ -1164,7 +1015,7 @@ function ChartReportWorkspace({ view }: { readonly view: ChartReportView }) {
                 {charts.data !== undefined && (
                     <ChartsDashboard data={charts.data} view={view} />
                 )}
-            </Stack>
+            </ApplicationContent>
         </ApplicationPage>
     );
 }

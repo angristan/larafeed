@@ -1,31 +1,121 @@
+/* Non-reader pages read like a document on paper: a title in the reading
+   face, then sections separated by rules (DESIGN.md). */
+
+.main {
+    min-height: 100dvh;
+    background: var(--ds-paper);
+}
+
 .content {
     width: 100%;
-    max-width: 78rem;
+    max-width: 72rem;
     min-width: 0;
-    padding-block: var(--ds-space-3) var(--ds-space-7);
-    margin-inline: auto;
+    padding: var(--ds-space-5) var(--ds-space-3) var(--ds-space-7);
 }
 
 .settingsContent {
-    max-width: 52.5rem;
+    max-width: 46rem;
 }
 
-.contentHeader {
+.contentHeader,
+.sectionHeader {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--ds-space-3) var(--ds-space-5);
+}
+
+.contentHeading {
     display: grid;
-    gap: 2px;
-    padding-inline: var(--ds-space-1);
+    min-width: 0;
+    flex: 1 1 20rem;
+    gap: 4px;
 }
 
-.contentHeader p {
-    max-width: 44rem;
-}
-
-.workSurface {
-    overflow: hidden;
-    border: 1px solid var(--ds-work-line);
+.pageTitle {
     color: var(--ds-ink);
-    background: var(--ds-surface-work);
-    box-shadow: var(--ds-shadow-work);
+    font-family: var(--ds-font-reading);
+    font-size: 1.75rem;
+    font-weight: 600;
+    line-height: 1.2;
+}
+
+.pageDescription,
+.sectionDescription {
+    max-width: 40rem;
+    color: var(--ds-muted);
+    font-size: var(--mantine-font-size-sm);
+    line-height: 1.5;
+}
+
+.contentActions {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ds-space-2);
+}
+
+/* A section is a rule and the content under it, never a box. */
+.section {
+    min-width: 0;
+    padding-top: var(--ds-space-5);
+    border-top: 1px solid var(--ds-line);
+}
+
+.sectionHeader {
+    margin-bottom: var(--ds-space-4);
+}
+
+/* Settings forms keep fields at a readable width and actions under the
+   last field, not at the far edge of the column. */
+.settingsContent
+    :is(
+        :global(.mantine-TextInput-root),
+        :global(.mantine-PasswordInput-root),
+        :global(.mantine-Select-root),
+        :global(.mantine-NativeSelect-root),
+        :global(.mantine-Textarea-root),
+        :global(.mantine-FileInput-root)
+    ) {
+    max-width: 28rem;
+}
+
+/* Headline numbers: one line of facts, value then label. */
+.summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--ds-space-2) var(--ds-space-6);
+    margin: 0;
+}
+
+.summaryItem {
+    display: inline-flex;
+    flex-direction: row-reverse;
+    justify-content: flex-end;
+    align-items: baseline;
+    gap: 6px;
+}
+
+.summaryValue {
+    margin: 0;
+    color: var(--ds-ink);
+    font-family: var(--ds-font-reading);
+    font-size: 1.75rem;
+    font-weight: 600;
+    font-variant-numeric: lining-nums tabular-nums;
+    line-height: 1.1;
+}
+
+.summaryLabel {
+    color: var(--ds-muted);
+    font-size: var(--mantine-font-size-sm);
+}
+
+.summaryItem[data-tone='failure'] .summaryValue,
+.summaryItem[data-tone='failure'] .summaryLabel {
+    color: var(--ds-rust);
 }
 
 .sidebarHeader {
@@ -36,7 +126,7 @@
 .sidebarTitle {
     color: var(--ds-ink);
     font-size: var(--mantine-font-size-sm);
-    font-weight: 750;
+    font-weight: 600;
     line-height: 1.4;
 }
 
@@ -48,20 +138,25 @@
 
 .sidebarNavigation {
     min-height: 0;
-    padding: 0 var(--ds-space-3) var(--ds-space-4);
+    padding: 0 var(--ds-space-2) var(--ds-space-4);
 }
 
 .sidebarNavigation :global(.mantine-ScrollArea-viewport) {
     padding-block: 1px;
 }
 
-@media (max-width: 43.74em) {
+@media (min-width: 43.75em) {
     .content {
-        padding-block: 0 var(--ds-space-6);
+        padding: var(--ds-space-6) var(--ds-space-5) var(--ds-space-7);
+    }
+}
+
+@media (max-width: 43.74em) {
+    .pageTitle {
+        font-size: 1.5rem;
     }
 
-    .contentHeader {
-        padding-inline: 0;
+    .summaryValue {
+        font-size: 1.375rem;
     }
-
 }

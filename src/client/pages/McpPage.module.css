@@ -1,0 +1,40 @@
+/* Connected apps are rows: the app on the left, Disconnect on the right. */
+.rows {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ds-space-2) var(--ds-space-5);
+    padding: var(--ds-space-3) 0;
+    border-top: 1px solid var(--ds-line);
+}
+
+.row:first-child {
+    padding-top: 0;
+    border-top: 0;
+}
+
+.row:last-child {
+    padding-bottom: 0;
+}
+
+.rowText {
+    display: grid;
+    min-width: 0;
+    flex: 1 1 18rem;
+    gap: 2px;
+}
+
+.url {
+    min-width: 0;
+    padding: 4px 8px;
+    color: var(--ds-ink);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+}

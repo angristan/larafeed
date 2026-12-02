@@ -258,9 +258,18 @@ describe('SubscriptionsPage', () => {
         );
 
         const text = markup.replaceAll(/<[^>]+>/g, '');
-        expect(text).toContain('Total feeds4');
-        expect(text).toContain('Failing or gone2');
-        expect(text).toContain('Never refreshed1');
+        // One line of facts: label then value in the markup.
+        expect(markup).toContain('aria-label="Feed health"');
+        expect(text).toContain('feeds4');
+        expect(text).toContain('healthy1');
+        expect(text).toContain('failing1');
+        expect(text).toContain('gone1');
+        expect(text).toContain('never refreshed1');
+        expect(markup).toMatch(
+            /data-tone="failure"[^>]*><dt[^>]*>failing<\/dt>/u,
+        );
+        // Categories list their feed count and how many are failing.
+        expect(text).toContain('Technology1 failing4 feeds');
         expect(markup).toContain('Failing');
         expect(markup).toContain('Gone');
         expect(markup).toContain('View details for Recovering feed');

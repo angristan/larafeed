@@ -1,0 +1,37 @@
+.form {
+    max-width: 28rem;
+}
+
+.number {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.time {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.copyLink {
+    display: inline-flex;
+    max-width: 100%;
+    align-items: center;
+    gap: var(--ds-space-1);
+}
+
+.machineValue {
+    min-width: 0;
+    color: var(--ds-ink);
+    font-family: var(--ds-font-mono);
+    font-size: var(--mantine-font-size-xs);
+    overflow-wrap: anywhere;
+}
+
+/* Tables sit flush with the section text. */
+.table :is(th, td):first-child {
+    padding-inline-start: 0;
+}
+
+.table :is(th, td):last-child {
+    padding-inline-end: 0;
+}

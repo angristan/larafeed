@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Loader, Stack, Text } from '@mantine/core';
+import { Alert, Button, Stack, Text } from '@mantine/core';
 import { IconFingerprint, IconInfoCircle } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Effect } from 'effect';
@@ -129,12 +129,12 @@ export function LoginPage(): ReactElement {
 
     return (
         <AuthCard
-            title="Welcome back"
-            description="Use a passkey saved on this device or another nearby device."
+            title="Sign in to Larafeed"
+            description="A private feed reader, open to invited people only."
         >
             {!passkeysSupported && (
                 <Alert
-                    color="orange"
+                    color="red"
                     icon={<IconInfoCircle aria-hidden="true" size={18} />}
                     title="Passkeys are not supported"
                     role="alert"
@@ -144,21 +144,14 @@ export function LoginPage(): ReactElement {
                 </Alert>
             )}
 
-            {configQuery.isPending && (
-                <Group justify="center" py="md" aria-live="polite">
-                    <Loader size="sm" />
-                    <Text size="sm">Preparing secure sign-in…</Text>
-                </Group>
-            )}
-
             {configQuery.isError && (
                 <Alert color="red" title="Sign-in is unavailable" role="alert">
-                    <Stack gap="sm">
+                    <Stack align="flex-start" gap="sm">
                         <Text size="sm">{configQuery.error.message}</Text>
                         <Button
                             onClick={() => void configQuery.refetch()}
                             size="xs"
-                            variant="light"
+                            variant="default"
                         >
                             Retry
                         </Button>
@@ -183,19 +176,15 @@ export function LoginPage(): ReactElement {
             <Button
                 type="button"
                 size="md"
+                variant="filled"
                 fullWidth
                 leftSection={<IconFingerprint aria-hidden="true" size={20} />}
-                loading={loginMutation.isPending}
+                loading={loginMutation.isPending || configQuery.isPending}
                 disabled={!passkeysSupported || configQuery.data === undefined}
                 onClick={() => loginMutation.mutate()}
             >
                 Continue with a passkey
             </Button>
-
-            <Text c="dimmed" size="xs" ta="center">
-                Larafeed does not use passwords. Access is limited to invited
-                users.
-            </Text>
 
             {configQuery.data?.devLoginEnabled === true && (
                 <DevLoginForm

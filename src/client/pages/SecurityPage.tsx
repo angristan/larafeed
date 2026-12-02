@@ -2,16 +2,14 @@ import {
     Alert,
     Badge,
     Button,
-    Divider,
     Group,
     Modal,
     Skeleton,
     Stack,
     Text,
     TextInput,
-    Title,
 } from '@mantine/core';
-import { IconCheck, IconPlus, IconTrash } from '@tabler/icons-react';
+import { IconCheck, IconPlus } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Effect } from 'effect';
 import { type FormEvent, useRef, useState } from 'react';
@@ -35,6 +33,7 @@ import {
 } from '../auth/ceremony';
 import {
     ApplicationPage,
+    ApplicationSectionHeader,
     ApplicationSettingsContent,
     ApplicationWorkSurface,
 } from '../components/ApplicationPage';
@@ -54,6 +53,7 @@ import {
     authConfigQueryOptions,
     clearAuthenticatedCache,
 } from '../queries/auth';
+import classes from './SecurityPage.module.css';
 
 const dateTime = new Intl.DateTimeFormat(undefined, {
     dateStyle: 'medium',
@@ -152,15 +152,9 @@ function ProfileSection() {
     };
 
     return (
-        <Stack
-            aria-label="Profile"
-            component="section"
-            gap="lg"
-            id="profile"
-            maw={600}
-        >
+        <div id="profile">
             {profile.isPending ? (
-                <Stack gap="sm">
+                <Stack gap="sm" maw="28rem">
                     <Skeleton height={62} />
                     <Skeleton height={62} />
                 </Stack>
@@ -168,7 +162,7 @@ function ProfileSection() {
                 <ErrorAlert error={profile.error} title="Profile unavailable" />
             ) : (
                 <form onSubmit={submit}>
-                    <Stack gap="md" maw={560}>
+                    <Stack gap="md">
                         <TextInput
                             label="Username"
                             disabled
@@ -213,26 +207,27 @@ function ProfileSection() {
                             error={hasFieldServerError ? null : mutation.error}
                             title="Profile was not updated"
                         />
-                        {mutation.isSuccess && (
-                            <Alert
-                                color="green"
-                                icon={
-                                    <IconCheck aria-hidden="true" size={17} />
-                                }
-                                role="status"
+                        <Group gap="sm" mt="xs">
+                            <Button
+                                loading={mutation.isPending}
+                                type="submit"
+                                variant="filled"
                             >
-                                Profile saved.
-                            </Alert>
-                        )}
-                        <Group justify="flex-end">
-                            <Button loading={mutation.isPending} type="submit">
                                 Save changes
                             </Button>
+                            {mutation.isSuccess && (
+                                <Group c="dimmed" gap={6} role="status">
+                                    <IconCheck aria-hidden="true" size={16} />
+                                    <Text inherit size="sm">
+                                        Profile saved.
+                                    </Text>
+                                </Group>
+                            )}
                         </Group>
                     </Stack>
                 </form>
             )}
-        </Stack>
+        </div>
     );
 }
 
@@ -263,15 +258,7 @@ function PasskeyItem({
         },
     });
     return (
-        <Stack
-            component="li"
-            gap="md"
-            py="md"
-            style={{
-                borderBottom: '1px solid var(--ds-line)',
-                listStyle: 'none',
-            }}
-        >
+        <li className={classes.row}>
             <Modal
                 centered
                 onClose={() => setConfirm(false)}
@@ -298,50 +285,48 @@ function PasskeyItem({
                             color="red"
                             loading={mutation.isPending}
                             onClick={() => mutation.mutate()}
+                            variant="filled"
                         >
                             Delete passkey
                         </Button>
                     </Group>
                 </Stack>
             </Modal>
-            <Group justify="space-between" align="flex-start" wrap="nowrap">
-                <Stack gap={3}>
-                    <Group gap="xs">
-                        <Text fw={600}>{passkey.name}</Text>
-                        {passkey.backedUp && (
-                            <Badge color="green" variant="light">
-                                Synced
-                            </Badge>
-                        )}
-                    </Group>
-                    <Text c="dimmed" size="xs">
-                        Added {dateTime.format(new Date(passkey.createdAt))}
+            <div className={classes.rowText}>
+                <Group gap="xs">
+                    <Text fw={600} size="sm">
+                        {passkey.name}
                     </Text>
-                    <Text c="dimmed" size="xs">
-                        {passkey.lastUsedAt === null
-                            ? 'Never used'
-                            : `Last used ${dateTime.format(new Date(passkey.lastUsedAt))}`}
-                    </Text>
-                </Stack>
-                <Button
-                    aria-label={`Delete ${passkey.name}`}
-                    color="red"
-                    disabled={count <= 1}
-                    leftSection={<IconTrash aria-hidden="true" size={15} />}
-                    onClick={() => setConfirm(true)}
-                    size="xs"
-                    variant="light"
-                >
-                    Delete
-                </Button>
-            </Group>
-            {count <= 1 && (
-                <Text c="dimmed" mt="xs" size="xs">
-                    Add another passkey before deleting your only sign-in
-                    method.
+                    {passkey.backedUp && (
+                        <Badge color="gray" size="sm">
+                            Synced
+                        </Badge>
+                    )}
+                </Group>
+                <Text c="dimmed" size="xs">
+                    Added {dateTime.format(new Date(passkey.createdAt))} ·{' '}
+                    {passkey.lastUsedAt === null
+                        ? 'never used'
+                        : `last used ${dateTime.format(new Date(passkey.lastUsedAt))}`}
                 </Text>
-            )}
-        </Stack>
+                {count <= 1 && (
+                    <Text c="dimmed" size="xs">
+                        Add another passkey before deleting your only sign-in
+                        method.
+                    </Text>
+                )}
+            </div>
+            <Button
+                aria-label={`Delete ${passkey.name}`}
+                color="red"
+                disabled={count <= 1}
+                onClick={() => setConfirm(true)}
+                size="xs"
+                variant="subtle"
+            >
+                Delete
+            </Button>
+        </li>
     );
 }
 
@@ -396,91 +381,112 @@ function PasskeysSection() {
     };
 
     return (
-        <Stack component="section" gap="lg" id="security" maw={600}>
-            <Stack gap={3}>
-                <Title order={2}>Passkeys</Title>
-                <Text c="dimmed" size="sm">
-                    Keep at least two passkeys on separate devices for safer
-                    recovery.
-                </Text>
-            </Stack>
-            {config.isError && (
-                <Alert
-                    color="red"
-                    role="alert"
-                    title="Human verification unavailable"
-                >
-                    <Stack align="flex-start" gap="xs">
-                        <Text size="sm">{config.error.message}</Text>
-                        <Button
-                            onClick={() => void config.refetch()}
-                            size="xs"
-                            variant="light"
-                        >
-                            Retry
-                        </Button>
-                    </Stack>
-                </Alert>
-            )}
-            {config.data?.turnstileSiteKey !== null &&
-                config.data?.turnstileSiteKey !== undefined && (
-                    <Turnstile
-                        ref={turnstile}
-                        siteKey={config.data.turnstileSiteKey}
-                    />
-                )}
-            <form onSubmit={submit}>
-                <Group align="flex-end" wrap="wrap">
-                    <TextInput
-                        label="New passkey name"
-                        maxLength={100}
-                        onChange={(event) => {
-                            setName(event.currentTarget.value);
-                            mutation.reset();
-                        }}
-                        required
-                        value={name}
-                    />
-                    <Button
-                        disabled={
-                            !supportsPasskeys() || config.data === undefined
-                        }
-                        leftSection={<IconPlus aria-hidden="true" size={16} />}
-                        loading={mutation.isPending}
-                        type="submit"
-                    >
-                        Add passkey
-                    </Button>
-                </Group>
-            </form>
-            <ErrorAlert
-                error={mutation.error}
-                title="Passkey could not be added"
-            />
-            {mutation.isSuccess && (
-                <Alert color="green" role="status">
-                    Passkey added.
-                </Alert>
-            )}
-            <Divider />
-            {passkeys.isPending ? (
-                <Skeleton height={90} />
-            ) : passkeys.isError ? (
-                <ErrorAlert
-                    error={passkeys.error}
-                    title="Passkeys unavailable"
+        <Stack gap="xl" id="security">
+            <ApplicationWorkSurface>
+                <ApplicationSectionHeader
+                    description="Keep at least two passkeys on separate devices, so losing one does not lock you out."
+                    title="Passkeys"
                 />
-            ) : (
-                <Stack component="ul" gap={0} m={0} p={0}>
-                    {passkeys.data.passkeys.map((passkey) => (
-                        <PasskeyItem
-                            count={passkeys.data.passkeys.length}
-                            key={passkey.id}
-                            passkey={passkey}
-                        />
-                    ))}
+                {passkeys.isPending ? (
+                    <Skeleton height={90} />
+                ) : passkeys.isError ? (
+                    <ErrorAlert
+                        error={passkeys.error}
+                        title="Passkeys unavailable"
+                    />
+                ) : (
+                    <ul className={classes.rows}>
+                        {passkeys.data.passkeys.map((passkey) => (
+                            <PasskeyItem
+                                count={passkeys.data.passkeys.length}
+                                key={passkey.id}
+                                passkey={passkey}
+                            />
+                        ))}
+                    </ul>
+                )}
+            </ApplicationWorkSurface>
+            <ApplicationWorkSurface>
+                <ApplicationSectionHeader
+                    description="Your browser asks where to save it: this device, a phone, or a security key."
+                    title="Add a passkey"
+                />
+                <Stack gap="md">
+                    {config.isError && (
+                        <Alert
+                            color="red"
+                            role="alert"
+                            title="Human verification unavailable"
+                        >
+                            <Stack align="flex-start" gap="xs">
+                                <Text size="sm">{config.error.message}</Text>
+                                <Button
+                                    onClick={() => void config.refetch()}
+                                    size="xs"
+                                    variant="default"
+                                >
+                                    Retry
+                                </Button>
+                            </Stack>
+                        </Alert>
+                    )}
+                    {config.data?.turnstileSiteKey !== null &&
+                        config.data?.turnstileSiteKey !== undefined && (
+                            <Turnstile
+                                ref={turnstile}
+                                siteKey={config.data.turnstileSiteKey}
+                            />
+                        )}
+                    <form onSubmit={submit}>
+                        <Stack gap="md">
+                            <TextInput
+                                label="New passkey name"
+                                maxLength={100}
+                                onChange={(event) => {
+                                    setName(event.currentTarget.value);
+                                    mutation.reset();
+                                }}
+                                required
+                                value={name}
+                            />
+                            <ErrorAlert
+                                error={mutation.error}
+                                title="Passkey could not be added"
+                            />
+                            <Group gap="sm" mt="xs">
+                                <Button
+                                    disabled={
+                                        !supportsPasskeys() ||
+                                        config.data === undefined
+                                    }
+                                    leftSection={
+                                        <IconPlus
+                                            aria-hidden="true"
+                                            size={16}
+                                        />
+                                    }
+                                    loading={mutation.isPending}
+                                    type="submit"
+                                    variant="filled"
+                                >
+                                    Add passkey
+                                </Button>
+                                {mutation.isSuccess && (
+                                    <Group c="dimmed" gap={6} role="status">
+                                        <IconCheck
+                                            aria-hidden="true"
+                                            size={16}
+                                        />
+                                        <Text inherit size="sm">
+                                            Passkey added.
+                                        </Text>
+                                    </Group>
+                                )}
+                            </Group>
+                        </Stack>
+                    </form>
                 </Stack>
-            )}
+            </ApplicationWorkSurface>
         </Stack>
     );
 }
@@ -578,10 +584,15 @@ function DangerSection({
     const pending = wipe.isPending || remove.isPending;
     const error = wipe.error ?? remove.error;
     return (
-        <Stack component="section" gap="lg" maw={600}>
+        <ApplicationWorkSurface>
+            <ApplicationSectionHeader
+                description="Both actions ask for a fresh passkey check and your username."
+                title="Danger zone"
+            />
             {config.isError && (
                 <Alert
                     color="red"
+                    mb="md"
                     role="alert"
                     title="Human verification unavailable"
                 >
@@ -590,7 +601,7 @@ function DangerSection({
                         <Button
                             onClick={() => void config.refetch()}
                             size="xs"
-                            variant="light"
+                            variant="default"
                         >
                             Retry
                         </Button>
@@ -617,12 +628,12 @@ function DangerSection({
             >
                 <form onSubmit={submit}>
                     <Stack gap="md">
-                        <Alert color="red">
+                        <Text size="sm">
                             {action === 'delete'
                                 ? 'This permanently deletes your account, passkeys, tokens, subscriptions, and private reader state.'
                                 : 'This removes your subscriptions, categories, import history, and reader state. Your account and passkeys stay active.'}
-                        </Alert>
-                        <Text size="sm">
+                        </Text>
+                        <Text c="dimmed" size="sm">
                             Confirm with a passkey, then type your username.
                         </Text>
                         <TextInput
@@ -651,6 +662,7 @@ function DangerSection({
                                 }
                                 loading={pending}
                                 type="submit"
+                                variant="filled"
                             >
                                 Confirm with passkey
                             </Button>
@@ -658,50 +670,46 @@ function DangerSection({
                     </Stack>
                 </form>
             </Modal>
-            <Stack gap="md">
-                <Stack gap={3}>
-                    <Title c="red" order={2}>
-                        Danger zone
-                    </Title>
-                    <Text c="dimmed" size="sm">
-                        Destructive actions require a fresh passkey check and
-                        your exact username.
-                    </Text>
-                </Stack>
-                <Group justify="space-between" wrap="wrap">
-                    <Stack gap={2}>
-                        <Text fw={600}>Clear reader data</Text>
+            <ul className={classes.rows}>
+                <li className={classes.row}>
+                    <div className={classes.rowText}>
+                        <Text fw={600} size="sm">
+                            Clear reader data
+                        </Text>
                         <Text c="dimmed" size="sm">
                             Keep your account but remove subscriptions and
                             private reader state.
                         </Text>
-                    </Stack>
+                    </div>
                     <Button
+                        className={classes.dangerButton}
                         color="red"
                         onClick={() => setAction('wipe')}
-                        variant="light"
+                        variant="outline"
                     >
                         Clear data
                     </Button>
-                </Group>
-                <Divider />
-                <Group justify="space-between" wrap="wrap">
-                    <Stack gap={2}>
-                        <Text fw={600}>Delete account</Text>
+                </li>
+                <li className={classes.row}>
+                    <div className={classes.rowText}>
+                        <Text fw={600} size="sm">
+                            Delete account
+                        </Text>
                         <Text c="dimmed" size="sm">
                             Permanently remove this Larafeed account.
                         </Text>
-                    </Stack>
+                    </div>
                     <Button
+                        className={classes.dangerButton}
                         color="red"
-                        leftSection={<IconTrash aria-hidden="true" size={16} />}
                         onClick={() => setAction('delete')}
+                        variant="outline"
                     >
                         Delete account
                     </Button>
-                </Group>
-            </Stack>
-        </Stack>
+                </li>
+            </ul>
+        </ApplicationWorkSurface>
     );
 }
 
@@ -719,23 +727,19 @@ export function SecurityPage() {
         >
             <ApplicationSettingsContent title={title}>
                 {section === 'security' ? (
-                    <ApplicationWorkSurface>
-                        <PasskeysSection />
-                    </ApplicationWorkSurface>
+                    <PasskeysSection />
                 ) : (
-                    <Stack gap="md">
+                    <>
                         <ApplicationWorkSurface>
                             <ProfileSection />
                         </ApplicationWorkSurface>
                         {profile.data !== undefined && (
-                            <ApplicationWorkSurface>
-                                <DangerSection
-                                    userId={profile.data.id}
-                                    username={profile.data.username}
-                                />
-                            </ApplicationWorkSurface>
+                            <DangerSection
+                                userId={profile.data.id}
+                                username={profile.data.username}
+                            />
                         )}
-                    </Stack>
+                    </>
                 )}
             </ApplicationSettingsContent>
         </ApplicationPage>

@@ -1,9 +1,17 @@
+/* Controls and the preview keep the width of a form field and of the
+   reader's entry list. */
+.control {
+    max-width: 28rem;
+}
+
+/* The preview stands for the entry list pane, so it keeps a hairline
+   frame like a pane edge. */
 .preview {
     overflow: hidden;
+    max-width: 28rem;
     border: 1px solid var(--ds-line);
     border-radius: var(--ds-radius-sm);
     background: var(--ds-paper);
-    box-shadow: var(--ds-shadow-inset);
 }
 
 .previewRow {
@@ -12,6 +20,5 @@
 }
 
 .previewRow + .previewRow {
-    border-top: 1px solid
-        color-mix(in srgb, var(--ds-line) 68%, transparent);
+    border-top: 1px solid var(--ds-line);
 }
