@@ -1,0 +1,131 @@
+import { env } from 'cloudflare:workers';
+import { Effect } from 'effect';
+import { beforeAll, describe, expect, it } from 'vitest';
+
+import { buildSeedPlan, DAY } from '../../../scripts/seed/plan';
+import { seedStatements } from '../../../scripts/seed/sql';
+import { makeAuthRepository } from '../auth/repository';
+import { makeChartRepository } from '../charts/repository';
+import { makeD1 } from '../infrastructure/d1';
+import { makeMcpRepository } from '../mcp/repository';
+import { makeOpmlRepository } from '../opml/repository';
+import { makeReaderRepository } from '../reader/repository';
+import { toFtsQuery } from '../search/query';
+import { makeSubscriptionRepository } from '../subscriptions/repository';
+
+/*
+ * Runs the local development seed (scripts/seed-local.ts) against the
+ * migrated schema and reads it back through the app's repositories, so a
+ * schema change that breaks the seed fails here.
+ */
+
+const USER_ID = 7;
+const ANCHOR = Date.UTC(2026, 6, 15, 9, 41);
+
+const runSeed = async () => {
+    const sequence = await env.DB.prepare(
+        `SELECT (SELECT next_id FROM feed_id_sequence) AS feed,
+                (SELECT next_id FROM entry_id_sequence) AS entry`,
+    ).first<{ feed: number; entry: number }>();
+    const plan = buildSeedPlan({
+        anchor: ANCHOR,
+        user: { id: USER_ID, username: 'dev' },
+        feedIdBase: sequence?.feed ?? 1,
+        entryIdBase: sequence?.entry ?? 1,
+    });
+    await env.DB.batch(
+        seedStatements(plan).map((statement) => env.DB.prepare(statement)),
+    );
+    return plan;
+};
+
+const d1 = makeD1(env.DB);
+
+describe('local development seed', () => {
+    let plan: Awaited<ReturnType<typeof runSeed>>;
+
+    beforeAll(async () => {
+        await env.DB.prepare(
+            `INSERT INTO users (id, webauthn_user_handle, username, email,
+                display_name, created_at, updated_at)
+             VALUES (?, randomblob(32), 'dev', 'dev@example.test', 'Dev', 0, 0)`,
+        )
+            .bind(USER_ID)
+            .run();
+        await runSeed();
+        // The second run resets the first one.
+        plan = await runSeed();
+    });
+
+    it('lists subscriptions with the seeded feed states', async () => {
+        const { subscriptions } = await Effect.runPromise(
+            makeSubscriptionRepository(d1).listManagement(USER_ID),
+        );
+        expect(subscriptions).toHaveLength(plan.feeds.length);
+        expect(subscriptions.filter((row) => row.isGone)).toHaveLength(1);
+        expect(
+            subscriptions.filter((row) => row.movedToUrl !== null),
+        ).toHaveLength(1);
+        expect(
+            subscriptions.filter((row) => row.lastSuccessfulRefreshAt === null),
+        ).toHaveLength(5);
+    });
+
+    it('counts and lists entries', async () => {
+        const reader = makeReaderRepository(d1);
+        const counts = await Effect.runPromise(reader.getCounts(USER_ID));
+        const page = await Effect.runPromise(
+            reader.listEntries(USER_ID, {
+                scope: { type: 'all' },
+                filter: 'unread',
+                orderBy: 'published_at',
+                cursor: null,
+                pageSize: 20,
+            }),
+        );
+        expect(page.entries).toHaveLength(20);
+        expect(counts.unread).toBe(page.total);
+        expect(counts.unread).toBeGreaterThan(50);
+        expect(counts.starred).toBeGreaterThan(10);
+        const search = await Effect.runPromise(
+            reader.searchEntries(USER_ID, {
+                match: toFtsQuery('sqlite'),
+                scope: { type: 'all' },
+                filter: 'all',
+                limit: 10,
+                offset: 0,
+            }),
+        );
+        expect(search.results.length).toBeGreaterThan(0);
+    });
+
+    it('loads charts, OPML imports, app tokens, and MCP access', async () => {
+        const charts = await Effect.runPromise(
+            makeChartRepository(d1).load({
+                userId: USER_ID,
+                startAt: ANCHOR - 90 * DAY,
+                endAt: ANCHOR,
+                scope: { type: 'all' },
+            }),
+        );
+        expect(charts.refreshes.length).toBeGreaterThan(80);
+        expect(charts.activity.length).toBeGreaterThan(30);
+
+        const [opmlImport] = await makeOpmlRepository(d1).listImports(USER_ID);
+        expect(opmlImport?.state).toBe('completed');
+        expect(opmlImport?.errors).toHaveLength(2);
+
+        const tokens = await Effect.runPromise(
+            makeAuthRepository(d1).listAppTokens(USER_ID),
+        );
+        expect(tokens).toHaveLength(2);
+
+        const mcp = makeMcpRepository(d1);
+        expect((await Effect.runPromise(mcp.getAccess(USER_ID))).enabled).toBe(
+            true,
+        );
+        expect(
+            await Effect.runPromise(mcp.activeConnectionIds(USER_ID)),
+        ).toEqual(new Set([plan.mcpConnection.id]));
+    });
+});

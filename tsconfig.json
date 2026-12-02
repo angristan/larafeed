@@ -29,6 +29,8 @@
         "vite.config.ts",
         "vitest.config.ts",
         "vitest.worker.config.ts",
-        "scripts/mcp-app-view-plugin.ts"
+        "scripts/mcp-app-view-plugin.ts",
+        "scripts/seed-local.ts",
+        "scripts/seed/**/*.ts"
     ]
 }
