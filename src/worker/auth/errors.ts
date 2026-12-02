@@ -35,6 +35,11 @@ export class AuthNotFound extends Schema.TaggedError<AuthNotFound>()(
     {},
 ) {}
 
+export class DevLoginUserNotFound extends Schema.TaggedError<DevLoginUserNotFound>()(
+    'DevLoginUserNotFound',
+    {},
+) {}
+
 export class AuthConflict extends Schema.TaggedError<AuthConflict>()(
     'AuthConflict',
     {},

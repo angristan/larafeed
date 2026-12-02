@@ -29,6 +29,7 @@ describe('Worker integration', () => {
         expect(response.headers.get('cache-control')).toBe('no-store');
         await expect(response.json()).resolves.toEqual({
             turnstileSiteKey: null,
+            devLoginEnabled: false,
         });
     });
 

@@ -42,6 +42,7 @@ describe('authentication configuration', () => {
             sessionTtlMs: 2_592_000_000,
             turnstileSiteKey: 'site-key',
             turnstileSecretKey: 'secret-key',
+            devLoginEnabled: false,
             sessionCookie: {
                 name: '__Host-larafeed-session',
                 httpOnly: true,
@@ -218,4 +219,120 @@ describe('authentication configuration', () => {
         expect(error.message).not.toContain(rejectedSecret);
         expect(JSON.stringify(error)).not.toContain(rejectedSecret);
     });
+});
+
+describe('local development login configuration', () => {
+    const developmentBindings = (
+        overrides: Partial<AuthConfigBindings> = {},
+    ): AuthConfigBindings =>
+        productionBindings({
+            AUTH_ENVIRONMENT: 'development',
+            AUTH_ORIGIN: 'http://localhost:5173',
+            TURNSTILE_ENABLED: 'false',
+            AUTH_DEV_LOGIN_ENABLED: 'true',
+            ...overrides,
+        });
+
+    it.each([
+        'http://localhost:5173',
+        'http://127.0.0.1:8787',
+        'http://[::1]:5180',
+        'https://localhost:8443',
+    ])('enables the login for development on %s', async (origin) => {
+        const config = await Effect.runPromise(
+            parseAuthConfig(developmentBindings({ AUTH_ORIGIN: origin })),
+        );
+
+        expect(config.devLoginEnabled).toBe(true);
+    });
+
+    it('is disabled when the flag is absent, even in local development', async () => {
+        const { AUTH_DEV_LOGIN_ENABLED: _flag, ...bindings } =
+            developmentBindings();
+        const config = await Effect.runPromise(parseAuthConfig(bindings));
+
+        expect(config.devLoginEnabled).toBe(false);
+    });
+
+    it('is disabled when the flag is "false"', async () => {
+        const config = await Effect.runPromise(
+            parseAuthConfig(
+                developmentBindings({ AUTH_DEV_LOGIN_ENABLED: 'false' }),
+            ),
+        );
+
+        expect(config.devLoginEnabled).toBe(false);
+    });
+
+    it('is disabled in production when the flag is absent', async () => {
+        const config = await Effect.runPromise(
+            parseAuthConfig(productionBindings()),
+        );
+
+        expect(config.devLoginEnabled).toBe(false);
+    });
+
+    it.each(['production', 'preview', 'test'] as const)(
+        'fails when the flag is set in the %s environment, even on a loopback origin',
+        async (environment) => {
+            // Use an HTTPS loopback origin so only the environment check can fail.
+            const error = await parseFailure(
+                developmentBindings({
+                    AUTH_ENVIRONMENT: environment,
+                    AUTH_ORIGIN: 'https://localhost:8443',
+                }),
+            );
+
+            expect(error).toBeInstanceOf(AuthConfigError);
+            expect(error).toMatchObject({
+                _tag: 'AuthConfigError',
+                field: 'AUTH_DEV_LOGIN_ENABLED',
+                reason: 'requires_development',
+            });
+        },
+    );
+
+    it('fails when the flag is set with the production origin', async () => {
+        const error = await parseFailure(
+            productionBindings({ AUTH_DEV_LOGIN_ENABLED: 'true' }),
+        );
+
+        expect(error).toBeInstanceOf(AuthConfigError);
+        expect(error).toMatchObject({ field: 'AUTH_DEV_LOGIN_ENABLED' });
+    });
+
+    it.each([
+        'https://larafeed.stanislas.cloud',
+        'https://localhost.example.com',
+        'https://127.0.0.1.nip.io',
+        'https://dev.localhost',
+    ])(
+        'fails for development on the non-loopback origin %s',
+        async (origin) => {
+            const error = await parseFailure(
+                developmentBindings({ AUTH_ORIGIN: origin }),
+            );
+
+            expect(error).toBeInstanceOf(AuthConfigError);
+            expect(error).toMatchObject({
+                _tag: 'AuthConfigError',
+                field: 'AUTH_DEV_LOGIN_ENABLED',
+                reason: 'requires_loopback_origin',
+            });
+        },
+    );
+
+    it.each(['TRUE', 'yes', '1', ''])(
+        'rejects the unexpected flag value %j',
+        async (value) => {
+            const error = await parseFailure(
+                developmentBindings({ AUTH_DEV_LOGIN_ENABLED: value }),
+            );
+
+            expect(error).toMatchObject({
+                field: 'bindings',
+                reason: 'invalid',
+            });
+        },
+    );
 });

@@ -12,8 +12,10 @@ import {
 import {
     AccessLinkInvalid,
     AuthenticationFailed,
+    AuthNotFound,
     AuthValidationError,
     CsrfInvalid,
+    DevLoginUserNotFound,
     Forbidden,
     Unauthenticated,
 } from './errors';
@@ -40,6 +42,19 @@ export const REVOKED_SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 export const WEBAUTHN_CHALLENGE_RETENTION_MS = 24 * 60 * 60 * 1_000;
 export const ACCESS_LINK_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 export const SECURITY_EVENT_RETENTION_MS = 365 * 24 * 60 * 60 * 1_000;
+
+/**
+ * The user the local development login creates when the database has no
+ * users. Admin, like the first user the operator enrollment link creates.
+ */
+export const DEV_LOGIN_FIRST_USER = {
+    username: 'dev',
+    email: 'dev@localhost',
+    displayName: 'Developer',
+    isAdmin: true,
+} as const;
+/** Usernames the login page may suggest while the local login is enabled. */
+export const DEV_LOGIN_USERNAME_LIMIT = 50;
 
 export const TURNSTILE_ACTIONS = {
     authenticationOptions: 'authentication_options',
@@ -446,6 +461,55 @@ export const makeAuthService = (dependencies: AuthServiceDependencies) => {
             now,
         });
         return sessionResult(context.user, material);
+    });
+
+    // Local development login. Routes only call it when the config enables
+    // it; the check here keeps the service closed if a caller forgets.
+    const requireDevLogin = () =>
+        config.devLoginEnabled ? Effect.void : Effect.fail(new AuthNotFound());
+
+    const devLoginUsernames = Effect.fn('auth.devLogin.usernames')(
+        function* () {
+            yield* requireDevLogin();
+            return yield* repository.listDevLoginUsernames(
+                DEV_LOGIN_USERNAME_LIMIT,
+            );
+        },
+    );
+
+    const devLogin = Effect.fn('auth.devLogin')(function* (input: {
+        readonly username: string;
+    }) {
+        yield* requireDevLogin();
+        if (!validName(input.username, 100)) {
+            return yield* Effect.fail(new AuthValidationError());
+        }
+        const now = currentTime();
+        const existing = yield* repository.findDevLoginUser(input.username);
+        let user: AuthUserRecord;
+        if (existing !== null) {
+            user = existing;
+        } else if (
+            input.username === DEV_LOGIN_FIRST_USER.username &&
+            (yield* repository.countUsers()) === 0
+        ) {
+            user = {
+                ...DEV_LOGIN_FIRST_USER,
+                id: yield* safeId(),
+                handle: yield* token().pipe(Effect.flatMap(hash)),
+            };
+        } else {
+            return yield* Effect.fail(new DevLoginUserNotFound());
+        }
+        const material = yield* makeSession(now);
+        yield* repository.completeDevLogin({
+            user,
+            createUser: existing === null,
+            session: material.session,
+            eventId: yield* safeId(),
+            now,
+        });
+        return sessionResult(user, material);
     });
 
     const passkeyRegistrationOptions = Effect.fn(
@@ -865,6 +929,8 @@ export const makeAuthService = (dependencies: AuthServiceDependencies) => {
         verifyAuthentication,
         accessRegistrationOptions,
         accessRegistrationVerify,
+        devLoginUsernames,
+        devLogin,
         passkeyRegistrationOptions,
         passkeyRegistrationVerify,
         authenticateSession,

@@ -20,6 +20,7 @@ const config = {
     sessionTtlMs: 3_600_000,
     turnstileSiteKey: 'site-key',
     turnstileSecretKey: 'secret-key',
+    devLoginEnabled: false,
     sessionCookie: {
         name: '__Host-larafeed-test-session',
         httpOnly: true,

@@ -86,6 +86,10 @@ bun run auth:access-link -- \
 
 Administrators can invite and recover other users from `/admin/users`. Non-interactive automation can inject `LARAFEED_OPERATOR_SECRET` through its secret store. Do not use an inline literal assignment in a shell command.
 
+### Local development login
+
+For local development only, `AUTH_DEV_LOGIN_ENABLED="true"` adds **Sign in without passkey** to the login page. It calls `POST /api/auth/dev-login` with a username and creates a normal session. If the database has no users, signing in as `dev` creates the first admin, `Developer`. Each sign-in records an `authentication.dev_login_succeeded` security event. `.dev.vars.local.example` sets the flag. Never set it in `wrangler.jsonc`: the Worker rejects its auth configuration when the flag is `"true"` and `AUTH_ENVIRONMENT` is not `development` or the `AUTH_ORIGIN` host is not `localhost`, `127.0.0.1`, or `[::1]`. When the flag is absent or `"false"`, the endpoint returns 404 like an unknown route.
+
 ## Import subscriptions
 
 Open `/settings/opml` and upload an OPML file. Imports are asynchronous and can partially succeed. A stale `xmlUrl` can recover through its safe `htmlUrl`; the first discovered posts are stored before the item succeeds. Exports use canonical feed URLs and preserve categories and custom titles. The current limits are 2 MB, 500 unique feed URLs, and 50 outline levels.

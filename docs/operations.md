@@ -91,7 +91,7 @@ Feed refresh details are retained for 90 days. Daily chart aggregates are retain
 
 ## Security rules
 
-- Web authentication uses passkeys only.
+- Web authentication uses passkeys only. The passkey-free [local development login](deployment.md#local-development-login) works only with `AUTH_ENVIRONMENT="development"` on a loopback origin.
 - Unsafe web requests require an authenticated session, exact-origin checks, and CSRF validation.
 - Mandatory Worker rate limits remain active when Turnstile is disabled.
 - Enrollment links, recovery links, and app tokens are shown once; D1 stores hashes.

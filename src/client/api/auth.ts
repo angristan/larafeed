@@ -8,6 +8,7 @@ import {
     AuthenticationOptionsResponse,
     type AuthenticationVerifyRequest,
     AuthSessionResponse,
+    type DevLoginRequest,
     PasskeyListResponse,
     type PasskeyRegistrationOptionsRequest,
     type PasskeyRegistrationVerifyRequest,
@@ -31,6 +32,7 @@ export type PasskeyRecord = PasskeyList['passkeys'][number];
 type RequestBody =
     | typeof AuthenticationOptionsRequest.Type
     | typeof AuthenticationVerifyRequest.Type
+    | typeof DevLoginRequest.Type
     | typeof AccessRegistrationOptionsRequest.Type
     | typeof AccessRegistrationVerifyRequest.Type
     | typeof PasskeyRegistrationOptionsRequest.Type
@@ -165,6 +167,12 @@ export const verifyAuthentication = Effect.fn(
         AuthenticatedSessionResponse,
         body,
     ),
+);
+
+/** Local development only. The Worker answers 404 when it is disabled. */
+export const devLogin = Effect.fn('AuthClient.devLogin')(
+    (body: typeof DevLoginRequest.Type) =>
+        postJson('/api/auth/dev-login', AuthenticatedSessionResponse, body),
 );
 
 export const getAccessRegistrationOptions = Effect.fn(

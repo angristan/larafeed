@@ -11,6 +11,7 @@ export interface AuthConfigBindings {
     readonly TURNSTILE_ENABLED?: string;
     readonly TURNSTILE_SITE_KEY?: string;
     readonly TURNSTILE_SECRET_KEY?: string;
+    readonly AUTH_DEV_LOGIN_ENABLED?: string;
 }
 
 export interface AuthCookieConfig {
@@ -30,6 +31,8 @@ export interface AuthConfig {
     readonly sessionTtlMs: number;
     readonly turnstileSiteKey: string | null;
     readonly turnstileSecretKey: string | null;
+    /** Passkey-free local login. Only true for development on a loopback origin. */
+    readonly devLoginEnabled: boolean;
     readonly sessionCookie: AuthCookieConfig;
     readonly csrfCookie: AuthCookieConfig;
 }
@@ -40,12 +43,15 @@ const ConfigField = Schema.Literals([
     'AUTH_RP_NAME',
     'TURNSTILE_SITE_KEY',
     'TURNSTILE_SECRET_KEY',
+    'AUTH_DEV_LOGIN_ENABLED',
 ]);
 
 const ConfigReason = Schema.Literals([
     'invalid',
     'not_canonical',
     'insecure_origin',
+    'requires_development',
+    'requires_loopback_origin',
 ]);
 
 export class AuthConfigError extends Schema.TaggedError<AuthConfigError>()(
@@ -82,6 +88,9 @@ const AuthConfigBindingsSchema = Schema.Struct({
     TURNSTILE_ENABLED: Schema.optionalKey(Schema.Literals(['true', 'false'])),
     TURNSTILE_SITE_KEY: Schema.optionalKey(NonEmptyConfigString),
     TURNSTILE_SECRET_KEY: Schema.optionalKey(NonEmptyConfigString),
+    AUTH_DEV_LOGIN_ENABLED: Schema.optionalKey(
+        Schema.Literals(['true', 'false']),
+    ),
 });
 
 const decodeBindings = Schema.decodeUnknownEffect(AuthConfigBindingsSchema, {
@@ -117,6 +126,15 @@ const parseExactOrigin = (value: string) =>
             () => configError('AUTH_ORIGIN', 'not_canonical'),
         ),
     );
+
+const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set([
+    'localhost',
+    '127.0.0.1',
+    '[::1]',
+]);
+
+const isLoopbackHostname = (hostname: string): boolean =>
+    LOOPBACK_HOSTNAMES.has(hostname);
 
 const cookieName = (
     environment: AuthEnvironment,
@@ -169,12 +187,25 @@ export const parseAuthConfig = Effect.fn('auth.config.parse')(function* (
     if (
         bindings.AUTH_ENVIRONMENT === 'development' &&
         origin.protocol === 'http:' &&
-        origin.hostname !== 'localhost' &&
-        origin.hostname !== '127.0.0.1' &&
-        origin.hostname !== '[::1]'
+        !isLoopbackHostname(origin.hostname)
     ) {
         return yield* Effect.fail(
             configError('AUTH_ORIGIN', 'insecure_origin'),
+        );
+    }
+
+    // The passkey-free login must never open outside local development.
+    // A flag set anywhere else is a misconfiguration: fail instead of
+    // silently ignoring it, so the Worker refuses to serve auth.
+    const devLoginEnabled = bindings.AUTH_DEV_LOGIN_ENABLED === 'true';
+    if (devLoginEnabled && bindings.AUTH_ENVIRONMENT !== 'development') {
+        return yield* Effect.fail(
+            configError('AUTH_DEV_LOGIN_ENABLED', 'requires_development'),
+        );
+    }
+    if (devLoginEnabled && !isLoopbackHostname(origin.hostname)) {
+        return yield* Effect.fail(
+            configError('AUTH_DEV_LOGIN_ENABLED', 'requires_loopback_origin'),
         );
     }
 
@@ -194,6 +225,7 @@ export const parseAuthConfig = Effect.fn('auth.config.parse')(function* (
         sessionTtlMs: bindings.AUTH_SESSION_TTL_SECONDS * 1_000,
         turnstileSiteKey,
         turnstileSecretKey,
+        devLoginEnabled,
         sessionCookie: {
             ...cookieBase,
             name: cookieName(bindings.AUTH_ENVIRONMENT, secure, 'session'),

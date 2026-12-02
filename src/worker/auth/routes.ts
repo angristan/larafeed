@@ -14,6 +14,7 @@ import {
     CreatedAppTokenResponse,
     CreateEnrollmentLinkRequest,
     CreateRecoveryLinkRequest,
+    DevLoginRequest,
     PasskeyListResponse,
     PasskeyRegistrationOptionsRequest,
     PasskeyRegistrationVerifyRequest,
@@ -102,7 +103,8 @@ export type PublicCeremonyRoute =
     | 'authenticationOptions'
     | 'authenticationVerify'
     | 'accessRegistrationOptions'
-    | 'accessRegistrationVerify';
+    | 'accessRegistrationVerify'
+    | 'devLogin';
 
 export interface PublicCeremonyCheckInput {
     readonly route: PublicCeremonyRoute;
@@ -265,6 +267,12 @@ const safeError = (error: unknown): SafeError => {
             };
         case 'AuthNotFound':
             return { code: 'not_found', message: 'Not found', status: 404 };
+        case 'DevLoginUserNotFound':
+            return {
+                code: 'not_found',
+                message: 'No local user with that username',
+                status: 404,
+            };
         case 'AuthConflict':
             return { code: 'conflict', message: 'Conflict', status: 409 };
         case 'AuthRateLimited':
@@ -446,13 +454,24 @@ export const registerAuthRoutes = (
         runRoute(
             context.req.raw,
             runtime(context.env).pipe(
-                Effect.flatMap(({ config }) =>
-                    jsonResponse(
-                        AuthConfigResponse,
-                        AuthConfigResponse.make({
-                            turnstileSiteKey: config.turnstileSiteKey,
-                        }),
-                    ),
+                Effect.flatMap(({ config, service }) =>
+                    Effect.gen(function* () {
+                        // Usernames are only listed while the local
+                        // development login is enabled.
+                        const devLoginUsernames = config.devLoginEnabled
+                            ? [...(yield* service.devLoginUsernames())]
+                            : undefined;
+                        return yield* jsonResponse(
+                            AuthConfigResponse,
+                            AuthConfigResponse.make({
+                                turnstileSiteKey: config.turnstileSiteKey,
+                                devLoginEnabled: config.devLoginEnabled,
+                                ...(devLoginUsernames === undefined
+                                    ? {}
+                                    : { devLoginUsernames }),
+                            }),
+                        );
+                    }),
                 ),
             ),
         ),
@@ -622,6 +641,44 @@ export const registerAuthRoutes = (
                         200,
                         [result.cookies.session, result.cookies.csrf],
                     ),
+                ),
+            ),
+        ),
+    );
+
+    // Passkey-free login for local development. When disabled it answers
+    // exactly like an unknown route, before any other check.
+    app.post('/api/auth/dev-login', (context) =>
+        runRoute(
+            context.req.raw,
+            runtime(context.env).pipe(
+                Effect.flatMap((authRuntime) =>
+                    authRuntime.config.devLoginEnabled
+                        ? requirePublicPost(
+                              authRuntime,
+                              context.req.raw,
+                              'devLogin',
+                              checkPublicCeremony,
+                          ).pipe(
+                              Effect.andThen(
+                                  decodeJson(context.req.raw, DevLoginRequest),
+                              ),
+                              Effect.flatMap((body) =>
+                                  authRuntime.service.devLogin(body),
+                              ),
+                              Effect.flatMap((result) =>
+                                  jsonResponse(
+                                      AuthenticatedSessionResponse,
+                                      authenticationSessionBody(result),
+                                      200,
+                                      [
+                                          result.cookies.session,
+                                          result.cookies.csrf,
+                                      ],
+                                  ),
+                              ),
+                          )
+                        : Effect.promise(async () => context.notFound()),
                 ),
             ),
         ),

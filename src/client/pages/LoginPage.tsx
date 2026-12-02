@@ -7,6 +7,7 @@ import { useLocation, useNavigate } from 'react-router';
 
 import {
     AuthClientError,
+    type AuthenticatedSession,
     getAuthenticationOptions,
     verifyAuthentication,
 } from '../api/auth';
@@ -18,6 +19,7 @@ import {
 } from '../auth/ceremony';
 import { authorizationReturnTarget } from '../auth/returnTo';
 import { AuthCard } from '../components/AuthCard';
+import { DevLoginForm } from '../components/DevLoginForm';
 import {
     executeTurnstile,
     Turnstile,
@@ -73,6 +75,16 @@ export function LoginPage(): ReactElement {
     const turnstileRef = useRef<TurnstileHandle>(null);
     const passkeysSupported = supportsPasskeys();
 
+    const completeSignIn = (session: AuthenticatedSession) => {
+        queryClient.setQueryData(authKeys.session(), session);
+        const authorization = authorizationReturnTarget(location.search);
+        if (authorization !== null) {
+            window.location.assign(authorization);
+            return;
+        }
+        void navigate(safeReturnTo(location.search), { replace: true });
+    };
+
     const loginMutation = useMutation({
         mutationKey: [...authKeys.all, 'login'],
         retry: false,
@@ -108,15 +120,7 @@ export function LoginPage(): ReactElement {
                 }),
             );
         },
-        onSuccess: (session) => {
-            queryClient.setQueryData(authKeys.session(), session);
-            const authorization = authorizationReturnTarget(location.search);
-            if (authorization !== null) {
-                window.location.assign(authorization);
-                return;
-            }
-            void navigate(safeReturnTo(location.search), { replace: true });
-        },
+        onSuccess: completeSignIn,
     });
 
     const presentedError = loginMutation.error
@@ -192,6 +196,13 @@ export function LoginPage(): ReactElement {
                 Larafeed does not use passwords. Access is limited to invited
                 users.
             </Text>
+
+            {configQuery.data?.devLoginEnabled === true && (
+                <DevLoginForm
+                    usernames={configQuery.data.devLoginUsernames ?? []}
+                    onSignedIn={completeSignIn}
+                />
+            )}
         </AuthCard>
     );
 }

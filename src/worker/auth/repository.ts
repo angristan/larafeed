@@ -8,6 +8,7 @@ import {
     AuthInvariantError,
     AuthNotFound,
     AuthStorageError,
+    DevLoginUserNotFound,
     Forbidden,
     Unauthenticated,
 } from './errors';
@@ -67,6 +68,12 @@ const ChallengeRowSchema = Schema.Struct({
     last_used_at: Schema.optionalKey(NullableTimestamp),
     passkey_created_at: Schema.optionalKey(Timestamp),
 });
+
+const UsernameRowSchema = Schema.Struct({
+    username: Schema.String,
+});
+
+const UserCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 const SessionRowSchema = Schema.Struct({
     session_id: SafeId,
@@ -412,6 +419,42 @@ export interface AuthRepository {
     }) => Effect.Effect<
         AppTokenAuthentication,
         AuthenticationFailed | AuthStorageError | AuthInvariantError
+    >;
+    /** Local development login only. Finds an enabled user by username. */
+    readonly findDevLoginUser: (
+        username: string,
+    ) => Effect.Effect<
+        AuthUserRecord | null,
+        AuthStorageError | AuthInvariantError
+    >;
+    /** Local development login only. Counts all users, enabled or not. */
+    readonly countUsers: () => Effect.Effect<
+        number,
+        AuthStorageError | AuthInvariantError
+    >;
+    /** Local development login only. Lists enabled usernames. */
+    readonly listDevLoginUsernames: (
+        limit: number,
+    ) => Effect.Effect<
+        readonly string[],
+        AuthStorageError | AuthInvariantError
+    >;
+    /**
+     * Local development login only. Stores a session for the user. With
+     * `createUser`, first inserts the user, but only while no user exists.
+     */
+    readonly completeDevLogin: (input: {
+        readonly user: AuthUserRecord;
+        readonly createUser: boolean;
+        readonly session: NewSession;
+        readonly eventId: number;
+        readonly now: number;
+    }) => Effect.Effect<
+        void,
+        | DevLoginUserNotFound
+        | AuthConflict
+        | AuthStorageError
+        | AuthInvariantError
     >;
 }
 
@@ -2192,5 +2235,163 @@ export const makeAuthRepository = (d1: D1): AuthRepository => ({
                 },
                 scopes: tokenScopes,
             };
+        }),
+
+    findDevLoginUser: (username) =>
+        Effect.gen(function* () {
+            const operation = 'devLogin.findUser';
+            const value = yield* withStorageError(
+                operation,
+                d1.first({
+                    sql: `
+                        SELECT id, webauthn_user_handle, username, email,
+                            display_name, is_admin, disabled_at
+                        FROM users
+                        WHERE username = ? COLLATE NOCASE
+                          AND disabled_at IS NULL
+                    `,
+                    bindings: [username],
+                }),
+            );
+            if (value === null) {
+                return null;
+            }
+            const row = yield* decode(operation, UserRowSchema, value);
+            return yield* userFromRow(operation, row);
+        }),
+
+    countUsers: () =>
+        Effect.gen(function* () {
+            const operation = 'devLogin.countUsers';
+            const value = yield* withStorageError(
+                operation,
+                d1.first<unknown>(
+                    { sql: 'SELECT COUNT(*) AS count FROM users' },
+                    'count',
+                ),
+            );
+            return yield* decode(operation, UserCount, value);
+        }),
+
+    listDevLoginUsernames: (limit) =>
+        withStorageError(
+            'devLogin.listUsernames',
+            d1.all({
+                sql: `
+                    SELECT username FROM users
+                    WHERE disabled_at IS NULL
+                    ORDER BY created_at, id
+                    LIMIT ?
+                `,
+                bindings: [limit],
+            }),
+        ).pipe(
+            Effect.flatMap((result) =>
+                Effect.forEach(result.results, (value) =>
+                    decode(
+                        'devLogin.listUsernames',
+                        UsernameRowSchema,
+                        value,
+                    ).pipe(Effect.map((row) => row.username)),
+                ),
+            ),
+        ),
+
+    completeDevLogin: (input) =>
+        Effect.gen(function* () {
+            const operation = 'devLogin.complete';
+            const statements: D1Statement[] = [];
+            if (input.createUser) {
+                statements.push({
+                    sql: `
+                        INSERT INTO users (
+                            id, webauthn_user_handle, username, email,
+                            display_name, is_admin, created_at, updated_at
+                        )
+                        SELECT ?, ?, ?, ?, ?, ?, ?, ?
+                        WHERE NOT EXISTS (SELECT 1 FROM users)
+                    `,
+                    bindings: [
+                        input.user.id,
+                        input.user.handle,
+                        input.user.username,
+                        input.user.email,
+                        input.user.displayName,
+                        input.user.isAdmin ? 1 : 0,
+                        input.now,
+                        input.now,
+                    ],
+                });
+            }
+            statements.push(
+                {
+                    sql: `
+                        INSERT INTO sessions (
+                            id, user_id, token_hash, csrf_token_hash,
+                            expires_at, last_seen_at, created_at
+                        )
+                        SELECT ?, ?, ?, ?, ?, ?, ?
+                        WHERE EXISTS (
+                            SELECT 1 FROM users
+                            WHERE id = ? AND disabled_at IS NULL
+                        )
+                    `,
+                    bindings: [
+                        input.session.id,
+                        input.user.id,
+                        input.session.tokenHash,
+                        input.session.csrfTokenHash,
+                        input.session.expiresAt,
+                        input.now,
+                        input.now,
+                        input.user.id,
+                    ],
+                },
+                {
+                    sql: `
+                        INSERT INTO security_events (
+                            id, user_id, actor_user_id, kind,
+                            metadata_json, created_at
+                        )
+                        SELECT ?, ?, ?, 'authentication.dev_login_succeeded',
+                            ?, ?
+                        WHERE changes() = 1 AND EXISTS (
+                            SELECT 1 FROM sessions
+                            WHERE id = ? AND user_id = ?
+                        )
+                    `,
+                    bindings: [
+                        input.eventId,
+                        input.user.id,
+                        input.user.id,
+                        eventMetadata({ createdUser: input.createUser }),
+                        input.now,
+                        input.session.id,
+                        input.user.id,
+                    ],
+                },
+            );
+
+            const results = yield* withStorageError(
+                operation,
+                d1.batch(statements),
+            );
+            const counts = yield* Effect.forEach(results, (result) =>
+                changes(operation, result),
+            );
+            if (counts.length !== statements.length) {
+                return yield* Effect.fail(invariantError(operation));
+            }
+            if (input.createUser && counts[0] === 0) {
+                // Another request created a user first.
+                return yield* Effect.fail(new AuthConflict());
+            }
+            if (counts.every((count) => count === 0)) {
+                // The user was removed or disabled after the lookup.
+                return yield* Effect.fail(new DevLoginUserNotFound());
+            }
+            if (!counts.every((count) => count === 1)) {
+                return yield* Effect.fail(invariantError(operation));
+            }
         }),
 });

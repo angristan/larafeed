@@ -18,6 +18,9 @@ FEED_REFRESH_QUEUE_NAME="larafeed-feed-refresh"
 OPML_IMPORT_QUEUE_NAME="larafeed-opml-import"
 FAVICON_REFRESH_QUEUE_NAME="larafeed-favicon-refresh"
 TURNSTILE_ENABLED="false"
+# Passkey-free login for local development. Auth config fails if this is
+# "true" outside AUTH_ENVIRONMENT="development" or a loopback AUTH_ORIGIN.
+AUTH_DEV_LOGIN_ENABLED="true"
 # To enable optional local integrations, add their credentials explicitly.
 # TURNSTILE_SITE_KEY="1x00000000000000000000AA"
 # TURNSTILE_SECRET_KEY="1x0000000000000000000000000000000AA"

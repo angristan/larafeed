@@ -28,6 +28,24 @@ export class AuthConfigResponse extends Schema.Class<AuthConfigResponse>(
     'AuthConfigResponse',
 )({
     turnstileSiteKey: Schema.NullOr(NonEmptyString),
+    /**
+     * True only when the local development login is enabled. The Worker always
+     * sends it; clients treat a missing value as disabled.
+     */
+    devLoginEnabled: Schema.optionalKey(Schema.Boolean),
+    /** Sent only while the local development login is enabled. */
+    devLoginUsernames: Schema.optionalKey(
+        Schema.Array(Schema.String.check(Schema.isMinLength(1))),
+    ),
+}) {}
+
+export class DevLoginRequest extends Schema.Class<DevLoginRequest>(
+    'DevLoginRequest',
+)({
+    username: Schema.String.check(
+        Schema.isTrimmed(),
+        Schema.isLengthBetween(1, 100),
+    ),
 }) {}
 
 export class UnauthenticatedSessionResponse extends Schema.Class<UnauthenticatedSessionResponse>(

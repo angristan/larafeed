@@ -86,6 +86,8 @@ bun run d1:migrate:local
 bun run dev
 ```
 
+To sign in without a passkey, use **Sign in without passkey** on the login page. `.dev.vars.local.example` enables it; on an empty database, signing in as `dev` creates the first admin. See [local development login](docs/deployment.md#local-development-login).
+
 Run the complete validation suite with `bun run validate`.
 
 ## License

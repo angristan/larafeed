@@ -19,6 +19,7 @@ const config: AuthConfig = {
     sessionTtlMs: 2_592_000_000,
     turnstileSiteKey: 'site-key',
     turnstileSecretKey: 'secret-key',
+    devLoginEnabled: false,
     sessionCookie: {
         name: '__Host-larafeed-test-session',
         httpOnly: true,
