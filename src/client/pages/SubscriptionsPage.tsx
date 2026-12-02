@@ -2,20 +2,16 @@ import {
     ActionIcon,
     Alert,
     Anchor,
-    Badge,
     Button,
     Drawer,
     Group,
     Loader,
     NavLink,
-    Paper,
-    ScrollArea,
     Select,
     Stack,
     Table,
     Text,
     TextInput,
-    Title,
     Tooltip,
     UnstyledButton,
 } from '@mantine/core';
@@ -51,8 +47,11 @@ import type {
 import {
     ApplicationContent,
     ApplicationPage,
+    ApplicationSectionHeader,
     ApplicationSidebarHeader,
     ApplicationSidebarNavigation,
+    ApplicationSummary,
+    ApplicationWorkSurface,
 } from '../components/ApplicationPage';
 import { FeedCandidateSelector } from '../components/reader/FeedCandidateSelector';
 import {
@@ -184,33 +183,18 @@ export function getSubscriptionStatus(
     return subscription.lastSuccessfulRefreshAt === null ? 'never' : 'healthy';
 }
 
-const statusPresentation = {
-    healthy: { label: 'Healthy', color: 'green' },
-    failing: { label: 'Failing', color: 'red' },
-    never: { label: 'Never refreshed', color: 'gray' },
-    gone: { label: 'Gone', color: 'gray' },
-} as const satisfies Record<
-    SubscriptionStatus,
-    { readonly label: string; readonly color: string }
->;
-
-function StatusBadge({ subscription }: { subscription: ManagedSubscription }) {
-    const presentation =
-        statusPresentation[getSubscriptionStatus(subscription)];
-    return (
-        <Badge color={presentation.color} radius="sm" variant="light">
-            {presentation.label}
-        </Badge>
-    );
-}
+const statusLabels = {
+    healthy: 'Healthy',
+    failing: 'Failing',
+    never: 'Never refreshed',
+    gone: 'Gone',
+} as const satisfies Record<SubscriptionStatus, string>;
 
 /** A dot and a word: quieter than a badge on every row of a long table. */
 function StatusLabel({ status }: { readonly status: SubscriptionStatus }) {
     return (
         <span className={classes.statusLabel} data-status={status}>
-            <span className={classes.statusText}>
-                {statusPresentation[status].label}
-            </span>
+            <span className={classes.statusText}>{statusLabels[status]}</span>
         </span>
     );
 }
@@ -272,6 +256,10 @@ function FeedIcon({
     );
 }
 
+function countLabel(count: number, singular: string, plural: string) {
+    return `${count.toLocaleString()} ${count === 1 ? singular : plural}`;
+}
+
 function SubscriptionOverview({
     categories,
     onSelect,
@@ -284,13 +272,11 @@ function SubscriptionOverview({
     readonly subscriptions: readonly ManagedSubscription[];
 }) {
     const statuses = subscriptions.map(getSubscriptionStatus);
-    const healthyCount = statuses.filter(
-        (status) => status === 'healthy',
-    ).length;
-    const errorCount = statuses.filter(
-        (status) => status === 'failing' || status === 'gone',
-    ).length;
-    const neverCount = statuses.filter((status) => status === 'never').length;
+    const count = (status: SubscriptionStatus) =>
+        statuses.filter((item) => item === status).length;
+    const failingCount = count('failing');
+    const goneCount = count('gone');
+    const neverCount = count('never');
     const attentionSubscriptions = subscriptions
         .filter(
             (subscription) => getSubscriptionStatus(subscription) !== 'healthy',
@@ -298,111 +284,128 @@ function SubscriptionOverview({
         .toSorted((left, right) =>
             compareSubscriptions(left, right, 'status', 'asc'),
         );
+    const failingByCategory = new Map<number, number>();
+    for (const subscription of subscriptions) {
+        if (getSubscriptionStatus(subscription) === 'failing') {
+            failingByCategory.set(
+                subscription.categoryId,
+                (failingByCategory.get(subscription.categoryId) ?? 0) + 1,
+            );
+        }
+    }
 
     return (
         <>
-            <Paper className={classes.auditSurface} p={0}>
-                <header className={classes.overviewHeader}>
-                    <Title order={2}>Feed health</Title>
-                </header>
-                <div className={classes.metricGrid}>
-                    <div>
-                        <Text c="dimmed" size="xs">
-                            Total feeds
-                        </Text>
-                        <Text className={classes.metricValue}>
-                            {subscriptions.length.toLocaleString()}
-                        </Text>
-                    </div>
-                    <div>
-                        <Text c="dimmed" size="xs">
-                            Healthy
-                        </Text>
-                        <Text className={classes.metricValue}>
-                            {healthyCount.toLocaleString()}
-                        </Text>
-                    </div>
-                    <div>
-                        <Text c="dimmed" size="xs">
-                            Failing or gone
-                        </Text>
-                        <Text
-                            className={classes.metricValue}
-                            c={errorCount > 0 ? 'red' : undefined}
-                        >
-                            {errorCount.toLocaleString()}
-                        </Text>
-                    </div>
-                    <div>
-                        <Text c="dimmed" size="xs">
-                            Never refreshed
-                        </Text>
-                        <Text className={classes.metricValue}>
-                            {neverCount.toLocaleString()}
-                        </Text>
-                    </div>
-                </div>
-            </Paper>
+            <ApplicationSummary
+                items={[
+                    {
+                        label: subscriptions.length === 1 ? 'feed' : 'feeds',
+                        value: subscriptions.length.toLocaleString(),
+                    },
+                    {
+                        label: 'healthy',
+                        value: count('healthy').toLocaleString(),
+                    },
+                    {
+                        label: 'failing',
+                        value: failingCount.toLocaleString(),
+                        tone: failingCount > 0 ? 'failure' : undefined,
+                    },
+                    ...(goneCount > 0
+                        ? [{ label: 'gone', value: goneCount.toLocaleString() }]
+                        : []),
+                    ...(neverCount > 0
+                        ? [
+                              {
+                                  label: 'never refreshed',
+                                  value: neverCount.toLocaleString(),
+                              },
+                          ]
+                        : []),
+                ]}
+                label="Feed health"
+            />
 
-            <Paper className={classes.auditSurface} p={0}>
-                <header className={classes.overviewHeader}>
-                    <Stack gap={1}>
-                        <Title order={2}>Needs attention</Title>
-                        <Text c="dimmed" size="xs">
-                            Feeds that failed, disappeared, or never refreshed.
-                        </Text>
-                    </Stack>
-                    <Button
-                        component={Link}
-                        size="xs"
-                        to="/settings/subscriptions"
-                        variant="subtle"
-                    >
-                        Open feed audit
-                    </Button>
-                </header>
+            <ApplicationWorkSurface>
+                <ApplicationSectionHeader
+                    actions={
+                        <Button
+                            component={Link}
+                            rightSection={
+                                <IconChevronRight
+                                    aria-hidden="true"
+                                    size={14}
+                                />
+                            }
+                            size="xs"
+                            to="/settings/subscriptions"
+                            variant="default"
+                        >
+                            Open feed audit
+                        </Button>
+                    }
+                    description="Feeds that failed, disappeared, or never refreshed."
+                    title="Needs attention"
+                />
                 {attentionSubscriptions.length === 0 ? (
-                    <Text className={classes.emptyRegion} c="dimmed" size="sm">
+                    <Text c="dimmed" size="sm">
                         All feeds are refreshing normally.
                     </Text>
                 ) : (
-                    <SubscriptionTable
-                        onSelect={onSelect}
-                        selectedFeedId={selectedFeedId}
-                        subscriptions={attentionSubscriptions}
-                    />
+                    <div className={classes.tableFrame}>
+                        <SubscriptionTable
+                            onSelect={onSelect}
+                            selectedFeedId={selectedFeedId}
+                            subscriptions={attentionSubscriptions}
+                        />
+                    </div>
                 )}
-            </Paper>
+            </ApplicationWorkSurface>
 
-            <Paper className={classes.auditSurface} p={0}>
-                <header className={classes.overviewHeader}>
-                    <Title order={2}>Categories</Title>
-                </header>
+            <ApplicationWorkSurface>
+                <ApplicationSectionHeader title="Categories" />
                 {categories.length === 0 ? (
-                    <Text className={classes.emptyRegion} c="dimmed" size="sm">
+                    <Text c="dimmed" size="sm">
                         No categories yet.
                     </Text>
                 ) : (
-                    <Table className={classes.table} verticalSpacing="sm">
-                        <Table.Thead>
-                            <Table.Tr>
-                                <Table.Th>Category</Table.Th>
-                                <Table.Th ta="right">Subscriptions</Table.Th>
-                            </Table.Tr>
-                        </Table.Thead>
-                        <Table.Tbody>
-                            {categories.map((category) => (
-                                <Table.Tr key={category.id}>
-                                    <Table.Td>{category.name}</Table.Td>
-                                    <Table.Td ta="right">
-                                        {category.subscriptionCount.toLocaleString()}
-                                    </Table.Td>
-                                </Table.Tr>
-                            ))}
-                        </Table.Tbody>
-                    </Table>
+                    <ul className={classes.categoryList}>
+                        {categories.map((category) => {
+                            const failing =
+                                failingByCategory.get(category.id) ?? 0;
+                            return (
+                                <li
+                                    className={classes.categoryItem}
+                                    key={category.id}
+                                >
+                                    <span className={classes.categoryName}>
+                                        {category.name}
+                                    </span>
+                                    <span className={classes.categoryCounts}>
+                                        {failing > 0 && (
+                                            <span
+                                                className={
+                                                    classes.categoryFailing
+                                                }
+                                            >
+                                                {failing.toLocaleString()}{' '}
+                                                failing
+                                            </span>
+                                        )}
+                                        <span>
+                                            {countLabel(
+                                                category.subscriptionCount,
+                                                'feed',
+                                                'feeds',
+                                            )}
+                                        </span>
+                                    </span>
+                                </li>
+                            );
+                        })}
+                    </ul>
                 )}
-            </Paper>
+            </ApplicationWorkSurface>
         </>
     );
 }
@@ -466,7 +469,7 @@ export function MoveFeedSection({
         <>
             {subscription.movedToUrl !== null && (
                 <Alert
-                    color="blue"
+                    color="gray"
                     icon={<IconArrowsExchange size={18} />}
                     title="This feed has moved"
                     variant="light"
@@ -527,7 +530,7 @@ export function MoveFeedSection({
                         leftSection={<IconArrowsExchange size={14} />}
                         onClick={() => setEditing(true)}
                         size="xs"
-                        variant="subtle"
+                        variant="default"
                     >
                         Change feed URL
                     </Button>
@@ -667,6 +670,8 @@ function SubscriptionDrawer({
     const refresh = useMutation(
         refreshSubscriptionMutationOptions(queryClient),
     );
+    const status =
+        subscription === null ? null : getSubscriptionStatus(subscription);
 
     return (
         <Drawer
@@ -689,127 +694,148 @@ function SubscriptionDrawer({
                 )
             }
         >
-            {subscription !== null && (
-                <Stack gap="md">
-                    <Group align="center" justify="space-between">
-                        <StatusBadge subscription={subscription} />
-                        <Button
-                            leftSection={<IconRefresh size={14} />}
-                            loading={refresh.isPending}
-                            onClick={() =>
-                                refresh.mutate(
-                                    { feedId: subscription.feedId },
-                                    {
-                                        onSuccess: () =>
-                                            notifyDone(
-                                                feedRefreshQueuedMessage(
-                                                    subscription.customFeedName ??
-                                                        subscription.feedName,
-                                                ),
-                                            ),
-                                        onError: (error) =>
-                                            notifyActionError(
-                                                'Could not refresh the feed',
-                                                error,
-                                            ),
-                                    },
-                                )
-                            }
-                            size="xs"
-                            variant="light"
-                        >
-                            Refresh feed
-                        </Button>
-                    </Group>
-
-                    <SubscriptionFacts subscription={subscription} />
-
-                    <MoveFeedSection
-                        // A different subscription starts with a closed form.
-                        key={subscription.feedId}
-                        onMoved={onMoved}
-                        subscription={subscription}
-                    />
-
-                    {subscription.lastErrorMessage !== null && (
-                        <Stack gap={4}>
-                            <Text c="red" size="sm">
-                                Latest error
-                            </Text>
-                            <Text size="sm">
-                                {subscription.lastErrorMessage}
-                            </Text>
-                        </Stack>
-                    )}
-
-                    <Stack gap={4}>
+            {subscription !== null && status !== null && (
+                <Stack gap="xl">
+                    <Stack gap="xs">
                         <Group align="center" justify="space-between">
-                            <Text fw={600}>Recent refreshes</Text>
-                            <Text c="dimmed" size="sm">
-                                Showing {subscription.refreshes.length} attempts
-                            </Text>
+                            <span className={classes.drawerStatus}>
+                                <StatusLabel status={status} />
+                                {subscription.consecutiveFailures > 0 && (
+                                    <span className={classes.drawerStatusMeta}>
+                                        {countLabel(
+                                            subscription.consecutiveFailures,
+                                            'failure',
+                                            'failures',
+                                        )}{' '}
+                                        in a row
+                                    </span>
+                                )}
+                            </span>
+                            <Button
+                                leftSection={<IconRefresh size={14} />}
+                                loading={refresh.isPending}
+                                onClick={() =>
+                                    refresh.mutate(
+                                        { feedId: subscription.feedId },
+                                        {
+                                            onSuccess: () =>
+                                                notifyDone(
+                                                    feedRefreshQueuedMessage(
+                                                        displayName(
+                                                            subscription,
+                                                        ),
+                                                    ),
+                                                ),
+                                            onError: (error) =>
+                                                notifyActionError(
+                                                    'Could not refresh the feed',
+                                                    error,
+                                                ),
+                                        },
+                                    )
+                                }
+                                size="xs"
+                                variant="default"
+                            >
+                                Refresh feed
+                            </Button>
                         </Group>
-                        <ScrollArea h={360} type="auto">
+                        {subscription.lastErrorMessage !== null && (
+                            <div className={classes.latestError}>
+                                <Text c="dimmed" size="xs">
+                                    Latest error
+                                </Text>
+                                <Text size="sm">
+                                    {subscription.lastErrorMessage}
+                                </Text>
+                            </div>
+                        )}
+                    </Stack>
+
+                    <ApplicationWorkSurface>
+                        <ApplicationSectionHeader title="Details" />
+                        <Stack gap="md">
+                            <SubscriptionFacts subscription={subscription} />
+                            <MoveFeedSection
+                                // A different subscription starts with a closed form.
+                                key={subscription.feedId}
+                                onMoved={onMoved}
+                                subscription={subscription}
+                            />
+                        </Stack>
+                    </ApplicationWorkSurface>
+
+                    <ApplicationWorkSurface>
+                        <ApplicationSectionHeader
+                            actions={
+                                <Text c="dimmed" size="xs">
+                                    Last{' '}
+                                    {countLabel(
+                                        subscription.refreshes.length,
+                                        'attempt',
+                                        'attempts',
+                                    )}
+                                </Text>
+                            }
+                            title="Recent refreshes"
+                        />
+                        {subscription.refreshes.length === 0 ? (
+                            <Text c="dimmed" size="sm">
+                                No refresh attempts recorded yet.
+                            </Text>
+                        ) : (
                             <Table
-                                highlightOnHover
-                                striped
-                                verticalSpacing="sm"
-                                withRowBorders={false}
+                                className={`${classes.table} ${classes.refreshTable}`}
                             >
                                 <Table.Thead>
                                     <Table.Tr>
                                         <Table.Th>Refreshed at</Table.Th>
-                                        <Table.Th>Status</Table.Th>
-                                        <Table.Th ta="right">
-                                            New entries
-                                        </Table.Th>
+                                        <Table.Th>Result</Table.Th>
+                                        <Table.Th ta="right">New</Table.Th>
                                         <Table.Th>Error</Table.Th>
                                     </Table.Tr>
                                 </Table.Thead>
                                 <Table.Tbody>
-                                    {subscription.refreshes.length === 0 && (
-                                        <Table.Tr>
-                                            <Table.Td colSpan={4}>
-                                                <Text c="dimmed" size="sm">
-                                                    No refresh attempts recorded
-                                                    yet.
-                                                </Text>
-                                            </Table.Td>
-                                        </Table.Tr>
-                                    )}
                                     {subscription.refreshes.map((record) => (
                                         <Table.Tr key={record.id}>
-                                            <Table.Td>
+                                            <Table.Td
+                                                className={classes.refreshTime}
+                                            >
                                                 {formatAbsolute(
                                                     record.refreshedAt,
                                                 )}
                                             </Table.Td>
                                             <Table.Td>
-                                                <Badge
-                                                    color={
-                                                        record.successful
-                                                            ? 'green'
-                                                            : 'red'
+                                                <span
+                                                    className={
+                                                        classes.refreshResult
                                                     }
-                                                    variant="light"
+                                                    data-failed={
+                                                        !record.successful ||
+                                                        undefined
+                                                    }
                                                 >
                                                     {record.successful
-                                                        ? 'Success'
+                                                        ? record.notModified
+                                                            ? 'Not modified'
+                                                            : 'Success'
                                                         : 'Failed'}
-                                                </Badge>
+                                                </span>
                                             </Table.Td>
                                             <Table.Td ta="right">
-                                                {record.entriesCreated}
+                                                {record.entriesCreated.toLocaleString()}
                                             </Table.Td>
-                                            <Table.Td>
+                                            <Table.Td
+                                                className={classes.refreshError}
+                                            >
                                                 {record.errorMessage ?? '—'}
                                             </Table.Td>
                                         </Table.Tr>
                                     ))}
                                 </Table.Tbody>
                             </Table>
-                        </ScrollArea>
-                    </Stack>
+                        )}
+                    </ApplicationWorkSurface>
                 </Stack>
             )}
         </Drawer>
@@ -875,7 +901,10 @@ const SubscriptionAuditRow = memo(function SubscriptionAuditRow({
                         {/* The second line of the phone layout. */}
                         <div className={classes.phoneMeta}>
                             {issue !== null ? (
-                                <span className={classes.phoneIssue}>
+                                <span
+                                    className={classes.phoneIssue}
+                                    data-status={status}
+                                >
                                     {issue}
                                 </span>
                             ) : (
@@ -1036,7 +1065,7 @@ function SubscriptionTable({
                     <Table.Tr className={classes.emptyRow}>
                         <Table.Td colSpan={5}>
                             {emptyState ?? (
-                                <Text c="dimmed" size="sm" ta="center">
+                                <Text c="dimmed" size="sm">
                                     No subscriptions match the current filters.
                                 </Text>
                             )}
@@ -1115,8 +1144,7 @@ function AuditToolbar({
                 sortDirection !== defaultSortDirection,
         );
     const filtersActive = search !== '' || hiddenFilterCount > 0;
-    const feeds = (count: number) =>
-        `${count.toLocaleString()} ${count === 1 ? 'feed' : 'feeds'}`;
+    const feeds = (count: number) => countLabel(count, 'feed', 'feeds');
 
     return (
         <section aria-label="Filters" className={classes.toolbar}>
@@ -1391,17 +1419,12 @@ function SubscriptionWorkspace({
                             </Alert>
                         )}
                         {management.isPending && data === undefined && (
-                            <Paper className={classes.auditSurface} p={0}>
-                                <Group
-                                    className={classes.stateRegion}
-                                    role="status"
-                                >
-                                    <Loader size="sm" />
-                                    <Text size="sm">
-                                        Loading subscriptions…
-                                    </Text>
-                                </Group>
-                            </Paper>
+                            <Group gap="xs" role="status">
+                                <Loader size="sm" />
+                                <Text c="dimmed" size="sm">
+                                    Loading subscriptions…
+                                </Text>
+                            </Group>
                         )}
                         {management.isError && data === undefined && (
                             <Alert
@@ -1423,7 +1446,7 @@ function SubscriptionWorkspace({
                 )}
 
                 {view === 'audit' && (
-                    <Paper className={classes.auditSurface} p={0}>
+                    <div className={classes.audit}>
                         <AuditToolbar
                             categories={categories}
                             category={category}
@@ -1461,10 +1484,13 @@ function SubscriptionWorkspace({
                         {management.isPending && data === undefined && (
                             <Group
                                 className={classes.stateRegion}
+                                gap="xs"
                                 role="status"
                             >
                                 <Loader size="sm" />
-                                <Text size="sm">Loading subscriptions…</Text>
+                                <Text c="dimmed" size="sm">
+                                    Loading subscriptions…
+                                </Text>
                             </Group>
                         )}
                         {management.isError && data === undefined && (
@@ -1487,7 +1513,7 @@ function SubscriptionWorkspace({
                                     onSort: handleSort,
                                 }}
                                 emptyState={
-                                    <Stack align="center" gap="xs">
+                                    <Group gap="sm">
                                         <Text c="dimmed" size="sm">
                                             No subscriptions match the current
                                             filters.
@@ -1503,12 +1529,12 @@ function SubscriptionWorkspace({
                                                 Reset filters
                                             </Button>
                                         )}
-                                    </Stack>
+                                    </Group>
                                 }
                                 subscriptions={filtered}
                             />
                         )}
-                    </Paper>
+                    </div>
                 )}
             </ApplicationContent>
         </ApplicationPage>

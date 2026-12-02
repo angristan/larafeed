@@ -52,6 +52,9 @@ const colors = {
         panel: '#f3f3f1',
         panelText: '#1d1d1b',
         focus: '#2456d3',
+        chart1: '#8f8f89',
+        chart2: '#5b7488',
+        chart3: '#c8860f',
     },
     dark: {
         canvas: '#161615',
@@ -74,6 +77,9 @@ const colors = {
         panel: '#252524',
         panelText: '#ececea',
         focus: '#86a8ff',
+        chart1: '#8a8a85',
+        chart2: '#93abbd',
+        chart3: '#e0a43a',
     },
 } as const;
 
@@ -107,6 +113,11 @@ const semanticVariables = (palette: SemanticPalette) => ({
     '--ds-panel': palette.panel,
     '--ds-panel-text': palette.panelText,
     '--ds-focus': palette.focus,
+    // Chart series, in order. Neutral carries the main quantity so the
+    // accent never stands for anything but unread.
+    '--ds-chart-1': palette.chart1,
+    '--ds-chart-2': palette.chart2,
+    '--ds-chart-3': palette.chart3,
     // Older screens still read the glass tokens. They resolve to a plain
     // surface and line, so no screen draws blur or translucency.
     '--ds-glass-overlay': palette.paper,

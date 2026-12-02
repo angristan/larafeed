@@ -15,7 +15,7 @@ The theme lives in `src/client/theme.ts`. Every font, color, radius, shadow and 
 | Role | Family | Use |
 |---|---|---|
 | Interface | `system-ui` stack (`--ds-font-sans`) | Navigation, lists, controls, labels |
-| Reading | `Charter`, `Iowan Old Style`, Georgia (`--ds-font-reading`) | Article title and body |
+| Reading | `Charter`, `Iowan Old Style`, Georgia (`--ds-font-reading`) | Article title and body, page titles, headline numbers |
 | Code | `SFMono-Regular` stack (`--ds-font-mono`) | Code, IDs, URLs in tables |
 
 - Weights: 400 and 600. Nothing else.
@@ -31,12 +31,25 @@ Neutral grays carry the interface. Each colored token has one meaning.
 | `--ds-accent` | Unread: the unread dot, unread counts, and the one primary action on a screen. Also the focus ring. |
 | `--ds-rust` | Failure: failing feeds, errors, destructive actions. |
 | `--ds-sage` / `--ds-sage-surface` | Current selection: ink text on a flat gray fill. Not a hue. |
-| `--ds-sky` | Secondary data series in charts. |
+| `--ds-chart-1`, `-2`, `-3` | Chart series, in that order: neutral gray, slate, amber. The accent is never a chart series. |
 
 - Favorites use a star in the text color, not a hue.
 - Read entries are told apart by title weight, text color and a small check mark, never by a background.
 - Article links are ink with an underline.
 - Dark mode uses the same roles on neutral dark grays.
+
+## Pages outside the reader
+
+Subscriptions, charts, settings and administration pages share one structure, built from `ApplicationPage.tsx`:
+
+- The page sits on `paper`; the sidebar on `canvas`, as in the reader. The settings, subscriptions and charts sidebars are 240px wide.
+- `ApplicationContent` (data pages, up to 72rem) or `ApplicationSettingsContent` (forms, up to 46rem) holds the page, left-aligned. Its header is the page title in the reading face, an optional one-line description, and page actions on the right.
+- `ApplicationWorkSurface` is a section: a 1px rule above, then the content. `ApplicationSectionHeader` gives it a 16px heading, an optional description, and actions on the right. Sections are never boxes; a section inside a section is just a heading.
+- `ApplicationSummary` shows headline numbers as one line of facts ("29 feeds · 22 healthy · 6 failing"), the value in the reading face. Failure counts use `tone: 'failure'`. No metric tiles.
+- Tables sit directly on the page: a stronger rule under the header, hairlines between rows, no stripes, no header background, no outer border. Numbers are right-aligned and tabular.
+- Forms: one column, fields at most 28rem wide, labels above fields. The submit button sits under the last field, left-aligned. A form has at most one filled (accent) button; other actions are default or subtle.
+- Destructive actions live in their own section at the end of the page, as rows: what it does on the left, a red outline button on the right.
+- Empty states are one sentence and, if there is one, the action that fills the space. No illustrations.
 
 ## Shape and depth
 

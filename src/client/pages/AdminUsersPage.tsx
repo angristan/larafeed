@@ -1,32 +1,34 @@
 import {
+    ActionIcon,
     Alert,
     Badge,
     Button,
     Checkbox,
+    CopyButton,
     Group,
-    Paper,
     Skeleton,
     Stack,
     Table,
     Text,
     TextInput,
-    Title,
+    Tooltip,
+    VisuallyHidden,
 } from '@mantine/core';
 import {
     IconCheck,
     IconCopy,
-    IconLink,
     IconRefresh,
     IconUserPlus,
 } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, useState } from 'react';
-import { Link } from 'react-router';
 
 import type { ManagedAccessLink, ManagedUser } from '../api/account';
 import {
+    ApplicationContent,
     ApplicationPage,
-    ApplicationSettingsContent,
+    ApplicationSectionHeader,
+    ApplicationWorkSurface,
 } from '../components/ApplicationPage';
 import {
     adminOverviewQueryOptions,
@@ -35,6 +37,7 @@ import {
     revokeAccessLinkMutationOptions,
     setUserDisabledMutationOptions,
 } from '../queries/account';
+import classes from './AdminUsersPage.module.css';
 
 const dateTime = new Intl.DateTimeFormat(undefined, {
     dateStyle: 'medium',
@@ -74,14 +77,43 @@ function ErrorAlert({
 function linkStatus(
     link: ManagedAccessLink,
     now = Date.now(),
-): { label: string; color: string; active: boolean } {
-    if (link.consumedAt !== null)
-        return { label: 'Used', color: 'green', active: false };
-    if (link.revokedAt !== null)
-        return { label: 'Revoked', color: 'gray', active: false };
-    if (link.expiresAt <= now)
-        return { label: 'Expired', color: 'orange', active: false };
-    return { label: 'Active', color: 'blue', active: true };
+): { label: string; active: boolean } {
+    if (link.consumedAt !== null) return { label: 'Used', active: false };
+    if (link.revokedAt !== null) return { label: 'Revoked', active: false };
+    if (link.expiresAt <= now) return { label: 'Expired', active: false };
+    return { label: 'Active', active: true };
+}
+
+function CopyLink({
+    label,
+    url,
+}: {
+    readonly label: string;
+    readonly url: string;
+}) {
+    return (
+        <span className={classes.copyLink}>
+            <code className={classes.machineValue}>{url}</code>
+            <CopyButton timeout={1500} value={url}>
+                {({ copied, copy }) => (
+                    <Tooltip label={copied ? 'Copied' : 'Copy'} withArrow>
+                        <ActionIcon
+                            aria-label={label}
+                            onClick={copy}
+                            size="sm"
+                            variant="subtle"
+                        >
+                            {copied ? (
+                                <IconCheck aria-hidden="true" size={14} />
+                            ) : (
+                                <IconCopy aria-hidden="true" size={14} />
+                            )}
+                        </ActionIcon>
+                    </Tooltip>
+                )}
+            </CopyButton>
+        </span>
+    );
 }
 
 function EnrollmentForm() {
@@ -102,54 +134,45 @@ function EnrollmentForm() {
             isAdmin,
         });
     };
-    const copy = async () => {
-        if (mutation.data !== undefined)
-            await navigator.clipboard.writeText(mutation.data.url);
-    };
     return (
-        <Paper component="section" withBorder p={{ base: 'lg', sm: 'xl' }}>
+        <section aria-labelledby="invite-heading">
+            <ApplicationSectionHeader
+                description="Create a short-lived, one-time passkey enrollment link. Send it through a trusted channel."
+                title={<span id="invite-heading">Invite a user</span>}
+            />
             <form onSubmit={submit}>
-                <Stack gap="md">
-                    <Stack gap={3}>
-                        <Title order={2}>Invite a user</Title>
-                        <Text c="dimmed" size="sm">
-                            Create a short-lived, one-time passkey enrollment
-                            link. Send it through a trusted channel.
-                        </Text>
-                    </Stack>
-                    <Group grow align="flex-start" wrap="wrap">
-                        <TextInput
-                            label="Username"
-                            maxLength={100}
-                            onChange={(event) => {
-                                setUsername(event.currentTarget.value);
-                                mutation.reset();
-                            }}
-                            required
-                            value={username}
-                        />
-                        <TextInput
-                            label="Display name"
-                            maxLength={200}
-                            onChange={(event) => {
-                                setDisplayName(event.currentTarget.value);
-                                mutation.reset();
-                            }}
-                            required
-                            value={displayName}
-                        />
-                        <TextInput
-                            label="Email"
-                            maxLength={320}
-                            onChange={(event) => {
-                                setEmail(event.currentTarget.value);
-                                mutation.reset();
-                            }}
-                            required
-                            type="email"
-                            value={email}
-                        />
-                    </Group>
+                <Stack className={classes.form} gap="md">
+                    <TextInput
+                        label="Username"
+                        maxLength={100}
+                        onChange={(event) => {
+                            setUsername(event.currentTarget.value);
+                            mutation.reset();
+                        }}
+                        required
+                        value={username}
+                    />
+                    <TextInput
+                        label="Display name"
+                        maxLength={200}
+                        onChange={(event) => {
+                            setDisplayName(event.currentTarget.value);
+                            mutation.reset();
+                        }}
+                        required
+                        value={displayName}
+                    />
+                    <TextInput
+                        label="Email"
+                        maxLength={320}
+                        onChange={(event) => {
+                            setEmail(event.currentTarget.value);
+                            mutation.reset();
+                        }}
+                        required
+                        type="email"
+                        value={email}
+                    />
                     <Checkbox
                         checked={isAdmin}
                         label="Administrator account"
@@ -162,54 +185,38 @@ function EnrollmentForm() {
                         error={mutation.error}
                         title="Enrollment link was not created"
                     />
-                    {mutation.data !== undefined && (
-                        <Alert
-                            color="green"
-                            icon={<IconLink aria-hidden="true" size={18} />}
-                            title="Copy this link now"
-                        >
-                            <Stack gap="xs">
-                                <Text className="break-anywhere" size="sm">
-                                    {mutation.data.url}
-                                </Text>
-                                <Group>
-                                    <Button
-                                        leftSection={
-                                            <IconCopy
-                                                aria-hidden="true"
-                                                size={15}
-                                            />
-                                        }
-                                        onClick={() => void copy()}
-                                        size="xs"
-                                        variant="light"
-                                    >
-                                        Copy link
-                                    </Button>
-                                    <Text c="dimmed" size="xs">
-                                        Expires{' '}
-                                        {dateTime.format(
-                                            new Date(mutation.data.expiresAt),
-                                        )}
-                                    </Text>
-                                </Group>
-                            </Stack>
-                        </Alert>
-                    )}
-                    <Group justify="flex-end">
+                    <Group mt="xs">
                         <Button
                             leftSection={
                                 <IconUserPlus aria-hidden="true" size={16} />
                             }
                             loading={mutation.isPending}
                             type="submit"
+                            variant="filled"
                         >
                             Create enrollment link
                         </Button>
                     </Group>
+                    {mutation.data !== undefined && (
+                        <Alert color="gray" title="Copy this link now">
+                            <Stack gap={4}>
+                                <CopyLink
+                                    label="Copy enrollment link"
+                                    url={mutation.data.url}
+                                />
+                                <Text c="dimmed" size="xs">
+                                    Expires{' '}
+                                    {dateTime.format(
+                                        new Date(mutation.data.expiresAt),
+                                    )}
+                                    . It is shown only once.
+                                </Text>
+                            </Stack>
+                        </Alert>
+                    )}
                 </Stack>
             </form>
-        </Paper>
+        </section>
     );
 }
 
@@ -227,19 +234,22 @@ function UserRow({
     const recovery = useMutation(
         createRecoveryLinkMutationOptions(queryClient),
     );
-    const copyRecovery = async () => {
-        if (recovery.data !== undefined)
-            await navigator.clipboard.writeText(recovery.data.url);
-    };
+    const disabled = user.disabledAt !== null;
     return (
         <Table.Tr>
             <Table.Td>
-                <Stack gap={1}>
+                <Stack gap={2}>
                     <Group gap="xs">
-                        <Text fw={600}>{user.displayName}</Text>
-                        {user.isAdmin && <Badge variant="light">Admin</Badge>}
-                        {user.disabledAt !== null && (
-                            <Badge color="red" variant="light">
+                        <Text fw={600} size="sm">
+                            {user.displayName}
+                        </Text>
+                        {user.isAdmin && (
+                            <Badge color="gray" size="sm">
+                                Admin
+                            </Badge>
+                        )}
+                        {disabled && (
+                            <Badge color="red" size="sm">
                                 Disabled
                             </Badge>
                         )}
@@ -248,26 +258,15 @@ function UserRow({
                         @{user.username} · {user.email}
                     </Text>
                     {recovery.data !== undefined && (
-                        <Alert color="green" mt="xs" p="xs">
-                            <Stack gap={4}>
-                                <Text className="break-anywhere" size="xs">
-                                    {recovery.data.url}
-                                </Text>
-                                <Button
-                                    leftSection={
-                                        <IconCopy
-                                            aria-hidden="true"
-                                            size={13}
-                                        />
-                                    }
-                                    onClick={() => void copyRecovery()}
-                                    size="compact-xs"
-                                    variant="subtle"
-                                >
-                                    Copy recovery link
-                                </Button>
-                            </Stack>
-                        </Alert>
+                        <Stack gap={0} mt={4}>
+                            <Text c="dimmed" size="xs">
+                                Recovery link, shown once:
+                            </Text>
+                            <CopyLink
+                                label="Copy recovery link"
+                                url={recovery.data.url}
+                            />
+                        </Stack>
                     )}
                     <ErrorAlert
                         error={recovery.error ?? stateMutation.error}
@@ -275,32 +274,34 @@ function UserRow({
                     />
                 </Stack>
             </Table.Td>
-            <Table.Td ta="right">{user.passkeyCount}</Table.Td>
-            <Table.Td ta="right">{user.subscriptionCount}</Table.Td>
+            <Table.Td className={classes.number}>{user.passkeyCount}</Table.Td>
+            <Table.Td className={classes.number}>
+                {user.subscriptionCount}
+            </Table.Td>
             <Table.Td>
-                <Group gap="xs" justify="flex-end" wrap="nowrap">
+                <Group gap={4} justify="flex-end" wrap="nowrap">
                     <Button
                         loading={recovery.isPending}
                         onClick={() => recovery.mutate({ userId: user.id })}
-                        size="xs"
-                        variant="light"
+                        size="compact-sm"
+                        variant="subtle"
                     >
                         Recovery link
                     </Button>
                     <Button
-                        color={user.disabledAt === null ? 'red' : 'green'}
+                        color={disabled ? undefined : 'red'}
                         disabled={user.id === currentUserId}
                         loading={stateMutation.isPending}
                         onClick={() =>
                             stateMutation.mutate({
                                 userId: user.id,
-                                disabled: user.disabledAt === null,
+                                disabled: !disabled,
                             })
                         }
-                        size="xs"
-                        variant="light"
+                        size="compact-sm"
+                        variant="subtle"
                     >
-                        {user.disabledAt === null ? 'Disable' : 'Reactivate'}
+                        {disabled ? 'Reactivate' : 'Disable'}
                     </Button>
                 </Group>
             </Table.Td>
@@ -325,226 +326,194 @@ export function AdminUsersPage() {
             pageTitle="Administration"
             settingsNavigation
         >
-            <ApplicationSettingsContent title="Administration">
-                <EnrollmentForm />
-                {overview.isPending ? (
-                    <Stack gap="md">
-                        <Skeleton height={240} />
-                        <Skeleton height={180} />
-                    </Stack>
-                ) : overview.isError ? (
-                    <Alert
-                        color="red"
-                        role="alert"
-                        title="Administration unavailable"
-                    >
-                        <Stack align="flex-start" gap="sm">
-                            <Text size="sm">{overview.error.message}</Text>
-                            <Button
-                                leftSection={
-                                    <IconRefresh aria-hidden="true" size={15} />
-                                }
-                                onClick={() => void overview.refetch()}
-                                size="xs"
-                                variant="light"
+            <ApplicationContent
+                description="Invite people, recover accounts and review sign-in activity."
+                title="Administration"
+            >
+                <ApplicationWorkSurface>
+                    <section aria-labelledby="users-heading">
+                        <ApplicationSectionHeader
+                            description="Disabling an account revokes its sessions and outstanding links. The final active administrator is protected."
+                            title={<span id="users-heading">Users</span>}
+                        />
+                        {overview.isPending ? (
+                            <Skeleton height={160} />
+                        ) : overview.isError ? (
+                            <Alert
+                                color="red"
+                                role="alert"
+                                title="Administration unavailable"
                             >
-                                Retry
-                            </Button>
-                        </Stack>
-                    </Alert>
-                ) : (
-                    <>
-                        <Paper
-                            component="section"
-                            withBorder
-                            p={{ base: 'lg', sm: 'xl' }}
-                        >
-                            <Stack gap="md">
-                                <Stack gap={3}>
-                                    <Title order={2}>Users</Title>
-                                    <Text c="dimmed" size="sm">
-                                        Disabling an account revokes its
-                                        sessions and outstanding links. The
-                                        final active administrator is protected.
+                                <Stack align="flex-start" gap="sm">
+                                    <Text size="sm">
+                                        {overview.error.message}
                                     </Text>
+                                    <Button
+                                        leftSection={
+                                            <IconRefresh
+                                                aria-hidden="true"
+                                                size={15}
+                                            />
+                                        }
+                                        onClick={() => void overview.refetch()}
+                                        size="xs"
+                                        variant="default"
+                                    >
+                                        Retry
+                                    </Button>
                                 </Stack>
-                                <Table.ScrollContainer minWidth={820}>
-                                    <Table striped withRowBorders={false}>
-                                        <Table.Thead>
-                                            <Table.Tr>
-                                                <Table.Th>User</Table.Th>
-                                                <Table.Th ta="right">
-                                                    Passkeys
-                                                </Table.Th>
-                                                <Table.Th ta="right">
-                                                    Feeds
-                                                </Table.Th>
-                                                <Table.Th ta="right">
+                            </Alert>
+                        ) : (
+                            <Table.ScrollContainer minWidth={640}>
+                                <Table
+                                    className={classes.table}
+                                    verticalSpacing={8}
+                                >
+                                    <Table.Thead>
+                                        <Table.Tr>
+                                            <Table.Th>User</Table.Th>
+                                            <Table.Th
+                                                className={classes.number}
+                                            >
+                                                Passkeys
+                                            </Table.Th>
+                                            <Table.Th
+                                                className={classes.number}
+                                            >
+                                                Feeds
+                                            </Table.Th>
+                                            <Table.Th>
+                                                <VisuallyHidden>
                                                     Actions
-                                                </Table.Th>
-                                            </Table.Tr>
-                                        </Table.Thead>
-                                        <Table.Tbody>
-                                            {overview.data.users.map((user) => (
-                                                <UserRow
-                                                    currentUserId={
-                                                        currentUserId
-                                                    }
-                                                    key={user.id}
-                                                    user={user}
-                                                />
-                                            ))}
-                                        </Table.Tbody>
-                                    </Table>
-                                </Table.ScrollContainer>
-                            </Stack>
-                        </Paper>
-                        <Paper
-                            component="section"
-                            withBorder
-                            p={{ base: 'lg', sm: 'xl' }}
-                        >
-                            <Stack gap="md">
-                                <Stack gap={3}>
-                                    <Title order={2}>Access links</Title>
-                                    <Text c="dimmed" size="sm">
-                                        Recent enrollment and recovery link
-                                        metadata. Secret link tokens are only
-                                        shown once when created.
-                                    </Text>
-                                </Stack>
+                                                </VisuallyHidden>
+                                            </Table.Th>
+                                        </Table.Tr>
+                                    </Table.Thead>
+                                    <Table.Tbody>
+                                        {overview.data.users.map((user) => (
+                                            <UserRow
+                                                currentUserId={currentUserId}
+                                                key={user.id}
+                                                user={user}
+                                            />
+                                        ))}
+                                    </Table.Tbody>
+                                </Table>
+                            </Table.ScrollContainer>
+                        )}
+                    </section>
+                </ApplicationWorkSurface>
+
+                <ApplicationWorkSurface>
+                    <EnrollmentForm />
+                </ApplicationWorkSurface>
+
+                {overview.data !== undefined && (
+                    <>
+                        <ApplicationWorkSurface>
+                            <section aria-labelledby="links-heading">
+                                <ApplicationSectionHeader
+                                    description="Recent enrollment and recovery links. A link's secret is shown only once, when it is created."
+                                    title={
+                                        <span id="links-heading">
+                                            Access links
+                                        </span>
+                                    }
+                                />
                                 <ErrorAlert
                                     error={revoke.error}
                                     title="Link was not revoked"
                                 />
-                                <Table.ScrollContainer minWidth={700}>
-                                    <Table striped withRowBorders={false}>
-                                        <Table.Thead>
-                                            <Table.Tr>
-                                                <Table.Th>User</Table.Th>
-                                                <Table.Th>Purpose</Table.Th>
-                                                <Table.Th>Status</Table.Th>
-                                                <Table.Th>Expires</Table.Th>
-                                                <Table.Th />
-                                            </Table.Tr>
-                                        </Table.Thead>
-                                        <Table.Tbody>
-                                            {overview.data.accessLinks
-                                                .length === 0 ? (
-                                                <Table.Tr>
-                                                    <Table.Td colSpan={5}>
-                                                        <Text
-                                                            c="dimmed"
-                                                            size="sm"
-                                                        >
-                                                            No access links yet.
-                                                        </Text>
-                                                    </Table.Td>
-                                                </Table.Tr>
-                                            ) : (
-                                                overview.data.accessLinks.map(
-                                                    (link) => {
-                                                        const status =
-                                                            linkStatus(link);
-                                                        return (
-                                                            <Table.Tr
-                                                                key={link.id}
-                                                            >
-                                                                <Table.Td>
-                                                                    @
-                                                                    {
-                                                                        link.username
-                                                                    }
-                                                                </Table.Td>
-                                                                <Table.Td>
-                                                                    {
-                                                                        link.purpose
-                                                                    }
-                                                                </Table.Td>
-                                                                <Table.Td>
-                                                                    <Badge
-                                                                        color={
-                                                                            status.color
-                                                                        }
-                                                                        variant="light"
-                                                                    >
-                                                                        {
-                                                                            status.label
-                                                                        }
-                                                                    </Badge>
-                                                                </Table.Td>
-                                                                <Table.Td>
-                                                                    {dateTime.format(
-                                                                        new Date(
-                                                                            link.expiresAt,
-                                                                        ),
-                                                                    )}
-                                                                </Table.Td>
-                                                                <Table.Td ta="right">
-                                                                    {status.active && (
-                                                                        <Button
-                                                                            color="red"
-                                                                            loading={
-                                                                                revoke.isPending &&
-                                                                                revoke
-                                                                                    .variables
-                                                                                    ?.linkId ===
-                                                                                    link.id
-                                                                            }
-                                                                            onClick={() =>
-                                                                                revoke.mutate(
-                                                                                    {
-                                                                                        linkId: link.id,
-                                                                                    },
-                                                                                )
-                                                                            }
-                                                                            size="xs"
-                                                                            variant="subtle"
-                                                                        >
-                                                                            Revoke
-                                                                        </Button>
-                                                                    )}
-                                                                </Table.Td>
-                                                            </Table.Tr>
-                                                        );
-                                                    },
-                                                )
-                                            )}
-                                        </Table.Tbody>
-                                    </Table>
-                                </Table.ScrollContainer>
-                            </Stack>
-                        </Paper>
-                        <Paper
-                            component="section"
-                            withBorder
-                            p={{ base: 'lg', sm: 'xl' }}
-                        >
-                            <Stack gap="md">
-                                <Stack gap={3}>
-                                    <Title order={2}>
-                                        Recent security events
-                                    </Title>
+                                {overview.data.accessLinks.length === 0 ? (
                                     <Text c="dimmed" size="sm">
-                                        The latest account and authentication
-                                        events stored in D1.
+                                        No access links yet.
                                     </Text>
-                                </Stack>
-                                <Table.ScrollContainer minWidth={620}>
-                                    <Table striped withRowBorders={false}>
+                                ) : (
+                                    <Table.ScrollContainer minWidth={560}>
+                                        <Table
+                                            className={classes.table}
+                                            verticalSpacing={8}
+                                        >
+                                            <Table.Thead>
+                                                <Table.Tr>
+                                                    <Table.Th>User</Table.Th>
+                                                    <Table.Th>Purpose</Table.Th>
+                                                    <Table.Th>Status</Table.Th>
+                                                    <Table.Th>Expires</Table.Th>
+                                                    <Table.Th>
+                                                        <VisuallyHidden>
+                                                            Actions
+                                                        </VisuallyHidden>
+                                                    </Table.Th>
+                                                </Table.Tr>
+                                            </Table.Thead>
+                                            <Table.Tbody>
+                                                {overview.data.accessLinks.map(
+                                                    (link) => (
+                                                        <AccessLinkRow
+                                                            key={link.id}
+                                                            link={link}
+                                                            onRevoke={() =>
+                                                                revoke.mutate({
+                                                                    linkId: link.id,
+                                                                })
+                                                            }
+                                                            revoking={
+                                                                revoke.isPending &&
+                                                                revoke.variables
+                                                                    ?.linkId ===
+                                                                    link.id
+                                                            }
+                                                        />
+                                                    ),
+                                                )}
+                                            </Table.Tbody>
+                                        </Table>
+                                    </Table.ScrollContainer>
+                                )}
+                            </section>
+                        </ApplicationWorkSurface>
+
+                        <ApplicationWorkSurface>
+                            <section aria-labelledby="events-heading">
+                                <ApplicationSectionHeader
+                                    description="The latest account and authentication events."
+                                    title={
+                                        <span id="events-heading">
+                                            Recent security events
+                                        </span>
+                                    }
+                                />
+                                <Table.ScrollContainer minWidth={520}>
+                                    <Table
+                                        className={classes.table}
+                                        verticalSpacing={6}
+                                    >
                                         <Table.Thead>
                                             <Table.Tr>
                                                 <Table.Th>Time</Table.Th>
                                                 <Table.Th>Event</Table.Th>
-                                                <Table.Th>User ID</Table.Th>
-                                                <Table.Th>Actor ID</Table.Th>
+                                                <Table.Th
+                                                    className={classes.number}
+                                                >
+                                                    User ID
+                                                </Table.Th>
+                                                <Table.Th
+                                                    className={classes.number}
+                                                >
+                                                    Actor ID
+                                                </Table.Th>
                                             </Table.Tr>
                                         </Table.Thead>
                                         <Table.Tbody>
                                             {overview.data.securityEvents.map(
                                                 (event) => (
                                                     <Table.Tr key={event.id}>
-                                                        <Table.Td>
+                                                        <Table.Td
+                                                            className={
+                                                                classes.time
+                                                            }
+                                                        >
                                                             {dateTime.format(
                                                                 new Date(
                                                                     event.createdAt,
@@ -556,11 +525,19 @@ export function AdminUsersPage() {
                                                                 event.kind
                                                             ] ?? event.kind}
                                                         </Table.Td>
-                                                        <Table.Td>
+                                                        <Table.Td
+                                                            className={
+                                                                classes.number
+                                                            }
+                                                        >
                                                             {event.userId ??
                                                                 '—'}
                                                         </Table.Td>
-                                                        <Table.Td>
+                                                        <Table.Td
+                                                            className={
+                                                                classes.number
+                                                            }
+                                                        >
                                                             {event.actorUserId ??
                                                                 '—'}
                                                         </Table.Td>
@@ -570,28 +547,56 @@ export function AdminUsersPage() {
                                         </Table.Tbody>
                                     </Table>
                                 </Table.ScrollContainer>
-                            </Stack>
-                        </Paper>
+                            </section>
+                        </ApplicationWorkSurface>
                     </>
                 )}
-                <Group>
-                    <Badge
-                        color="green"
-                        leftSection={<IconCheck aria-hidden="true" size={12} />}
-                        variant="light"
-                    >
-                        Passkey-only access
-                    </Badge>
+            </ApplicationContent>
+        </ApplicationPage>
+    );
+}
+
+function AccessLinkRow({
+    link,
+    onRevoke,
+    revoking,
+}: {
+    readonly link: ManagedAccessLink;
+    readonly onRevoke: () => void;
+    readonly revoking: boolean;
+}) {
+    const status = linkStatus(link);
+    return (
+        <Table.Tr>
+            <Table.Td>@{link.username}</Table.Td>
+            <Table.Td>
+                {link.purpose === 'enrollment' ? 'Enrollment' : 'Recovery'}
+            </Table.Td>
+            <Table.Td>
+                <Text
+                    c={status.active ? undefined : 'dimmed'}
+                    fw={status.active ? 600 : undefined}
+                    size="sm"
+                >
+                    {status.label}
+                </Text>
+            </Table.Td>
+            <Table.Td className={classes.time}>
+                {dateTime.format(new Date(link.expiresAt))}
+            </Table.Td>
+            <Table.Td ta="right">
+                {status.active && (
                     <Button
-                        component={Link}
-                        size="xs"
-                        to="/settings/security"
+                        color="red"
+                        loading={revoking}
+                        onClick={onRevoke}
+                        size="compact-sm"
                         variant="subtle"
                     >
-                        My security settings
+                        Revoke
                     </Button>
-                </Group>
-            </ApplicationSettingsContent>
-        </ApplicationPage>
+                )}
+            </Table.Td>
+        </Table.Tr>
     );
 }

@@ -1,12 +1,4 @@
-import {
-    Center,
-    Container,
-    Paper,
-    Stack,
-    type StackProps,
-    Text,
-    Title,
-} from '@mantine/core';
+import { Stack, type StackProps, Text, Title } from '@mantine/core';
 import type { PropsWithChildren, ReactElement } from 'react';
 import ApplicationLogo from './ApplicationLogo';
 import classes from './AuthCard.module.css';
@@ -17,51 +9,32 @@ interface AuthCardProps extends PropsWithChildren {
     readonly gap?: StackProps['gap'];
 }
 
+/**
+ * A page with one task, such as signing in: the logo, a title in the
+ * reading face, one sentence, then the action. No card around it.
+ */
 export function AuthCard({
     title,
     description,
     children,
-    gap = 'lg',
+    gap = 'md',
 }: AuthCardProps): ReactElement {
     return (
         <main className={classes.canvas}>
-            <Container component="div" size={460} px="md">
-                <Center mih="100dvh" py="xl">
-                    <Stack gap="xl" w="100%">
-                        <Stack align="center" gap="md" ta="center">
-                            <div className={classes.brand}>
-                                <ApplicationLogo width={42} />
-                                <Text fw={750} fz="lg">
-                                    Larafeed
-                                </Text>
-                            </div>
-                            <Stack gap={6}>
-                                <Title order={1}>{title}</Title>
-                                <Text c="dimmed" size="sm">
-                                    {description}
-                                </Text>
-                            </Stack>
-                        </Stack>
-
-                        <Paper
-                            className={classes.panel}
-                            p={{ base: 'lg', sm: 'xl' }}
-                            withBorder
-                        >
-                            <Stack gap={gap}>{children}</Stack>
-                        </Paper>
-
-                        <Text
-                            className={classes.privateNote}
-                            c="dimmed"
-                            size="xs"
-                            ta="center"
-                        >
-                            Private reader · Passkey access only
-                        </Text>
-                    </Stack>
-                </Center>
-            </Container>
+            <div className={classes.column}>
+                <ApplicationLogo
+                    aria-hidden="true"
+                    className={classes.logo}
+                    width={36}
+                />
+                <div className={classes.heading}>
+                    <Title className={classes.title} order={1}>
+                        {title}
+                    </Title>
+                    <Text className={classes.description}>{description}</Text>
+                </div>
+                <Stack gap={gap}>{children}</Stack>
+            </div>
         </main>
     );
 }

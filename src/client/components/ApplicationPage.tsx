@@ -2,7 +2,6 @@ import {
     AppShell,
     Group,
     NavLink,
-    Paper,
     ScrollArea,
     Stack,
     type StackProps,
@@ -39,14 +38,17 @@ interface ApplicationPageProps {
 }
 
 interface ApplicationContentProps {
+    /** Page-level actions, shown at the right of the title. */
+    readonly actions?: ReactNode;
     readonly children: ReactNode;
     /** Only for a rule or limit the title does not already say. */
-    readonly description?: string;
+    readonly description?: ReactNode;
     readonly gap?: StackProps['gap'];
     readonly title: string;
 }
 
 function ApplicationContentLayout({
+    actions,
     children,
     compact,
     description,
@@ -61,11 +63,18 @@ function ApplicationContentLayout({
             gap={gap}
         >
             <header className={classes.contentHeader}>
-                <Title order={1}>{title}</Title>
-                {description !== undefined && (
-                    <Text c="dimmed" size="sm">
-                        {description}
-                    </Text>
+                <div className={classes.contentHeading}>
+                    <Title className={classes.pageTitle} order={1}>
+                        {title}
+                    </Title>
+                    {description !== undefined && (
+                        <Text className={classes.pageDescription}>
+                            {description}
+                        </Text>
+                    )}
+                </div>
+                {actions !== undefined && (
+                    <div className={classes.contentActions}>{actions}</div>
                 )}
             </header>
             {children}
@@ -81,15 +90,76 @@ export function ApplicationSettingsContent(props: ApplicationContentProps) {
     return <ApplicationContentLayout {...props} compact />;
 }
 
+/**
+ * One section of a page: separated from the one above by a rule, not
+ * drawn as a box (DESIGN.md).
+ */
 export function ApplicationWorkSurface({
     children,
 }: {
     readonly children: ReactNode;
 }) {
+    return <section className={classes.section}>{children}</section>;
+}
+
+/** A section heading with an optional description and trailing actions. */
+export function ApplicationSectionHeader({
+    actions,
+    description,
+    title,
+}: {
+    readonly actions?: ReactNode;
+    readonly description?: ReactNode;
+    readonly title: ReactNode;
+}) {
     return (
-        <Paper className={classes.workSurface} p={{ base: 'md', sm: 'lg' }}>
-            {children}
-        </Paper>
+        <div className={classes.sectionHeader}>
+            <div className={classes.contentHeading}>
+                <Title order={2}>{title}</Title>
+                {description !== undefined && (
+                    <Text className={classes.sectionDescription}>
+                        {description}
+                    </Text>
+                )}
+            </div>
+            {actions !== undefined && (
+                <div className={classes.contentActions}>{actions}</div>
+            )}
+        </div>
+    );
+}
+
+export interface ApplicationSummaryItem {
+    readonly label: string;
+    readonly value: ReactNode;
+    /** `failure` draws the value in the failure color. */
+    readonly tone?: 'failure';
+}
+
+/**
+ * A line of headline numbers, read left to right: "29 feeds · 22 healthy
+ * · 6 failing". Replaces metric tiles (DESIGN.md).
+ */
+export function ApplicationSummary({
+    items,
+    label,
+}: {
+    readonly items: readonly ApplicationSummaryItem[];
+    readonly label: string;
+}) {
+    return (
+        <dl aria-label={label} className={classes.summary}>
+            {items.map((item) => (
+                <div
+                    className={classes.summaryItem}
+                    data-tone={item.tone}
+                    key={item.label}
+                >
+                    <dt className={classes.summaryLabel}>{item.label}</dt>
+                    <dd className={classes.summaryValue}>{item.value}</dd>
+                </div>
+            ))}
+        </dl>
     );
 }
 
@@ -265,8 +335,8 @@ export function ApplicationPage({
             navbar={{
                 width: {
                     base: 'min(88vw, 320px)',
-                    // 56px rail + 1px line, plus the context pane.
-                    sm: hasSidebar ? 337 : 57,
+                    // 56px rail + 1px line, plus a 240px context pane.
+                    sm: hasSidebar ? 297 : 57,
                 },
                 breakpoint: 'sm',
                 collapsed: { mobile: !hasSidebar || !navbarOpened },
@@ -283,7 +353,7 @@ export function ApplicationPage({
                     settingsNavigation ? 'Settings navigation' : undefined
                 }
             />
-            <AppShell.Main>{children}</AppShell.Main>
+            <AppShell.Main className={classes.main}>{children}</AppShell.Main>
         </AppShell>
     );
 }

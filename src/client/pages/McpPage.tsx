@@ -1,4 +1,5 @@
 import {
+    ActionIcon,
     Alert,
     Badge,
     Button,
@@ -10,13 +11,12 @@ import {
     Stack,
     Switch,
     Text,
-    Title,
+    Tooltip,
 } from '@mantine/core';
 import {
     IconArrowRight,
     IconCheck,
     IconCopy,
-    IconPlugConnectedX,
     IconRefresh,
 } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -27,6 +27,7 @@ import type { McpConnectedClient } from '../api/mcp';
 import { authorizationReturnTarget } from '../auth/returnTo';
 import {
     ApplicationPage,
+    ApplicationSectionHeader,
     ApplicationSettingsContent,
     ApplicationWorkSurface,
 } from '../components/ApplicationPage';
@@ -35,10 +36,10 @@ import {
     mcpSettingsQueryOptions,
     updateMcpSettingsMutationOptions,
 } from '../queries/mcp';
+import classes from './McpPage.module.css';
 
-const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+const dateFormatter = new Intl.DateTimeFormat(undefined, {
     dateStyle: 'medium',
-    timeStyle: 'short',
 });
 
 function ConnectedClientRow({
@@ -50,52 +51,37 @@ function ConnectedClientRow({
 }) {
     const canWrite = client.scopes.includes('mcp:write');
     return (
-        <Stack
-            component="li"
-            gap="xs"
-            py="md"
-            style={{
-                borderBottom: '1px solid var(--ds-line)',
-                listStyle: 'none',
-            }}
-        >
-            <Group justify="space-between" align="flex-start" wrap="wrap">
-                <Stack gap={2}>
-                    <Group gap="xs">
-                        <Text fw={600}>{client.clientName}</Text>
-                        <Badge
-                            color={canWrite ? 'blue' : 'gray'}
-                            size="sm"
-                            variant="light"
-                        >
-                            {canWrite ? 'Read and write' : 'Read only'}
-                        </Badge>
-                    </Group>
-                    <Text c="dimmed" size="xs">
-                        {client.clientDomain === null
-                            ? 'Unverified app name'
-                            : `Published by ${client.clientDomain}`}
+        <li className={classes.row}>
+            <div className={classes.rowText}>
+                <Group gap="xs">
+                    <Text fw={600} size="sm">
+                        {client.clientName}
                     </Text>
-                </Stack>
-                <Button
-                    color="red"
-                    leftSection={
-                        <IconPlugConnectedX aria-hidden="true" size={16} />
-                    }
-                    onClick={() => onDisconnect(client)}
-                    size="xs"
-                    variant="light"
-                >
-                    Disconnect
-                </Button>
-            </Group>
-            <Text c="dimmed" size="xs">
-                Connected {dateTimeFormatter.format(new Date(client.createdAt))}
-                {client.expiresAt === null
-                    ? ''
-                    : ` · expires ${dateTimeFormatter.format(new Date(client.expiresAt))} unless used`}
-            </Text>
-        </Stack>
+                    <Badge color="gray" size="sm">
+                        {canWrite ? 'Read and write' : 'Read only'}
+                    </Badge>
+                </Group>
+                <Text c="dimmed" size="xs">
+                    {client.clientDomain === null
+                        ? 'Unverified app name'
+                        : `Published by ${client.clientDomain}`}
+                    {' · '}
+                    connected {dateFormatter.format(new Date(client.createdAt))}
+                    {client.expiresAt === null
+                        ? ''
+                        : ` · expires ${dateFormatter.format(new Date(client.expiresAt))} unless used`}
+                </Text>
+            </div>
+            <Button
+                aria-label={`Disconnect ${client.clientName}`}
+                color="red"
+                onClick={() => onDisconnect(client)}
+                size="compact-sm"
+                variant="subtle"
+            >
+                Disconnect
+            </Button>
+        </li>
     );
 }
 
@@ -177,6 +163,7 @@ export function McpPage() {
                         <Button
                             color="red"
                             loading={updateMutation.isPending}
+                            variant="filled"
                             onClick={confirmDisable}
                         >
                             Turn off and disconnect
@@ -218,6 +205,7 @@ export function McpPage() {
                         <Button
                             color="red"
                             loading={disconnectMutation.isPending}
+                            variant="filled"
                             onClick={confirmDisconnect}
                         >
                             Disconnect
@@ -230,135 +218,129 @@ export function McpPage() {
                 description="Let AI assistants read your feeds and manage your reading through the Model Context Protocol."
                 title="MCP"
             >
-                <Stack gap="md">
-                    {settingsQuery.isPending && (
-                        <Group
-                            aria-live="polite"
-                            justify="center"
-                            py="xl"
-                            role="status"
-                        >
-                            <Loader size="sm" />
-                            <Text size="sm">Loading MCP settings…</Text>
-                        </Group>
-                    )}
+                {settingsQuery.isPending && (
+                    <Group aria-live="polite" gap="xs" role="status">
+                        <Loader size="xs" />
+                        <Text c="dimmed" size="sm">
+                            Loading MCP settings…
+                        </Text>
+                    </Group>
+                )}
 
-                    {settingsQuery.isError && (
-                        <Alert
-                            color="red"
-                            role="alert"
-                            title="MCP settings are unavailable"
-                        >
-                            <Stack align="flex-start" gap="sm">
-                                <Text size="sm">
-                                    {settingsQuery.error.message}
-                                </Text>
-                                <Button
-                                    leftSection={
-                                        <IconRefresh
-                                            aria-hidden="true"
-                                            size={16}
-                                        />
+                {settingsQuery.isError && (
+                    <Alert
+                        color="red"
+                        role="alert"
+                        title="MCP settings are unavailable"
+                    >
+                        <Stack align="flex-start" gap="sm">
+                            <Text size="sm">{settingsQuery.error.message}</Text>
+                            <Button
+                                leftSection={
+                                    <IconRefresh aria-hidden="true" size={16} />
+                                }
+                                onClick={() => void settingsQuery.refetch()}
+                                size="xs"
+                                variant="default"
+                            >
+                                Retry
+                            </Button>
+                        </Stack>
+                    </Alert>
+                )}
+
+                {settings !== undefined && (
+                    <>
+                        <ApplicationWorkSurface>
+                            <Stack gap="md">
+                                <Switch
+                                    checked={settings.enabled}
+                                    description="Off by default. While off, apps cannot connect and existing connections stop working."
+                                    disabled={updateMutation.isPending}
+                                    label="Allow MCP access"
+                                    onChange={(event) =>
+                                        handleToggle(
+                                            event.currentTarget.checked,
+                                        )
                                     }
-                                    onClick={() => void settingsQuery.refetch()}
-                                    size="xs"
-                                    variant="light"
-                                >
-                                    Retry
-                                </Button>
-                            </Stack>
-                        </Alert>
-                    )}
-
-                    {settings !== undefined && (
-                        <>
-                            <ApplicationWorkSurface>
-                                <Stack gap="md">
-                                    <Switch
-                                        checked={settings.enabled}
-                                        description="Off by default. While off, apps cannot connect and existing connections stop working."
-                                        disabled={updateMutation.isPending}
-                                        label="Allow MCP access"
-                                        onChange={(event) =>
-                                            handleToggle(
-                                                event.currentTarget.checked,
-                                            )
-                                        }
-                                        size="md"
-                                    />
-                                    {updateMutation.isError &&
-                                        !confirmingDisable && (
-                                            <Alert
-                                                color="red"
-                                                role="alert"
-                                                title="Not changed"
-                                            >
-                                                {updateMutation.error.message}
-                                            </Alert>
-                                        )}
-                                    {settings.enabled && returnTo !== null && (
+                                />
+                                {updateMutation.isError &&
+                                    !confirmingDisable && (
                                         <Alert
-                                            color="blue"
-                                            title="Finish connecting your app"
+                                            color="red"
+                                            role="alert"
+                                            title="Not changed"
                                         >
-                                            <Stack align="flex-start" gap="sm">
-                                                <Text size="sm">
-                                                    MCP access is on. Continue
-                                                    to review what the app can
-                                                    do.
-                                                </Text>
-                                                <Button
-                                                    component="a"
-                                                    href={returnTo}
-                                                    rightSection={
-                                                        <IconArrowRight
-                                                            aria-hidden="true"
-                                                            size={16}
-                                                        />
-                                                    }
-                                                    size="xs"
-                                                >
-                                                    Continue
-                                                </Button>
-                                            </Stack>
+                                            {updateMutation.error.message}
                                         </Alert>
                                     )}
-                                </Stack>
-                            </ApplicationWorkSurface>
+                                {settings.enabled && returnTo !== null && (
+                                    <Alert
+                                        color="gray"
+                                        title="Finish connecting your app"
+                                    >
+                                        <Stack align="flex-start" gap="sm">
+                                            <Text size="sm">
+                                                MCP access is on. Continue to
+                                                review what the app can do.
+                                            </Text>
+                                            <Button
+                                                component="a"
+                                                href={returnTo}
+                                                rightSection={
+                                                    <IconArrowRight
+                                                        aria-hidden="true"
+                                                        size={16}
+                                                    />
+                                                }
+                                                size="xs"
+                                                variant="filled"
+                                            >
+                                                Continue
+                                            </Button>
+                                        </Stack>
+                                    </Alert>
+                                )}
+                            </Stack>
+                        </ApplicationWorkSurface>
 
-                            <ApplicationWorkSurface>
-                                <Stack
-                                    aria-labelledby="mcp-connect-heading"
-                                    component="section"
-                                    gap="sm"
-                                >
-                                    <Title id="mcp-connect-heading" order={2}>
-                                        Connect an app
-                                    </Title>
-                                    <Text c="dimmed" size="sm">
-                                        Add this URL as a remote MCP server
-                                        (Streamable HTTP) in your MCP client.
-                                        The client opens Larafeed in your
-                                        browser so you can approve access. No
-                                        token to copy.
-                                    </Text>
-                                    <Group gap="xs" wrap="nowrap">
+                        <ApplicationWorkSurface>
+                            <section aria-labelledby="mcp-connect-heading">
+                                <ApplicationSectionHeader
+                                    description="Add this URL as a remote MCP server (Streamable HTTP) in your MCP client. The client opens Larafeed in your browser so you can approve access."
+                                    title={
+                                        <span id="mcp-connect-heading">
+                                            Connect an app
+                                        </span>
+                                    }
+                                />
+                                <Stack gap="sm">
+                                    <Group gap={4} wrap="nowrap">
                                         <Code
                                             aria-label="MCP server URL"
-                                            style={{ overflowWrap: 'anywhere' }}
+                                            className={classes.url}
                                         >
                                             {settings.endpointUrl}
                                         </Code>
                                         <CopyButton
+                                            timeout={1500}
                                             value={settings.endpointUrl}
                                         >
                                             {({ copied, copy }) => (
-                                                <Button
-                                                    color={
-                                                        copied ? 'teal' : 'blue'
+                                                <Tooltip
+                                                    label={
+                                                        copied
+                                                            ? 'Copied'
+                                                            : 'Copy'
                                                     }
-                                                    leftSection={
-                                                        copied ? (
+                                                    withArrow
+                                                >
+                                                    <ActionIcon
+                                                        aria-label="Copy MCP server URL"
+                                                        onClick={copy}
+                                                        variant="subtle"
+                                                    >
+                                                        {copied ? (
                                                             <IconCheck
                                                                 aria-hidden="true"
                                                                 size={16}
@@ -368,14 +350,9 @@ export function McpPage() {
                                                                 aria-hidden="true"
                                                                 size={16}
                                                             />
-                                                        )
-                                                    }
-                                                    onClick={copy}
-                                                    size="xs"
-                                                    variant="light"
-                                                >
-                                                    {copied ? 'Copied' : 'Copy'}
-                                                </Button>
+                                                        )}
+                                                    </ActionIcon>
+                                                </Tooltip>
                                             )}
                                         </CopyButton>
                                     </Group>
@@ -388,49 +365,44 @@ export function McpPage() {
                                         you approve.
                                     </Text>
                                 </Stack>
-                            </ApplicationWorkSurface>
+                            </section>
+                        </ApplicationWorkSurface>
 
-                            <ApplicationWorkSurface>
-                                <Stack
-                                    aria-labelledby="mcp-clients-heading"
-                                    component="section"
-                                    gap="xs"
-                                >
-                                    <Title id="mcp-clients-heading" order={2}>
-                                        Connected apps
-                                    </Title>
-                                    {settings.clients.length === 0 ? (
-                                        <Text c="dimmed" size="sm">
-                                            {settings.enabled
-                                                ? 'No apps are connected.'
-                                                : 'Turn on MCP access to connect an app.'}
-                                        </Text>
-                                    ) : (
-                                        <Stack
-                                            component="ul"
-                                            gap={0}
-                                            m={0}
-                                            p={0}
-                                        >
-                                            {settings.clients.map((client) => (
-                                                <ConnectedClientRow
-                                                    client={client}
-                                                    key={client.grantId}
-                                                    onDisconnect={(value) => {
-                                                        disconnectMutation.reset();
-                                                        setClientToDisconnect(
-                                                            value,
-                                                        );
-                                                    }}
-                                                />
-                                            ))}
-                                        </Stack>
-                                    )}
-                                </Stack>
-                            </ApplicationWorkSurface>
-                        </>
-                    )}
-                </Stack>
+                        <ApplicationWorkSurface>
+                            <section aria-labelledby="mcp-clients-heading">
+                                <ApplicationSectionHeader
+                                    title={
+                                        <span id="mcp-clients-heading">
+                                            Connected apps
+                                        </span>
+                                    }
+                                />
+                                {settings.clients.length === 0 ? (
+                                    <Text c="dimmed" size="sm">
+                                        {settings.enabled
+                                            ? 'No apps are connected.'
+                                            : 'Turn on MCP access to connect an app.'}
+                                    </Text>
+                                ) : (
+                                    <ul className={classes.rows}>
+                                        {settings.clients.map((client) => (
+                                            <ConnectedClientRow
+                                                client={client}
+                                                key={client.grantId}
+                                                onDisconnect={(value) => {
+                                                    disconnectMutation.reset();
+                                                    setClientToDisconnect(
+                                                        value,
+                                                    );
+                                                }}
+                                            />
+                                        ))}
+                                    </ul>
+                                )}
+                            </section>
+                        </ApplicationWorkSurface>
+                    </>
+                )}
             </ApplicationSettingsContent>
         </ApplicationPage>
     );

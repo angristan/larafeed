@@ -1,0 +1,47 @@
+/* Passkeys and danger actions are rows: text on the left, the action on
+   the right, hairlines between rows. */
+.rows {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ds-space-2) var(--ds-space-5);
+    padding: var(--ds-space-3) 0;
+    border-top: 1px solid var(--ds-line);
+}
+
+.row:first-child {
+    padding-top: 0;
+    border-top: 0;
+}
+
+.row:last-child {
+    padding-bottom: 0;
+}
+
+.rowText {
+    display: grid;
+    min-width: 0;
+    flex: 1 1 18rem;
+    gap: 2px;
+}
+
+/* The theme draws every non-filled button in ink; a destructive action
+   is a red outline (DESIGN.md). */
+.dangerButton[data-variant='outline']:not(:disabled, [data-disabled]) {
+    border-color: color-mix(in srgb, var(--ds-rust) 55%, var(--ds-line));
+    color: var(--ds-rust);
+    background: transparent;
+}
+
+.dangerButton[data-variant='outline']:hover:not(:disabled, [data-disabled]) {
+    border-color: var(--ds-rust);
+    color: var(--ds-rust);
+    background: var(--ds-rust-surface);
+}

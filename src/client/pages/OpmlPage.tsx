@@ -6,17 +6,22 @@ import {
     Group,
     Loader,
     Progress,
-    SimpleGrid,
     Stack,
     Text,
     Title,
 } from '@mantine/core';
-import { IconDownload, IconFileImport, IconRefresh } from '@tabler/icons-react';
+import {
+    IconCheck,
+    IconDownload,
+    IconFileImport,
+    IconRefresh,
+} from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, useMemo, useState } from 'react';
 import type { OpmlImport } from '../api/opml';
 import {
     ApplicationPage,
+    ApplicationSectionHeader,
     ApplicationSettingsContent,
     ApplicationWorkSurface,
 } from '../components/ApplicationPage';
@@ -25,6 +30,7 @@ import {
     isActiveOpmlImport,
     opmlImportListQueryOptions,
 } from '../queries/opml';
+import classes from './OpmlPage.module.css';
 
 const MAX_OPML_BYTES = 2_000_000;
 const MAX_OPML_CHARACTERS = 2_000_000;
@@ -39,8 +45,8 @@ const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
 
 const statePresentation = {
     pending: { label: 'Pending', color: 'gray' },
-    processing: { label: 'Processing', color: 'blue' },
-    completed: { label: 'Completed', color: 'green' },
+    processing: { label: 'Processing', color: 'gray' },
+    completed: { label: 'Completed', color: 'gray' },
     failed: { label: 'Failed', color: 'red' },
     canceled: { label: 'Canceled', color: 'gray' },
 } as const satisfies Record<
@@ -82,7 +88,7 @@ function progressValue(opmlImport: OpmlImport): number {
     return Math.min(100, (processed / opmlImport.totalItems) * 100);
 }
 
-function ImportCard({ opmlImport }: { readonly opmlImport: OpmlImport }) {
+function ImportRow({ opmlImport }: { readonly opmlImport: OpmlImport }) {
     const presentation = statePresentation[opmlImport.state];
     const active = isActiveOpmlImport(opmlImport);
     const processed =
@@ -97,109 +103,86 @@ function ImportCard({ opmlImport }: { readonly opmlImport: OpmlImport }) {
     const headingId = `opml-import-${opmlImport.id}`;
 
     return (
-        <Stack
-            component="article"
-            aria-labelledby={headingId}
-            gap="md"
-            py="md"
-            style={{ borderBottom: '1px solid var(--ds-line)' }}
-        >
-            <Group justify="space-between" align="flex-start" wrap="wrap">
-                <Stack gap={2}>
-                    <Title id={headingId} order={4}>
+        <article aria-labelledby={headingId} className={classes.row}>
+            <div className={classes.rowHeader}>
+                <div className={classes.rowTitle}>
+                    <Title id={headingId} order={3}>
                         {opmlImport.filename ?? `Import #${opmlImport.id}`}
                     </Title>
                     <Text c="dimmed" size="xs">
                         Started {formatTimestamp(opmlImport.createdAt)}
                     </Text>
-                </Stack>
-                <Badge color={presentation.color} variant="light">
+                </div>
+                <Badge color={presentation.color} size="sm">
                     {presentation.label}
                 </Badge>
-            </Group>
+            </div>
 
-            <Stack gap={6}>
+            {active && (
                 <Progress
                     aria-label={`${processed.toLocaleString()} of ${opmlImport.totalItems.toLocaleString()} feeds processed`}
-                    color={opmlImport.state === 'failed' ? 'red' : 'blue'}
-                    size="md"
+                    color="gray"
+                    size="sm"
                     value={progressValue(opmlImport)}
                 />
-                <Text
-                    aria-live={active ? 'polite' : undefined}
-                    c="dimmed"
-                    size="xs"
-                >
-                    {opmlImport.totalItems === 0 && active
-                        ? 'Waiting for feeds to be discovered…'
-                        : `${processed.toLocaleString()} of ${opmlImport.totalItems.toLocaleString()} feeds processed`}
-                </Text>
-            </Stack>
+            )}
 
-            <SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs">
-                <Stack gap={0}>
-                    <Text fw={700}>{opmlImport.totalItems}</Text>
-                    <Text c="dimmed" size="xs">
-                        Total
-                    </Text>
-                </Stack>
-                <Stack gap={0}>
-                    <Text c="green" fw={700}>
-                        {opmlImport.succeededItems}
-                    </Text>
-                    <Text c="dimmed" size="xs">
-                        Added
-                    </Text>
-                </Stack>
-                <Stack gap={0}>
-                    <Text c="orange" fw={700}>
-                        {opmlImport.skippedItems}
-                    </Text>
-                    <Text c="dimmed" size="xs">
-                        Skipped
-                    </Text>
-                </Stack>
-                <Stack gap={0}>
-                    <Text c="red" fw={700}>
-                        {opmlImport.failedItems}
-                    </Text>
-                    <Text c="dimmed" size="xs">
-                        Failed
-                    </Text>
-                </Stack>
-            </SimpleGrid>
+            <Text
+                aria-live={active ? 'polite' : undefined}
+                className={classes.facts}
+                size="sm"
+            >
+                {opmlImport.totalItems === 0 && active ? (
+                    'Waiting for feeds to be discovered…'
+                ) : (
+                    <>
+                        {active
+                            ? `${processed.toLocaleString()} of ${opmlImport.totalItems.toLocaleString()} processed`
+                            : `${opmlImport.totalItems.toLocaleString()} feeds`}
+                        {' · '}
+                        {opmlImport.succeededItems.toLocaleString()} added
+                        {' · '}
+                        {opmlImport.skippedItems.toLocaleString()} skipped
+                        {' · '}
+                        <span
+                            data-failure={
+                                opmlImport.failedItems > 0 || undefined
+                            }
+                        >
+                            {opmlImport.failedItems.toLocaleString()} failed
+                        </span>
+                    </>
+                )}
+            </Text>
 
             {visibleErrors.length > 0 && (
-                <Stack gap="xs">
-                    <Text fw={600} size="sm">
-                        Feed errors
-                    </Text>
-                    <Stack component="ul" gap="xs" m={0} pl="lg">
-                        {visibleErrors.map((error) => (
-                            <li key={`${error.position}-${error.feedUrl}`}>
-                                <Text size="sm">
-                                    {error.title ?? error.feedUrl}
-                                </Text>
-                                <Text
-                                    c="dimmed"
-                                    lineClamp={1}
-                                    size="xs"
-                                    title={error.feedUrl}
-                                >
-                                    {error.feedUrl} · {error.errorClass}
-                                </Text>
-                            </li>
-                        ))}
-                    </Stack>
+                <ul className={classes.errors}>
+                    {visibleErrors.map((error) => (
+                        <li key={`${error.position}-${error.feedUrl}`}>
+                            <Text size="sm">
+                                {error.title ?? error.feedUrl}
+                            </Text>
+                            <Text
+                                c="dimmed"
+                                lineClamp={1}
+                                size="xs"
+                                title={error.feedUrl}
+                            >
+                                {error.feedUrl} · {error.errorClass}
+                            </Text>
+                        </li>
+                    ))}
                     {hiddenErrorCount > 0 && (
-                        <Text c="dimmed" size="xs">
-                            {hiddenErrorCount.toLocaleString()} more errors are
-                            not shown.
-                        </Text>
+                        <li>
+                            <Text c="dimmed" size="xs">
+                                {hiddenErrorCount.toLocaleString()} more errors
+                                are not shown.
+                            </Text>
+                        </li>
                     )}
-                </Stack>
+                </ul>
             )}
-        </Stack>
+        </article>
     );
 }
 
@@ -208,48 +191,21 @@ function ImportHistory({
 }: {
     readonly imports: readonly OpmlImport[];
 }) {
-    const currentImports = imports.filter(isActiveOpmlImport);
-    const recentImports = imports.filter(
-        (opmlImport) => !isActiveOpmlImport(opmlImport),
-    );
-
     if (imports.length === 0) {
         return (
-            <Stack gap={2} py="md">
-                <Text fw={600}>No OPML imports yet</Text>
-                <Text c="dimmed" maw={480} size="sm">
-                    Import an OPML file to add its feeds and category paths.
-                </Text>
-            </Stack>
+            <Text c="dimmed" size="sm">
+                No imports yet. Import an OPML file to add its feeds and
+                categories.
+            </Text>
         );
     }
 
     return (
-        <Stack gap="xl">
-            {currentImports.length > 0 && (
-                <Stack component="section" gap="sm">
-                    <Title order={3}>Current imports</Title>
-                    {currentImports.map((opmlImport) => (
-                        <ImportCard
-                            key={opmlImport.id}
-                            opmlImport={opmlImport}
-                        />
-                    ))}
-                </Stack>
-            )}
-
-            {recentImports.length > 0 && (
-                <Stack component="section" gap="sm">
-                    <Title order={3}>Recent imports</Title>
-                    {recentImports.map((opmlImport) => (
-                        <ImportCard
-                            key={opmlImport.id}
-                            opmlImport={opmlImport}
-                        />
-                    ))}
-                </Stack>
-            )}
-        </Stack>
+        <div>
+            {imports.map((opmlImport) => (
+                <ImportRow key={opmlImport.id} opmlImport={opmlImport} />
+            ))}
+        </div>
     );
 }
 
@@ -335,171 +291,166 @@ export function OpmlPage() {
                 description="Move subscription lists into or out of Larafeed with OPML files."
                 title="Import & export"
             >
-                <Stack gap="md">
-                    <ApplicationWorkSurface>
-                        <Stack component="section" gap="md" maw={600}>
-                            <Title id="opml-upload-heading" order={2}>
-                                Import OPML
-                            </Title>
-                            <form onSubmit={handleSubmit}>
-                                <Stack gap="md">
-                                    <FileInput
-                                        accept=".opml,.xml,application/xml,text/xml"
-                                        clearable
-                                        description={`Choose an .opml or .xml file smaller than 2 MB and with no more than ${MAX_OPML_CHARACTERS.toLocaleString()} characters.`}
-                                        disabled={uploadPending}
-                                        error={fileError ?? undefined}
-                                        label="Upload OPML file"
-                                        leftSection={
-                                            <IconFileImport
-                                                aria-hidden="true"
-                                                size={18}
-                                            />
+                <ApplicationWorkSurface>
+                    <section aria-labelledby="opml-upload-heading">
+                        <ApplicationSectionHeader
+                            description="Adds the feeds in the file, with their category paths."
+                            title={
+                                <span id="opml-upload-heading">
+                                    Import OPML
+                                </span>
+                            }
+                        />
+                        <form onSubmit={handleSubmit}>
+                            <Stack gap="md">
+                                <FileInput
+                                    accept=".opml,.xml,application/xml,text/xml"
+                                    clearable
+                                    description={`An .opml or .xml file, smaller than 2 MB and at most ${MAX_OPML_CHARACTERS.toLocaleString()} characters.`}
+                                    disabled={uploadPending}
+                                    error={fileError ?? undefined}
+                                    label="Upload OPML file"
+                                    leftSection={
+                                        <IconFileImport
+                                            aria-hidden="true"
+                                            size={18}
+                                        />
+                                    }
+                                    onChange={handleFileChange}
+                                    placeholder="Select or drop an .opml file"
+                                    value={file}
+                                />
+                                {uploadMutation.isError && (
+                                    <Alert
+                                        color="red"
+                                        role="alert"
+                                        title="Import could not be started"
+                                    >
+                                        {uploadMutation.error.message}
+                                    </Alert>
+                                )}
+                                <Group gap="sm" mt="xs">
+                                    <Button
+                                        disabled={
+                                            file === null || fileError !== null
                                         }
-                                        onChange={handleFileChange}
-                                        placeholder="Select or drop an .opml file"
-                                        value={file}
-                                    />
-                                    {uploadMutation.isError && (
-                                        <Alert
-                                            color="red"
-                                            role="alert"
-                                            title="Import could not be started"
-                                        >
-                                            {uploadMutation.error.message}
-                                        </Alert>
-                                    )}
+                                        loading={uploadPending}
+                                        type="submit"
+                                        variant="filled"
+                                    >
+                                        Import subscriptions
+                                    </Button>
                                     {uploadMutation.isSuccess && (
-                                        <Alert
-                                            color="green"
-                                            role="status"
-                                            title="Import started"
-                                        >
-                                            Larafeed is processing import #
-                                            {uploadMutation.data.id}. Progress
-                                            appears below.
-                                        </Alert>
-                                    )}
-                                    <Group>
-                                        <Button
-                                            disabled={
-                                                file === null ||
-                                                fileError !== null
-                                            }
-                                            leftSection={
-                                                <IconFileImport
-                                                    aria-hidden="true"
-                                                    size={18}
-                                                />
-                                            }
-                                            loading={uploadPending}
-                                            type="submit"
-                                        >
-                                            Import subscriptions
-                                        </Button>
-                                    </Group>
-                                </Stack>
-                            </form>
-                        </Stack>
-                    </ApplicationWorkSurface>
-
-                    <ApplicationWorkSurface>
-                        <Stack component="section" gap="sm" maw={600}>
-                            <Title order={2}>Export OPML</Title>
-                            <Text c="dimmed" size="sm">
-                                Download your subscriptions and categories as an
-                                OPML file.
-                            </Text>
-                            <Button
-                                component="a"
-                                download="feeds.opml"
-                                href="/api/opml/export"
-                                leftSection={
-                                    <IconDownload
-                                        aria-hidden="true"
-                                        size={18}
-                                    />
-                                }
-                                variant="default"
-                                w="fit-content"
-                            >
-                                Download OPML
-                            </Button>
-                        </Stack>
-                    </ApplicationWorkSurface>
-
-                    <ApplicationWorkSurface>
-                        <Stack
-                            component="section"
-                            gap="md"
-                            aria-labelledby="history-heading"
-                        >
-                            <Group justify="space-between" align="center">
-                                <Title id="history-heading" order={2}>
-                                    Import progress
-                                </Title>
-                                {importsQuery.isFetching &&
-                                    !importsQuery.isPending && (
-                                        <Group
-                                            gap="xs"
-                                            role="status"
-                                            aria-live="polite"
-                                        >
-                                            <Loader size="xs" />
-                                            <Text c="dimmed" size="xs">
-                                                Updating…
+                                        <Group c="dimmed" gap={6} role="status">
+                                            <IconCheck
+                                                aria-hidden="true"
+                                                size={16}
+                                            />
+                                            <Text inherit size="sm">
+                                                Import started. Larafeed is
+                                                processing import #
+                                                {uploadMutation.data.id}.
                                             </Text>
                                         </Group>
                                     )}
-                            </Group>
-
-                            {importsQuery.isPending && (
-                                <Group
-                                    aria-live="polite"
-                                    justify="center"
-                                    py="xl"
-                                    role="status"
-                                >
-                                    <Loader size="sm" />
-                                    <Text size="sm">Loading OPML imports…</Text>
                                 </Group>
-                            )}
+                            </Stack>
+                        </form>
+                    </section>
+                </ApplicationWorkSurface>
 
-                            {importsQuery.isError && (
-                                <Alert
-                                    color="red"
-                                    title="Import progress is unavailable"
-                                    role="alert"
-                                >
-                                    <Stack align="flex-start" gap="sm">
-                                        <Text size="sm">
-                                            {importsQuery.error.message}
+                <ApplicationWorkSurface>
+                    <section aria-labelledby="history-heading" id="history">
+                        <ApplicationSectionHeader
+                            actions={
+                                importsQuery.isFetching &&
+                                !importsQuery.isPending ? (
+                                    <Group
+                                        aria-live="polite"
+                                        gap="xs"
+                                        role="status"
+                                    >
+                                        <Loader size="xs" />
+                                        <Text c="dimmed" size="xs">
+                                            Updating…
                                         </Text>
-                                        <Button
-                                            leftSection={
-                                                <IconRefresh
-                                                    aria-hidden="true"
-                                                    size={16}
-                                                />
-                                            }
-                                            onClick={() =>
-                                                void importsQuery.refetch()
-                                            }
-                                            size="xs"
-                                            variant="light"
-                                        >
-                                            Retry
-                                        </Button>
-                                    </Stack>
-                                </Alert>
-                            )}
+                                    </Group>
+                                ) : undefined
+                            }
+                            title={
+                                <span id="history-heading">
+                                    Import progress
+                                </span>
+                            }
+                        />
 
-                            {importsQuery.data !== undefined && (
-                                <ImportHistory imports={sortedImports} />
-                            )}
-                        </Stack>
-                    </ApplicationWorkSurface>
-                </Stack>
+                        {importsQuery.isPending && (
+                            <Group aria-live="polite" gap="xs" role="status">
+                                <Loader size="xs" />
+                                <Text c="dimmed" size="sm">
+                                    Loading OPML imports…
+                                </Text>
+                            </Group>
+                        )}
+
+                        {importsQuery.isError && (
+                            <Alert
+                                color="red"
+                                title="Import progress is unavailable"
+                                role="alert"
+                            >
+                                <Stack align="flex-start" gap="sm">
+                                    <Text size="sm">
+                                        {importsQuery.error.message}
+                                    </Text>
+                                    <Button
+                                        leftSection={
+                                            <IconRefresh
+                                                aria-hidden="true"
+                                                size={16}
+                                            />
+                                        }
+                                        onClick={() =>
+                                            void importsQuery.refetch()
+                                        }
+                                        size="xs"
+                                        variant="default"
+                                    >
+                                        Retry
+                                    </Button>
+                                </Stack>
+                            </Alert>
+                        )}
+
+                        {importsQuery.data !== undefined && (
+                            <ImportHistory imports={sortedImports} />
+                        )}
+                    </section>
+                </ApplicationWorkSurface>
+
+                <ApplicationWorkSurface>
+                    <section aria-labelledby="opml-export-heading">
+                        <ApplicationSectionHeader
+                            description="Download your subscriptions and categories as an OPML file."
+                            title={
+                                <span id="opml-export-heading">
+                                    Export OPML
+                                </span>
+                            }
+                        />
+                        <Button
+                            component="a"
+                            download="feeds.opml"
+                            href="/api/opml/export"
+                            leftSection={
+                                <IconDownload aria-hidden="true" size={16} />
+                            }
+                            variant="default"
+                        >
+                            Download OPML
+                        </Button>
+                    </section>
+                </ApplicationWorkSurface>
             </ApplicationSettingsContent>
         </ApplicationPage>
     );

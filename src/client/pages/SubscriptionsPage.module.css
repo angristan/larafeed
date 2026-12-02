@@ -1,85 +1,102 @@
-.auditSurface {
+/* Subscription pages sit on the page, not in boxes: sections are rules,
+   tables are rows and hairlines (DESIGN.md). */
+
+.audit,
+.tableFrame {
     min-width: 0;
-    /* clip, not hidden: it rounds the corners without becoming a scroll
-       container, so the table header can stick to the viewport. */
-    overflow: clip;
-    border: 1px solid var(--ds-work-line);
-    border-radius: var(--ds-radius-md);
-    background: var(--ds-surface-work);
-    box-shadow: var(--ds-shadow-work);
     container-type: inline-size;
 }
 
-.overviewHeader {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--ds-space-4);
-}
-
-.overviewHeader {
-    min-height: 3rem;
-    padding: var(--ds-space-3) var(--ds-space-4);
-    border-bottom: 1px solid var(--ds-work-line);
-    background: var(--ds-surface-work-header);
-}
-
-.metricGrid {
-    display: grid;
-    overflow: hidden;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 1px;
-    background: var(--ds-work-line);
-}
-
-.metricGrid > div {
-    min-width: 0;
-    padding: var(--ds-space-4);
-    background: var(--ds-surface-work);
-}
-
-.metricValue {
-    margin-top: var(--ds-space-1);
-    font-size: var(--ds-font-size-metric);
-    font-variant-numeric: tabular-nums;
-    font-weight: 700;
-    line-height: 1;
-}
-
-.emptyRegion {
-    padding: var(--ds-space-5) var(--ds-space-4);
+.stateRegion {
+    padding-block: var(--ds-space-4);
 }
 
 .inlineAlert {
-    margin: var(--ds-space-3) var(--ds-space-4);
+    margin-bottom: var(--ds-space-3);
 }
 
-.stateRegion {
-    margin: var(--ds-space-4);
-}
-
+/* Separate borders, drawn on cells, so the header rule stays with a
+   sticky header. */
 .table {
+    border-collapse: separate;
+    border-spacing: 0;
     font-variant-numeric: tabular-nums;
 }
 
 .table thead th {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    border-bottom-color: var(--ds-line-strong);
+    border-bottom: 1px solid var(--ds-line-strong);
     color: var(--ds-muted);
-    background: var(--ds-surface-work-header);
+    background: var(--ds-paper);
     font-size: var(--mantine-font-size-xs);
-    font-weight: 700;
+    font-weight: 600;
     white-space: nowrap;
 }
 
-.table tbody tr {
-    background: var(--ds-paper);
+.table td {
+    border-bottom: 1px solid var(--ds-line);
 }
 
-.table td {
-    border-bottom-color: var(--ds-line);
+.table th:first-child,
+.table td:first-child {
+    padding-inline-start: 0;
+}
+
+.table th:last-child,
+.table td:last-child {
+    padding-inline-end: 0;
+}
+
+.auditTable thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+}
+
+/* Categories: a short two-column list, name on the left, counts on the
+   right. */
+.categoryList {
+    max-width: 44rem;
+    padding: 0;
+    margin: 0;
+    column-gap: var(--ds-space-6);
+    columns: 2 16rem;
+    list-style: none;
+}
+
+.categoryItem {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding-block: var(--ds-space-2);
+    border-bottom: 1px solid var(--ds-line);
+    break-inside: avoid;
+    font-size: var(--mantine-font-size-sm);
+    gap: var(--ds-space-3);
+}
+
+.categoryName {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ds-ink);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.categoryCounts {
+    flex: 0 0 auto;
+    color: var(--ds-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.categoryCounts > * + *::before {
+    margin-inline: 6px;
+    color: var(--ds-subtle);
+    content: "·";
+}
+
+.categoryFailing {
+    color: var(--ds-rust);
 }
 
 /* One toolbar row: search, filters, sort, and the count at the end. */
@@ -87,9 +104,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    padding: var(--ds-space-3) var(--ds-space-4);
-    border-bottom: 1px solid var(--ds-work-line);
-    background: var(--ds-surface-work-header);
+    padding-bottom: var(--ds-space-4);
     gap: var(--ds-space-2);
 }
 
@@ -155,16 +170,6 @@
 .auditTable thead th {
     height: 2.25rem;
     padding-block: 0;
-}
-
-.auditTable th:first-child,
-.auditTable td:first-child {
-    padding-inline-start: var(--ds-space-4);
-}
-
-.auditTable th:last-child,
-.auditTable td:last-child {
-    padding-inline-end: var(--ds-space-3);
 }
 
 .categoryCell {
@@ -273,7 +278,7 @@
     background: var(--ds-paper-muted);
     box-shadow: inset 0 0 0 1px var(--ds-line);
     font-size: var(--mantine-font-size-xs);
-    font-weight: 700;
+    font-weight: 600;
     line-height: 1;
     place-items: center;
     user-select: none;
@@ -328,7 +333,7 @@
 
 .statusLabel[data-status='failing'] {
     color: var(--ds-rust);
-    font-weight: 650;
+    font-weight: 600;
 }
 
 .statusLabel[data-status='failing']::before {
@@ -337,7 +342,7 @@
 
 .statusLabel[data-status='gone'] {
     color: var(--ds-ink);
-    font-weight: 650;
+    font-weight: 600;
 }
 
 .statusLabel[data-status='never']::before {
@@ -373,6 +378,22 @@
     padding-block: var(--ds-space-5);
 }
 
+.drawerStatus {
+    display: inline-flex;
+    align-items: center;
+    font-size: var(--mantine-font-size-sm);
+    gap: var(--ds-space-2);
+}
+
+.drawerStatusMeta {
+    color: var(--ds-muted);
+}
+
+.latestError {
+    display: grid;
+    gap: 2px;
+}
+
 .drawerTitle {
     display: inline-flex;
     min-width: 0;
@@ -398,6 +419,40 @@
     overflow-wrap: anywhere;
 }
 
+/* Links in ink: the accent is kept for unread state. */
+.facts a {
+    color: var(--ds-ink);
+    text-decoration: underline;
+    text-decoration-color: var(--ds-line-strong);
+    text-underline-offset: 2px;
+}
+
+.facts a:hover {
+    text-decoration-color: currentcolor;
+}
+
+.refreshTable td {
+    vertical-align: top;
+}
+
+.refreshTime,
+.refreshResult {
+    white-space: nowrap;
+}
+
+.refreshResult {
+    color: var(--ds-muted);
+}
+
+.refreshResult[data-failed] {
+    color: var(--ds-rust);
+}
+
+.refreshError {
+    color: var(--ds-muted);
+    overflow-wrap: anywhere;
+}
+
 /* Narrower tables drop the columns a feed's status does not need. */
 @container (max-width: 60rem) {
     .entriesCell {
@@ -412,10 +467,6 @@
 }
 
 @container (max-width: 40rem) {
-    .toolbar {
-        padding: var(--ds-space-3);
-    }
-
     .search {
         min-width: 0;
         max-width: none;
@@ -478,7 +529,7 @@
     .row {
         display: grid;
         align-items: start;
-        padding: 10px var(--ds-space-3);
+        padding: 10px 0;
         border-bottom: 1px solid var(--ds-line);
         column-gap: var(--ds-space-3);
         grid-template-columns: minmax(0, 1fr) auto;
@@ -515,7 +566,7 @@
         white-space: nowrap;
     }
 
-    .phoneIssue {
+    .phoneIssue[data-status="failing"] {
         color: var(--ds-rust);
     }
 
@@ -541,18 +592,5 @@
     .emptyRow,
     .emptyRow td {
         display: block;
-    }
-}
-
-@media (max-width: 74.99em) {
-    .metricGrid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-}
-
-@media (max-width: 56.24em) {
-    .overviewHeader {
-        align-items: flex-start;
-        flex-direction: column;
     }
 }

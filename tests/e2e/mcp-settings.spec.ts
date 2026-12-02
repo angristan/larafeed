@@ -80,7 +80,9 @@ test('turns MCP on, lists apps, and confirms before disconnecting all of them', 
         `/settings/mcp?${new URLSearchParams({ returnTo }).toString()}`,
     );
     await expect(page).toHaveTitle('MCP - Larafeed');
-    await expect(page.getByLabel('MCP server URL')).toHaveText(endpointUrl);
+    await expect(
+        page.getByLabel('MCP server URL', { exact: true }),
+    ).toHaveText(endpointUrl);
     await expect(
         page.getByText('Turn on MCP access to connect an app.'),
     ).toBeVisible();

@@ -1,15 +1,14 @@
 import {
-    Divider,
     type MantineColorScheme,
     SegmentedControl,
     Stack,
     Text,
-    Title,
     useMantineColorScheme,
 } from '@mantine/core';
 
 import {
     ApplicationPage,
+    ApplicationSectionHeader,
     ApplicationSettingsContent,
     ApplicationWorkSurface,
 } from '../components/ApplicationPage';
@@ -31,21 +30,20 @@ export function ColorSchemeSection() {
     const { colorScheme, setColorScheme } = useMantineColorScheme();
 
     return (
-        <Stack component="section" gap="sm" maw={600}>
-            <Stack gap={3}>
-                <Title order={2}>Color scheme</Title>
-                <Text c="dimmed" size="sm">
-                    System follows your device setting. Saved on this device.
-                </Text>
-            </Stack>
+        <>
+            <ApplicationSectionHeader
+                description="System follows your device setting. Saved on this device."
+                title="Color scheme"
+            />
             <SegmentedControl<MantineColorScheme>
                 aria-label="Color scheme"
+                className={classes.control}
                 data={colorSchemeOptions}
                 fullWidth
                 onChange={setColorScheme}
                 value={colorScheme}
             />
-        </Stack>
+        </>
     );
 }
 
@@ -91,7 +89,7 @@ const previewEntries = [
 function FeedListPreview({ density }: { readonly density: FeedListDensity }) {
     return (
         <Stack gap={6}>
-            <Text fw={600} size="sm">
+            <Text c="dimmed" fw={600} size="xs">
                 Preview
             </Text>
             <div
@@ -138,32 +136,28 @@ function FeedListSection() {
     const [density, setDensity] = useFeedListDensity();
 
     return (
-        <Stack component="section" gap="lg" maw={600}>
-            <Stack gap={3}>
-                <Title order={2}>Feed list</Title>
-                <Text c="dimmed" size="sm">
-                    Choose how tightly entries are arranged. This setting is
-                    saved on this device.
-                </Text>
+        <>
+            <ApplicationSectionHeader
+                description="Choose how tightly entries are arranged. This setting is saved on this device."
+                title="Feed list"
+            />
+            <Stack gap="lg">
+                <Stack gap={6}>
+                    <SegmentedControl<FeedListDensity>
+                        aria-label="Feed list density"
+                        className={classes.control}
+                        data={densityOptions}
+                        fullWidth
+                        onChange={setDensity}
+                        value={density}
+                    />
+                    <Text c="dimmed" size="xs">
+                        {densityDescriptions[density]}
+                    </Text>
+                </Stack>
+                <FeedListPreview density={density} />
             </Stack>
-            <Divider />
-            <Stack gap="sm">
-                <Text fw={600} size="sm">
-                    Density
-                </Text>
-                <SegmentedControl<FeedListDensity>
-                    aria-label="Feed list density"
-                    data={densityOptions}
-                    fullWidth
-                    onChange={setDensity}
-                    value={density}
-                />
-                <Text c="dimmed" size="xs">
-                    {densityDescriptions[density]}
-                </Text>
-            </Stack>
-            <FeedListPreview density={density} />
-        </Stack>
+        </>
     );
 }
 

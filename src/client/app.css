@@ -75,28 +75,28 @@ a {
 .mantine-Fieldset-root {
     border: 1px solid var(--ds-line);
     border-radius: var(--ds-radius-md);
-    background: var(--ds-surface-inset);
-    box-shadow: var(--ds-shadow-inset);
+    background: transparent;
 }
 
-/* Tables always sit inside a bordered surface, so the scroll container
-   adds no frame of its own. */
+/* Tables are hairline lists on the page, so the scroll container adds no
+   frame of its own. */
 .mantine-Table-scrollContainer {
     overflow-x: auto;
     overflow-y: hidden;
 }
 
+/* Tables are rows and hairlines on the page: no stripes, no header band. */
 .mantine-Table-table {
     color: var(--ds-ink);
-    background: var(--ds-paper);
+    background: transparent;
 }
 
 .mantine-Table-th {
-    border-color: var(--ds-line);
-    color: var(--ds-muted);
-    background: var(--ds-surface-work-header);
+    border-color: var(--ds-line-strong);
+    color: var(--ds-subtle);
+    background: transparent;
     font-size: var(--mantine-font-size-xs);
-    font-weight: 700;
+    font-weight: 600;
 }
 
 .mantine-Table-td {
@@ -105,11 +105,11 @@ a {
 
 .mantine-Table-tr[data-striped='odd'],
 .mantine-Table-tr:nth-of-type(even) {
-    background: color-mix(in srgb, var(--ds-paper-muted) 58%, var(--ds-paper));
+    background: transparent;
 }
 
 .mantine-Table-tr[data-hover]:hover {
-    background: var(--ds-sage-surface);
+    background: var(--ds-paper-muted);
 }
 
 .mantine-Card-root {

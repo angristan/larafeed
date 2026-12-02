@@ -1,13 +1,4 @@
-import {
-    Alert,
-    Button,
-    Center,
-    Container,
-    Group,
-    Stack,
-    Text,
-    Title,
-} from '@mantine/core';
+import { Button, Group } from '@mantine/core';
 import { IconArrowLeft, IconHome, IconRefresh } from '@tabler/icons-react';
 import {
     isRouteErrorResponse,
@@ -17,6 +8,7 @@ import {
     useRouteError,
 } from 'react-router';
 
+import { AuthCard } from '../components/AuthCard';
 import { useDocumentTitle } from '../documentTitle';
 
 export interface RouteErrorDescription {
@@ -51,26 +43,32 @@ export function describeRouteError(error: unknown): RouteErrorDescription {
     };
 }
 
-function BackAndHomeActions() {
+function BackAndHomeActions({
+    primary,
+}: {
+    readonly primary: 'home' | 'none';
+}) {
     const navigate = useNavigate();
 
     return (
-        <Group justify="center">
-            <Button
-                leftSection={<IconArrowLeft aria-hidden="true" size={16} />}
-                onClick={() => void navigate(-1)}
-                variant="default"
-            >
-                Go back
-            </Button>
+        <>
             <Button
                 component={Link}
                 leftSection={<IconHome aria-hidden="true" size={16} />}
                 to="/feeds"
+                variant={primary === 'home' ? 'filled' : 'default'}
             >
                 Back to reader
             </Button>
-        </Group>
+            <Button
+                color="gray"
+                leftSection={<IconArrowLeft aria-hidden="true" size={16} />}
+                onClick={() => void navigate(-1)}
+                variant="subtle"
+            >
+                Go back
+            </Button>
+        </>
     );
 }
 
@@ -80,27 +78,19 @@ export function RouteErrorPage() {
     useDocumentTitle(description.title);
 
     return (
-        <Container component="main" size="sm" py="xl">
-            <Center mih="70dvh">
-                <Stack gap="lg" w="100%">
-                    <Alert color="red" title={description.title}>
-                        <Text>{description.message}</Text>
-                    </Alert>
-                    <Group justify="center">
-                        <Button
-                            leftSection={
-                                <IconRefresh aria-hidden="true" size={16} />
-                            }
-                            loading={revalidator.state !== 'idle'}
-                            onClick={() => revalidator.revalidate()}
-                        >
-                            Retry
-                        </Button>
-                    </Group>
-                    <BackAndHomeActions />
-                </Stack>
-            </Center>
-        </Container>
+        <AuthCard description={description.message} title={description.title}>
+            <Group gap="xs">
+                <Button
+                    leftSection={<IconRefresh aria-hidden="true" size={16} />}
+                    loading={revalidator.state !== 'idle'}
+                    onClick={() => revalidator.revalidate()}
+                    variant="filled"
+                >
+                    Retry
+                </Button>
+                <BackAndHomeActions primary="none" />
+            </Group>
+        </AuthCard>
     );
 }
 
@@ -108,19 +98,13 @@ export function NotFoundPage() {
     useDocumentTitle('Page not found');
 
     return (
-        <Container component="main" size="sm" py="xl">
-            <Center mih="70dvh">
-                <Stack align="center" gap="md" ta="center">
-                    <Text c="dimmed" fw={700} size="xl">
-                        404
-                    </Text>
-                    <Title order={1}>Page not found</Title>
-                    <Text c="dimmed">
-                        This address does not match a Larafeed page.
-                    </Text>
-                    <BackAndHomeActions />
-                </Stack>
-            </Center>
-        </Container>
+        <AuthCard
+            description="This address does not match a Larafeed page."
+            title="Page not found"
+        >
+            <Group gap="xs">
+                <BackAndHomeActions primary="home" />
+            </Group>
+        </AuthCard>
     );
 }
