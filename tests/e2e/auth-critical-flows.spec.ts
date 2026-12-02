@@ -130,9 +130,14 @@ test('completes Turnstile and WebAuthn login before returning to the requested p
     const passkeyButton = page.getByRole('button', {
         name: 'Continue with a passkey',
     });
-    const restingTextColor = await passkeyButton.evaluate(
-        (element) => getComputedStyle(element).color,
-    );
+    // Read the resting color only after any color transition has finished;
+    // a mid-transition value made this check flaky.
+    const restingTextColor = await passkeyButton.evaluate(async (element) => {
+        await Promise.all(
+            element.getAnimations().map((animation) => animation.finished),
+        );
+        return getComputedStyle(element).color;
+    });
     await passkeyButton.hover();
     await expect(passkeyButton).toHaveCSS('color', restingTextColor);
     await passkeyButton.click();

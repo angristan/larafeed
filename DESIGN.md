@@ -24,19 +24,20 @@ The theme lives in `src/client/theme.ts`. Every font, color, radius, shadow and 
 
 ## Color
 
-Neutral grays carry the interface. Each colored token has one meaning.
+Warm paper and sand carry the interface: cream content, a sand sidebar, warm brown-black ink and warm lines. Each colored token has one meaning.
 
 | Token | Meaning |
 |---|---|
-| `--ds-accent` | Unread: the unread dot, unread counts, and the one primary action on a screen. Also the focus ring. |
+| `--ds-accent` | Unread, in terracotta: the unread dot and unread counts. Also the focus ring. Never a button fill. |
+| Mantine `primaryColor` (`ink`) | The one primary action on a screen: a warm ink button with paper text. Cream with ink text in dark mode. |
 | `--ds-rust` | Failure: failing feeds, errors, destructive actions. |
-| `--ds-sage` / `--ds-sage-surface` | Current selection: ink text on a flat gray fill. Not a hue. |
-| `--ds-chart-1`, `-2`, `-3` | Chart series, in that order: neutral gray, slate, amber. The accent is never a chart series. |
+| `--ds-sage` / `--ds-sage-surface` | Current selection: ink text on a flat sand fill. Not a hue. |
+| `--ds-chart-1`, `-2`, `-3` | Chart series, in that order: warm gray, slate, amber. The accent is never a chart series. |
 
 - Favorites use a star in the text color, not a hue.
 - Read entries are told apart by title weight, text color and a small check mark, never by a background.
 - Article links are ink with an underline.
-- Dark mode uses the same roles on neutral dark grays.
+- Dark mode uses the same roles on warm brown-black surfaces.
 
 ## Pages outside the reader
 
@@ -47,7 +48,7 @@ Subscriptions, charts, settings and administration pages share one structure, bu
 - `ApplicationWorkSurface` is a section: a 1px rule above, then the content. `ApplicationSectionHeader` gives it a 16px heading, an optional description, and actions on the right. Sections are never boxes; a section inside a section is just a heading.
 - `ApplicationSummary` shows headline numbers as one line of facts ("29 feeds · 22 healthy · 6 failing"), the value in the reading face. Failure counts use `tone: 'failure'`. No metric tiles.
 - Tables sit directly on the page: a stronger rule under the header, hairlines between rows, no stripes, no header background, no outer border. Numbers are right-aligned and tabular.
-- Forms: one column, fields at most 28rem wide, labels above fields. The submit button sits under the last field, left-aligned. A form has at most one filled (accent) button; other actions are default or subtle.
+- Forms: one column, fields at most 28rem wide, labels above fields. The submit button sits under the last field, left-aligned. A form has at most one filled (ink) button; other actions are default or subtle.
 - Destructive actions live in their own section at the end of the page, as rows: what it does on the left, a red outline button on the right.
 - Empty states are one sentence and, if there is one, the action that fills the space. No illustrations.
 
