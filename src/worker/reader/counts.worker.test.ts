@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { makeChartRepository } from '../charts/repository';
+import { Charts } from '../charts/service';
 import { makeD1 } from '../infrastructure/d1';
 import { makeSubscriptionRepository } from '../subscriptions/repository';
 import {
@@ -16,7 +16,7 @@ import { Reader } from './service';
 const d1 = makeD1(env.DB);
 const reader = buildService(Reader.make({ proxyImages: true }));
 const subscriptions = makeSubscriptionRepository(d1);
-const charts = makeChartRepository(d1);
+const charts = buildService(Charts.make);
 const { now } = READER_FIXTURE;
 
 const expectCountsMatchReference = async (userId: number) => {

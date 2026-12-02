@@ -90,7 +90,7 @@ const effectiveReadOf = (
     WHEN ${interaction.readOverride} IS NOT NULL THEN ${interaction.readOverride}
     WHEN ${fs.readThroughEntryId} IS NOT NULL AND ${entry.id} <= ${fs.readThroughEntryId} THEN 1
     ELSE 0 END`;
-const effectiveRead = effectiveReadOf(e, ei);
+export const effectiveRead = effectiveReadOf(e, ei);
 
 /**
  * A subscription's visible and unread entry counts, without reading the
@@ -163,7 +163,10 @@ const scopeWhere = (scope: ReaderEntryScope, userId: number) => {
     }
 };
 /** The same scope as `scopeWhere`, over `fs` only. */
-const subscriptionScopeWhere = (scope: ReaderEntryScope, userId: number) =>
+export const subscriptionScopeWhere = (
+    scope: ReaderEntryScope,
+    userId: number,
+) =>
     scope.type === 'feed'
         ? and(eq(fs.userId, userId), eq(fs.feedId, scope.id))
         : scopeWhere(scope, userId);

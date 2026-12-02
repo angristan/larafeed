@@ -1,14 +1,11 @@
-import { ApiErrorResponse, ChartResponse } from '@shared/http';
-import { Effect, Schema } from 'effect';
+import { ChartResponse } from '@shared/http';
+import { Clock, Effect, Layer } from 'effect';
 import type { Hono } from 'hono';
-import { getCookie } from 'hono/cookie';
 
-import { type AuthRuntime, makeDefaultAuthRuntime } from '../auth/routes';
-import { recoverHttpCause } from '../http/failures';
-import { makeD1 } from '../infrastructure/d1';
-import { ChartValidationError } from './errors';
-import { type ChartScopeInput, makeChartRepository } from './repository';
-import { type ChartService, makeChartService } from './service';
+import { ValidationError } from '../errors';
+import { type Auth, apiRoutes, requestLayer } from '../http/route';
+import type { ReaderEntryScope } from '../reader/service';
+import { Charts } from './service';
 
 const DAY_MS = 24 * 60 * 60_000;
 const MAX_DAYS = 366;
@@ -20,58 +17,36 @@ const allowedQueryKeys = new Set([
     'start_date',
     'end_date',
 ]);
-const headers = {
-    'cache-control': 'no-store',
-    'content-type': 'application/json; charset=UTF-8',
-} as const;
-
-export interface ChartRuntime {
-    readonly auth: AuthRuntime;
-    readonly service: ChartService;
-    readonly now: () => number;
-}
-
-export type ChartRuntimeFactory = (
-    env: Env,
-) => Effect.Effect<ChartRuntime, unknown>;
 
 export interface ChartRouteDependencies {
-    readonly runtimeFactory?: ChartRuntimeFactory;
+    readonly services?: (env: Env) => Layer.Layer<Charts | Auth, unknown>;
 }
 
-export const defaultChartRuntimeFactory: ChartRuntimeFactory = (env) => {
-    const d1 = makeD1(env.DB);
-    return makeDefaultAuthRuntime(env, d1).pipe(
-        Effect.map((auth) => ({
-            auth,
-            service: makeChartService({
-                repository: makeChartRepository(d1),
-            }),
-            now: Date.now,
-        })),
-    );
-};
+export const chartServices = (env: Env) =>
+    Charts.layer.pipe(Layer.provideMerge(requestLayer(env)));
 
 export interface ParsedChartQuery {
     readonly startAt: number;
     readonly endAt: number;
-    readonly scope: ChartScopeInput;
+    readonly scope: ReaderEntryScope;
 }
 
 const parseId = (value: string | null): number | null => {
     if (value === null) return null;
-    if (!/^[1-9]\d*$/u.test(value)) throw new ChartValidationError();
+    if (!/^[1-9]\d*$/u.test(value)) throw new ValidationError();
     const parsed = Number(value);
-    if (!Number.isSafeInteger(parsed)) throw new ChartValidationError();
+    if (!Number.isSafeInteger(parsed)) throw new ValidationError();
     return parsed;
 };
+const dateString = (timestamp: number): string =>
+    new Date(timestamp).toISOString().slice(0, 10);
 const parseDate = (value: string | null): number => {
     if (value === null || !DATE_PATTERN.test(value)) {
-        throw new ChartValidationError();
+        throw new ValidationError();
     }
     const parsed = Date.parse(`${value}T00:00:00.000Z`);
     if (!Number.isFinite(parsed) || dateString(parsed) !== value) {
-        throw new ChartValidationError();
+        throw new ValidationError();
     }
     return parsed;
 };
@@ -83,190 +58,97 @@ const utcToday = (now: number): number => {
         value.getUTCDate(),
     );
 };
-const dateString = (timestamp: number): string =>
-    new Date(timestamp).toISOString().slice(0, 10);
 
+/** The chart window and scope, relative to today (UTC) on the Clock. */
 export const parseChartQuery = (
     request: Request,
-    now: number,
-): Effect.Effect<ParsedChartQuery, ChartValidationError> =>
-    Effect.try({
-        try: () => {
-            const search = new URL(request.url).searchParams;
-            for (const key of search.keys()) {
+): Effect.Effect<ParsedChartQuery, ValidationError> =>
+    Effect.gen(function* () {
+        const today = utcToday(yield* Clock.currentTimeMillis);
+        return yield* Effect.try({
+            try: () => {
+                const search = new URL(request.url).searchParams;
+                for (const key of search.keys()) {
+                    if (
+                        !allowedQueryKeys.has(key) ||
+                        search.getAll(key).length !== 1
+                    ) {
+                        throw new ValidationError();
+                    }
+                }
+                const feedId = parseId(search.get('feed_id'));
+                const categoryId = parseId(search.get('category_id'));
+                if (feedId !== null && categoryId !== null) {
+                    throw new ValidationError();
+                }
+                const scope: ReaderEntryScope =
+                    feedId !== null
+                        ? { type: 'feed', id: feedId }
+                        : categoryId !== null
+                          ? { type: 'category', id: categoryId }
+                          : { type: 'all' };
+                const range = search.get('range') ?? '30';
+                const startDate = search.get('start_date');
+                const endDate = search.get('end_date');
+                if (range === 'custom') {
+                    const startAt = parseDate(startDate);
+                    const inclusiveEnd = parseDate(endDate);
+                    if (inclusiveEnd < startAt || inclusiveEnd > today) {
+                        throw new ValidationError();
+                    }
+                    const endAt = inclusiveEnd + DAY_MS;
+                    if ((endAt - startAt) / DAY_MS > MAX_DAYS) {
+                        throw new ValidationError();
+                    }
+                    return { startAt, endAt, scope };
+                }
                 if (
-                    !allowedQueryKeys.has(key) ||
-                    search.getAll(key).length !== 1
+                    (range !== '30' && range !== '90' && range !== '365') ||
+                    startDate !== null ||
+                    endDate !== null
                 ) {
-                    throw new ChartValidationError();
+                    throw new ValidationError();
                 }
-            }
-            const feedId = parseId(search.get('feed_id'));
-            const categoryId = parseId(search.get('category_id'));
-            if (feedId !== null && categoryId !== null) {
-                throw new ChartValidationError();
-            }
-            const scope: ChartScopeInput =
-                feedId !== null
-                    ? { type: 'feed', id: feedId }
-                    : categoryId !== null
-                      ? { type: 'category', id: categoryId }
-                      : { type: 'all' };
-            const range = search.get('range') ?? '30';
-            const startDate = search.get('start_date');
-            const endDate = search.get('end_date');
-            const today = utcToday(now);
-            if (range === 'custom') {
-                const startAt = parseDate(startDate);
-                const inclusiveEnd = parseDate(endDate);
-                if (inclusiveEnd < startAt || inclusiveEnd > today) {
-                    throw new ChartValidationError();
-                }
-                const endAt = inclusiveEnd + DAY_MS;
-                const dayCount = (endAt - startAt) / DAY_MS;
-                if (dayCount < 1 || dayCount > MAX_DAYS) {
-                    throw new ChartValidationError();
-                }
-                return { startAt, endAt, scope };
-            }
-            if (
-                (range !== '30' && range !== '90' && range !== '365') ||
-                startDate !== null ||
-                endDate !== null
-            ) {
-                throw new ChartValidationError();
-            }
-            const days = Number(range);
-            return {
-                startAt: today - (days - 1) * DAY_MS,
-                endAt: today + DAY_MS,
-                scope,
-            };
-        },
-        catch: () => new ChartValidationError(),
-    });
-
-interface SafeError {
-    readonly code:
-        | 'validation_error'
-        | 'unauthenticated'
-        | 'not_found'
-        | 'service_unavailable'
-        | 'internal_server_error';
-    readonly message: string;
-    readonly status: number;
-}
-const tag = (error: unknown): string | undefined =>
-    typeof error === 'object' && error !== null
-        ? typeof Reflect.get(error, '_tag') === 'string'
-            ? (Reflect.get(error, '_tag') as string)
-            : undefined
-        : undefined;
-const safeError = (error: unknown): SafeError => {
-    switch (tag(error)) {
-        case 'ChartValidationError':
-            return {
-                code: 'validation_error',
-                message: 'Invalid chart query',
-                status: 400,
-            };
-        case 'Unauthenticated':
-            return {
-                code: 'unauthenticated',
-                message: 'Authentication required',
-                status: 401,
-            };
-        case 'ChartNotFound':
-            return { code: 'not_found', message: 'Not found', status: 404 };
-        case 'ChartStorageError':
-        case 'AuthStorageError':
-            return {
-                code: 'service_unavailable',
-                message: 'Service unavailable',
-                status: 503,
-            };
-        default:
-            return {
-                code: 'internal_server_error',
-                message: 'Internal server error',
-                status: 500,
-            };
-    }
-};
-const apiError = (error: unknown): Response => {
-    const safe = safeError(error);
-    try {
-        const body = Schema.encodeUnknownSync(ApiErrorResponse)(
-            ApiErrorResponse.make({
-                error: { code: safe.code, message: safe.message },
-            }),
-        );
-        return new Response(JSON.stringify(body), {
-            status: safe.status,
-            headers,
+                return {
+                    startAt: today - (Number(range) - 1) * DAY_MS,
+                    endAt: today + DAY_MS,
+                    scope,
+                };
+            },
+            catch: () => new ValidationError(),
         });
-    } catch {
-        return new Response(
-            '{"error":{"code":"internal_server_error","message":"Internal server error"}}',
-            { status: 500, headers },
-        );
-    }
-};
-const run = (request: Request, program: Effect.Effect<Response, unknown>) =>
-    Effect.runPromise(
-        program.pipe(
-            Effect.catchCause((cause) => recoverHttpCause(cause, apiError)),
-        ),
-        { signal: request.signal },
-    );
+    });
 
 export const registerChartRoutes = (
     app: Hono<{ Bindings: Env }>,
     dependencies: ChartRouteDependencies = {},
 ): Hono<{ Bindings: Env }> => {
-    const factory = dependencies.runtimeFactory ?? defaultChartRuntimeFactory;
-    const runtime = (env: Env) => Effect.suspend(() => factory(env));
+    const route = apiRoutes({
+        app,
+        services: dependencies.services ?? chartServices,
+        maxBodyBytes: 0,
+        failure: (error) =>
+            error instanceof ValidationError
+                ? {
+                      code: 'validation_error',
+                      message: 'Invalid chart query',
+                      status: 400,
+                  }
+                : undefined,
+    });
 
-    app.get('/api/charts', (context) =>
-        run(
-            context.req.raw,
-            runtime(context.env).pipe(
-                Effect.flatMap((value) =>
-                    value.auth.service
-                        .authenticateSession(
-                            getCookie(
-                                context,
-                                value.auth.config.sessionCookie.name,
-                            ),
-                        )
-                        .pipe(
-                            Effect.flatMap((session) =>
-                                parseChartQuery(
-                                    context.req.raw,
-                                    value.now(),
-                                ).pipe(
-                                    Effect.flatMap((query) =>
-                                        value.service.getCharts({
-                                            userId: session.user.id,
-                                            ...query,
-                                        }),
-                                    ),
-                                ),
-                            ),
-                        ),
-                ),
-                Effect.flatMap((response) =>
-                    Schema.encodeUnknownEffect(ChartResponse)(response),
-                ),
-                Effect.map(
-                    (body) =>
-                        new Response(JSON.stringify(body), {
-                            status: 200,
-                            headers,
-                        }),
-                ),
-            ),
-        ),
+    route.get(
+        '/api/charts',
+        { response: ChartResponse },
+        ({ request, session }) =>
+            Effect.gen(function* () {
+                const query = yield* parseChartQuery(request);
+                const charts = yield* Charts;
+                return yield* charts.getCharts({
+                    userId: session.user.id,
+                    ...query,
+                });
+            }),
     );
 
     return app;

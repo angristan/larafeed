@@ -1,13 +1,15 @@
 import { ApiErrorResponse, ChartResponse } from '@shared/http';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 
 import type { AuthConfig } from '../auth/config';
 import type { AuthRuntime } from '../auth/routes';
 import type { AuthenticatedSession, AuthService } from '../auth/service';
+import { Auth } from '../http/route';
 import { parseChartQuery, registerChartRoutes } from './routes';
-import type { ChartService } from './service';
+import { Charts } from './service';
 
 const now = Date.parse('2026-07-18T12:00:00.000Z');
 const origin = 'https://larafeed-test.stanislas.cloud';
@@ -91,14 +93,25 @@ const app = () => {
             authenticateSession: () => Effect.succeed(session),
         } as unknown as AuthService,
     };
-    const service = {
+    const charts = {
         getCharts: () => Effect.succeed(response),
-    } as ChartService;
+    } as unknown as Charts['Service'];
     registerChartRoutes(hono, {
-        runtimeFactory: () => Effect.succeed({ auth, service, now: () => now }),
+        services: () =>
+            Layer.merge(
+                Layer.succeed(Auth, auth),
+                Layer.succeed(Charts, charts),
+            ),
     });
     return hono;
 };
+const parseAtNow = (request: Request) =>
+    Effect.runPromise(
+        TestClock.setTime(now).pipe(
+            Effect.andThen(parseChartQuery(request)),
+            Effect.provide(TestClock.layer()),
+        ),
+    );
 const decode = async <S extends Schema.ConstraintDecoder<unknown>>(
     value: Response,
     schema: S,
@@ -107,12 +120,9 @@ const decode = async <S extends Schema.ConstraintDecoder<unknown>>(
 describe('chart routes', () => {
     it('parses preset, custom, and owned scope inputs strictly', async () => {
         await expect(
-            Effect.runPromise(
-                parseChartQuery(
-                    new Request(
-                        'https://example.test/api/charts?range=90&feed_id=12',
-                    ),
-                    now,
+            parseAtNow(
+                new Request(
+                    'https://example.test/api/charts?range=90&feed_id=12',
                 ),
             ),
         ).resolves.toMatchObject({
@@ -120,12 +130,9 @@ describe('chart routes', () => {
             endAt: Date.parse('2026-07-19T00:00:00.000Z'),
         });
         await expect(
-            Effect.runPromise(
-                parseChartQuery(
-                    new Request(
-                        'https://example.test/api/charts?range=custom&start_date=2026-07-01&end_date=2026-07-18&category_id=13',
-                    ),
-                    now,
+            parseAtNow(
+                new Request(
+                    'https://example.test/api/charts?range=custom&start_date=2026-07-01&end_date=2026-07-18&category_id=13',
                 ),
             ),
         ).resolves.toMatchObject({
@@ -144,13 +151,10 @@ describe('chart routes', () => {
             'range=30&unknown=true',
         ]) {
             await expect(
-                Effect.runPromise(
-                    parseChartQuery(
-                        new Request(`https://example.test/api/charts?${query}`),
-                        now,
-                    ),
+                parseAtNow(
+                    new Request(`https://example.test/api/charts?${query}`),
                 ),
-            ).rejects.toMatchObject({ _tag: 'ChartValidationError' });
+            ).rejects.toMatchObject({ _tag: 'ValidationError' });
         }
     });
 

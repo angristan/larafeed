@@ -2,17 +2,18 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
+import { NotFound } from '../errors';
 import { makeD1 } from '../infrastructure/d1';
-import { ChartNotFound } from './errors';
-import { makeChartRepository } from './repository';
+import { buildService } from '../test/services';
+import { Charts } from './service';
 
 const d1 = makeD1(env.DB);
-const repository = makeChartRepository(d1);
+const charts = buildService(Charts.make);
 const bytes = (value: number) => new Uint8Array(32).fill(value % 255 || 1);
 const day = 24 * 60 * 60_000;
 const start = Date.parse('2026-07-17T00:00:00.000Z');
 
-describe('chart D1 repository', () => {
+describe('chart D1 queries', () => {
     it('isolates scopes and returns truthful cohort, refresh, and activity rows', async () => {
         const userId = 910_001;
         const otherUserId = 910_002;
@@ -199,7 +200,7 @@ describe('chart D1 repository', () => {
 
         await expect(
             Effect.runPromise(
-                repository.load({
+                charts.load({
                     userId,
                     startAt: start,
                     endAt: start + 2 * day,
@@ -212,14 +213,14 @@ describe('chart D1 repository', () => {
                 {
                     date: '2026-07-17',
                     received: 1,
-                    currently_read: 1,
-                    currently_saved: 1,
+                    currentlyRead: 1,
+                    currentlySaved: 1,
                 },
                 {
                     date: '2026-07-18',
                     received: 1,
-                    currently_read: 0,
-                    currently_saved: 0,
+                    currentlyRead: 0,
+                    currentlySaved: 0,
                 },
             ],
             currentUnread: 1,
@@ -228,20 +229,20 @@ describe('chart D1 repository', () => {
                     date: '2026-07-17',
                     successes: 1,
                     failures: 0,
-                    entries_created: 2,
+                    entriesCreated: 2,
                 },
                 {
                     date: '2026-07-18',
                     successes: 0,
                     failures: 1,
-                    entries_created: 0,
+                    entriesCreated: 0,
                 },
             ],
             activity: [
                 {
                     date: '2026-07-18',
-                    marked_read: 3,
-                    marked_unread: 1,
+                    markedRead: 3,
+                    markedUnread: 1,
                     saved: 2,
                     unsaved: 0,
                 },
@@ -251,14 +252,14 @@ describe('chart D1 repository', () => {
 
         await expect(
             Effect.runPromise(
-                repository.load({
+                charts.load({
                     userId: otherUserId,
                     startAt: start,
                     endAt: start + 2 * day,
                     scope: { type: 'category', id: categoryId },
                 }),
             ),
-        ).rejects.toBeInstanceOf(ChartNotFound);
+        ).rejects.toBeInstanceOf(NotFound);
     });
 
     it('uses the activity day index for bounded user windows', async () => {
