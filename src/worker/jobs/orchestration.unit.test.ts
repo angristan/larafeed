@@ -324,6 +324,7 @@ describe('job orchestration', () => {
 
         expect(log).toHaveBeenCalledWith(
             expect.objectContaining({
+                message: 'app.job.failure failed: FeedHttpError (HTTP 429)',
                 event: 'app.operation.failed',
                 'app.failure.http_status': 429,
                 'app.failure.retry_after_ms': 120_000,

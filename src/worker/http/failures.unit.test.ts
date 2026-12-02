@@ -30,6 +30,7 @@ describe('HTTP failure recovery', () => {
         expect(response.status).toBe(503);
         expect(consoleError).toHaveBeenCalledOnce();
         expect(consoleError).toHaveBeenCalledWith({
+            message: 'app.http.failure failed: StorageError',
             event: 'app.operation.failed',
             operation: 'app.http.failure',
             outcome: 'failed',

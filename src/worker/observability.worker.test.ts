@@ -38,6 +38,7 @@ describe('native operation tracing', () => {
         ).rejects.toBe(failure);
 
         expect(log).toHaveBeenCalledWith({
+            message: 'app.opml.cron failed: Error',
             event: 'app.operation.failed',
             operation: operationNames.opmlCron,
             outcome: 'failed',
@@ -76,6 +77,8 @@ describe('native operation tracing', () => {
         });
 
         expect(error).toHaveBeenCalledWith({
+            message:
+                'app.favicon.asset.persist failed: FaviconAssetCandidateError',
             event: 'app.operation.failed',
             operation: spanNames.faviconAssetPersist,
             outcome: 'failed',
@@ -97,5 +100,31 @@ describe('native operation tracing', () => {
         expect(recorded).not.toContain('x'.repeat(129));
         error.mockRestore();
         warn.mockRestore();
+    });
+
+    it('names the failure cause in the message without unsafe text', () => {
+        const error = vi
+            .spyOn(console, 'error')
+            .mockImplementation(() => undefined);
+
+        recordHandledFailure(
+            spanNames.jobFailure,
+            { 'app.feed.id': 171 },
+            { errorClass: 'FeedHttpError', httpStatus: 403 },
+        );
+        recordHandledFailure(
+            spanNames.jobFailure,
+            { 'app.feed.id': 78 },
+            { errorClass: 'https://private.example/?secret=yes' },
+        );
+
+        const messages = error.mock.calls.map(
+            ([entry]) => (entry as { message: string }).message,
+        );
+        expect(messages).toEqual([
+            'app.job.failure failed: FeedHttpError (HTTP 403)',
+            'app.job.failure failed: Unknown',
+        ]);
+        error.mockRestore();
     });
 });

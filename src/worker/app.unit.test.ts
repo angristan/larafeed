@@ -79,6 +79,7 @@ describe('Worker HTTP app', () => {
         expect(body).not.toContain('private failure detail');
         expect(consoleError).toHaveBeenCalledOnce();
         expect(consoleError).toHaveBeenCalledWith({
+            message: 'app.http.failure failed: Error',
             event: 'app.operation.failed',
             operation: 'app.http.failure',
             outcome: 'failed',

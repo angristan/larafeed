@@ -110,12 +110,29 @@ const markFailure = (
     setAttributes(span, failureAttributes(failure));
 };
 
+// Cloudflare groups error logs into issues by message. Naming the operation,
+// error class and HTTP status keeps unrelated failures in separate issues.
+// Record IDs stay out of the message so one cause stays one issue.
+const failureMessage = (
+    name: TelemetrySpanName,
+    failure: TelemetryFailure,
+): string => {
+    const errorClass = ERROR_CLASS.test(failure.errorClass)
+        ? failure.errorClass
+        : 'Unknown';
+    const status = failure.httpStatus;
+    return Number.isInteger(status)
+        ? `${name} failed: ${errorClass} (HTTP ${status})`
+        : `${name} failed: ${errorClass}`;
+};
+
 const logFailure = (
     name: TelemetrySpanName,
     attributes: TelemetryAttributes,
     failure: TelemetryFailure,
 ): void => {
     console.error({
+        message: failureMessage(name, failure),
         event: 'app.operation.failed',
         operation: name,
         outcome: 'failed',
