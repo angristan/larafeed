@@ -13,7 +13,7 @@ import {
     VIEW_URI,
 } from '../../mcp-app/contract';
 import { safeErrorClass, spanNames, traceAsync } from '../observability';
-import type { ReaderEntryScope } from '../reader/repository';
+import type { ReaderEntryScope } from '../reader/service';
 import { SearchQueryError, toFtsQuery } from '../search/query';
 import type {
     SubscriptionRateLimited,
@@ -266,10 +266,10 @@ const expectedFailureMessage = (error: unknown): string | undefined => {
     switch (errorTag(error)) {
         case 'ToolInputError':
             return (error as ToolInputError).message;
-        case 'ReaderNotFound':
+        case 'NotFound':
         case 'SubscriptionNotFound':
             return 'Not found. The entry or feed does not exist in this account.';
-        case 'ReaderValidationError':
+        case 'ValidationError':
         case 'SubscriptionValidationError':
             return 'Invalid arguments.';
         case 'SubscriptionConflict':
@@ -282,7 +282,7 @@ const expectedFailureMessage = (error: unknown): string | undefined => {
             );
         case 'SubscriptionRateLimited':
             return 'Too many subscription attempts. Try again in a minute.';
-        case 'ReaderStorageError':
+        case 'StorageError':
         case 'SubscriptionStorageError':
             return 'Larafeed is temporarily unavailable. Try again.';
         default:
@@ -700,7 +700,7 @@ export const makeMcpServer = (
                         (entryId) =>
                             loadEntry(services, userId, entryId, options).pipe(
                                 Effect.map((entry) => ({ entryId, entry })),
-                                Effect.catchTag('ReaderNotFound', () =>
+                                Effect.catchTag('NotFound', () =>
                                     Effect.succeed({ entryId, entry: null }),
                                 ),
                             ),

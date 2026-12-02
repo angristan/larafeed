@@ -2,14 +2,13 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
+import { NotFound } from '../errors';
 import { makeD1 } from '../infrastructure/d1';
-import { ReaderNotFound } from './errors';
-import { makeReaderRepository } from './repository';
-import { makeReaderService } from './service';
+import { atTime, buildService } from '../test/services';
+import { Reader } from './service';
 
 const d1 = makeD1(env.DB);
-const repository = makeReaderRepository(d1);
-const service = makeReaderService({ repository, now: () => 1_900_000_000_000 });
+const reader = buildService(Reader.make({ proxyImages: true }));
 const now = 1_800_000_000_000;
 const bytes = (value: number) => new Uint8Array(32).fill(value % 255 || 1);
 
@@ -102,10 +101,10 @@ const interactionCount = (userId: number, feedId?: number) =>
 
 const list = (
     userId: number,
-    overrides: Partial<Parameters<typeof service.listEntries>[1]> = {},
+    overrides: Partial<Parameters<typeof reader.listEntries>[1]> = {},
 ) =>
     Effect.runPromise(
-        service.listEntries(userId, {
+        reader.listEntries(userId, {
             scope: { type: 'all' },
             filter: 'all',
             orderBy: 'published_at',
@@ -154,7 +153,11 @@ describe('reader D1 repository', () => {
         );
 
         await expect(
-            Effect.runPromise(service.advanceReadThrough(userId, feedId)),
+            Effect.runPromise(
+                atTime(1_900_000_000_000)(
+                    reader.advanceReadThrough(userId, feedId),
+                ),
+            ),
         ).resolves.toEqual({ feedId, readThroughEntryId: 14_002 });
 
         await Effect.runPromise(insertEntry(14_003, feedId, 100));
@@ -166,10 +169,10 @@ describe('reader D1 repository', () => {
         );
 
         await Effect.runPromise(
-            repository.setRead(userId, 14_001, false, now + 1),
+            atTime(now + 1)(reader.setRead(userId, 14_001, false)),
         );
         await Effect.runPromise(
-            repository.setRead(userId, 14_003, true, now + 2),
+            atTime(now + 2)(reader.setRead(userId, 14_003, true)),
         );
         const entries = await list(userId);
         expect(entries.entries.map(({ id, read }) => [id, read])).toEqual([
@@ -179,11 +182,11 @@ describe('reader D1 repository', () => {
         ]);
 
         await Effect.runPromise(
-            repository.setRead(userId, 14_001, true, now + 3),
+            atTime(now + 3)(reader.setRead(userId, 14_001, true)),
         );
         expect(await interactionCount(userId)).toBe(1);
         await expect(
-            Effect.runPromise(repository.getCounts(userId)),
+            Effect.runPromise(reader.getCounts(userId)),
         ).resolves.toEqual({ total: 3, unread: 0, read: 3, starred: 0 });
     });
 
@@ -215,37 +218,41 @@ describe('reader D1 repository', () => {
             nextCursor: null,
         });
         await expect(
-            Effect.runPromise(repository.getCounts(ownerId)),
+            Effect.runPromise(reader.getCounts(ownerId)),
         ).resolves.toEqual({ total: 0, unread: 0, read: 0, starred: 0 });
         await expect(
-            Effect.runPromise(repository.listSubscriptions(ownerId)),
-        ).resolves.toMatchObject([
-            {
-                faviconUrl: null,
-                totalCount: 0,
-                unreadCount: 0,
-            },
-        ]);
+            Effect.runPromise(reader.listSubscriptions(ownerId)),
+        ).resolves.toMatchObject({
+            subscriptions: [
+                {
+                    faviconUrl: null,
+                    totalCount: 0,
+                    unreadCount: 0,
+                },
+            ],
+        });
         await expect(
-            Effect.runPromise(repository.findEntry(ownerId, entryId)),
-        ).rejects.toBeInstanceOf(ReaderNotFound);
+            Effect.runPromise(reader.findEntry(ownerId, entryId)),
+        ).rejects.toBeInstanceOf(NotFound);
         await expect(
             Effect.runPromise(
-                repository.setStarred(ownerId, entryId, false, now),
+                atTime(now)(reader.setStarred(ownerId, entryId, false)),
             ),
-        ).rejects.toBeInstanceOf(ReaderNotFound);
+        ).rejects.toBeInstanceOf(NotFound);
 
         await expect(
-            Effect.runPromise(repository.findEntry(otherId, entryId)),
-        ).rejects.toBeInstanceOf(ReaderNotFound);
-        await expect(
-            Effect.runPromise(repository.setRead(otherId, entryId, true, now)),
-        ).rejects.toBeInstanceOf(ReaderNotFound);
+            Effect.runPromise(reader.findEntry(otherId, entryId)),
+        ).rejects.toBeInstanceOf(NotFound);
         await expect(
             Effect.runPromise(
-                repository.advanceReadThrough(otherId, feedId, now),
+                atTime(now)(reader.setRead(otherId, entryId, true)),
             ),
-        ).rejects.toBeInstanceOf(ReaderNotFound);
+        ).rejects.toBeInstanceOf(NotFound);
+        await expect(
+            Effect.runPromise(
+                atTime(now)(reader.advanceReadThrough(otherId, feedId)),
+            ),
+        ).rejects.toBeInstanceOf(NotFound);
         expect(await interactionCount(otherId)).toBe(0);
     });
 
@@ -294,10 +301,10 @@ describe('reader D1 repository', () => {
             }),
         );
         const page = (
-            overrides: Partial<Parameters<typeof service.listEntryPage>[1]>,
+            overrides: Partial<Parameters<typeof reader.listEntryPage>[1]>,
         ) =>
             Effect.runPromise(
-                service.listEntryPage(userId, {
+                reader.listEntryPage(userId, {
                     scope: { type: 'all' },
                     filter: 'all',
                     orderBy: 'created_at',
@@ -345,10 +352,10 @@ describe('reader D1 repository', () => {
 
         // Reading the first page must not shift the next one.
         await Effect.runPromise(
-            repository.setRead(userId, 38_004, true, now + 1),
+            atTime(now + 1)(reader.setRead(userId, 38_004, true)),
         );
         await Effect.runPromise(
-            repository.setRead(userId, 38_003, true, now + 2),
+            atTime(now + 2)(reader.setRead(userId, 38_003, true)),
         );
 
         const second = await list(userId, {
@@ -390,7 +397,7 @@ describe('reader D1 repository', () => {
 
         expect(await interactionCount(userId)).toBe(0);
         await expect(
-            Effect.runPromise(repository.findEntry(userId, entryId)),
+            Effect.runPromise(reader.findEntry(userId, entryId)),
         ).resolves.toMatchObject({
             id: entryId,
             faviconUrl: null,
@@ -422,15 +429,14 @@ describe('reader D1 repository', () => {
                 });
             }),
         );
-        const assets = makeReaderRepository(d1);
         const expected = `/api/public/favicons/v1/${hash}.png`;
 
         await expect(
-            Effect.runPromise(assets.listSubscriptions(userId)),
-        ).resolves.toMatchObject([{ faviconUrl: expected }]);
+            Effect.runPromise(reader.listSubscriptions(userId)),
+        ).resolves.toMatchObject({ subscriptions: [{ faviconUrl: expected }] });
         await expect(
             Effect.runPromise(
-                assets.listEntries(userId, {
+                reader.listEntries(userId, {
                     scope: { type: 'all' },
                     filter: 'all',
                     orderBy: 'published_at',
@@ -456,20 +462,20 @@ describe('reader D1 repository', () => {
         );
 
         const firstStar = await Effect.runPromise(
-            repository.setStarred(userId, 54_001, true, now + 1),
+            atTime(now + 1)(reader.setStarred(userId, 54_001, true)),
         );
         const repeatedStar = await Effect.runPromise(
-            repository.setStarred(userId, 54_001, true, now + 2),
+            atTime(now + 2)(reader.setStarred(userId, 54_001, true)),
         );
         expect(repeatedStar.starredAt).toBe(firstStar.starredAt);
         await Effect.runPromise(
-            repository.setArchived(userId, 54_001, true, now + 3),
+            atTime(now + 3)(reader.setArchived(userId, 54_001, true)),
         );
         await Effect.runPromise(
-            repository.setRead(userId, 54_001, false, now + 4),
+            atTime(now + 4)(reader.setRead(userId, 54_001, false)),
         );
         await Effect.runPromise(
-            repository.setRead(userId, 54_002, true, now + 5),
+            atTime(now + 5)(reader.setRead(userId, 54_002, true)),
         );
         await Effect.runPromise(
             d1.run({
@@ -484,7 +490,7 @@ describe('reader D1 repository', () => {
 
         await expect(
             Effect.runPromise(
-                repository.advanceReadThrough(userId, feedId, now + 6),
+                atTime(now + 6)(reader.advanceReadThrough(userId, feedId)),
             ),
         ).resolves.toEqual({ feedId, readThroughEntryId: 54_003 });
         expect(await interactionCount(userId, feedId)).toBe(2);
@@ -522,7 +528,7 @@ describe('reader D1 repository', () => {
         ]);
 
         await Effect.runPromise(
-            repository.advanceReadThrough(userId, feedId, now + 7),
+            atTime(now + 7)(reader.advanceReadThrough(userId, feedId)),
         );
         expect(await interactionCount(userId, feedId)).toBe(2);
         const visible = await list(userId);
@@ -539,7 +545,7 @@ describe('reader D1 repository', () => {
         ]);
 
         await Effect.runPromise(
-            repository.setStarred(userId, 54_001, false, now + 8),
+            atTime(now + 8)(reader.setStarred(userId, 54_001, false)),
         );
         expect(await interactionCount(userId, feedId)).toBe(2);
         await expect(
@@ -564,7 +570,7 @@ describe('reader D1 repository', () => {
             unsaved_count: 1,
         });
         await Effect.runPromise(
-            repository.setArchived(userId, 54_001, false, now + 9),
+            atTime(now + 9)(reader.setArchived(userId, 54_001, false)),
         );
         expect(await interactionCount(userId, feedId)).toBe(1);
     });

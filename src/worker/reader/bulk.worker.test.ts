@@ -2,12 +2,12 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { makeD1 } from '../infrastructure/d1';
+import { NotFound } from '../errors';
 import { READER_FIXTURE, seedReaderFixture } from '../test/reader-fixture';
-import { ReaderNotFound } from './errors';
-import { makeReaderRepository } from './repository';
+import { atTime, buildService } from '../test/services';
+import { Reader } from './service';
 
-const repository = makeReaderRepository(makeD1(env.DB));
+const reader = buildService(Reader.make({ proxyImages: true }));
 const { now } = READER_FIXTURE;
 // User 1 gets per-entry changes, user 3 the same changes in bulk.
 const single = 1;
@@ -87,15 +87,15 @@ describe('bulk entry changes', () => {
             for (const id of new Set(ids)) {
                 const change =
                     kind === 'read'
-                        ? repository.setRead(single, id, desired, at)
+                        ? atTime(at)(reader.setRead(single, id, desired))
                         : kind === 'star'
-                          ? repository.setStarred(single, id, desired, at)
-                          : repository.setArchived(single, id, desired, at);
+                          ? atTime(at)(reader.setStarred(single, id, desired))
+                          : atTime(at)(reader.setArchived(single, id, desired));
                 found += await Effect.runPromise(
                     change.pipe(
                         Effect.as(1),
                         Effect.catchIf(
-                            (error) => error instanceof ReaderNotFound,
+                            (error) => error instanceof NotFound,
                             () => Effect.succeed(0),
                         ),
                     ),
@@ -103,10 +103,10 @@ describe('bulk entry changes', () => {
             }
             const many =
                 kind === 'read'
-                    ? repository.setReadMany(bulk, ids, desired, at)
+                    ? atTime(at)(reader.setReadMany(bulk, ids, desired))
                     : kind === 'star'
-                      ? repository.setStarredMany(bulk, ids, desired, at)
-                      : repository.setArchivedMany(bulk, ids, desired, at);
+                      ? atTime(at)(reader.setStarredMany(bulk, ids, desired))
+                      : atTime(at)(reader.setArchivedMany(bulk, ids, desired));
             expect(await Effect.runPromise(many), `${kind} ${desired}`).toBe(
                 found,
             );
@@ -115,12 +115,12 @@ describe('bulk entry changes', () => {
             );
         }
 
-        const interactions = await Effect.runPromise(
-            repository.findInteractions(bulk, ids),
+        const { updated: interactions } = await Effect.runPromise(
+            reader.updateEntries(bulk, ids, {}),
         );
         expect(interactions).toHaveLength(
             await Effect.runPromise(
-                repository.setReadMany(bulk, ids, true, now),
+                atTime(now)(reader.setReadMany(bulk, ids, true)),
             ),
         );
         expect(interactions.every(({ read }) => read)).toBe(true);

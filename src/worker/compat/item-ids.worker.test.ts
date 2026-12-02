@@ -3,7 +3,7 @@ import { Effect } from 'effect';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { makeD1 } from '../infrastructure/d1';
-import { makeReaderRepository } from '../reader/repository';
+import { Reader } from '../reader/service';
 import { measuredD1 } from '../test/measured-d1';
 import {
     insertFixtureEntries,
@@ -11,10 +11,12 @@ import {
     referenceEntryIds,
     seedReaderFixture,
 } from '../test/reader-fixture';
+import { atTime, buildService } from '../test/services';
 import { makeCompatibilityRepository } from './repository';
 
-const measured = measuredD1(makeD1(env.DB));
-const repository = makeCompatibilityRepository(measured.d1);
+const measured = measuredD1(env.DB);
+const repository = makeCompatibilityRepository(makeD1(measured.d1));
+const reader = buildService(Reader.make({ proxyImages: true }));
 
 const referenceIds = async (
     userId: number,
@@ -89,10 +91,8 @@ describe('compatibility item IDs', () => {
 
     it('reads only the unread part of a library that was marked read', async () => {
         await Effect.runPromise(
-            makeReaderRepository(makeD1(env.DB)).advanceReadThroughScope(
-                1,
-                { type: 'all' },
-                READER_FIXTURE.now,
+            atTime(READER_FIXTURE.now)(
+                reader.advanceReadThroughScope(1, { type: 'all' }),
             ),
         );
         await insertFixtureEntries([2], 20_000);

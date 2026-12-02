@@ -10,10 +10,11 @@ import {
     referenceSubscriptionCounts,
     seedReaderFixture,
 } from '../test/reader-fixture';
-import { makeReaderRepository } from './repository';
+import { atTime, buildService } from '../test/services';
+import { Reader } from './service';
 
 const d1 = makeD1(env.DB);
-const reader = makeReaderRepository(d1);
+const reader = buildService(Reader.make({ proxyImages: true }));
 const subscriptions = makeSubscriptionRepository(d1);
 const charts = makeChartRepository(d1);
 const { now } = READER_FIXTURE;
@@ -22,7 +23,7 @@ const expectCountsMatchReference = async (userId: number) => {
     const reference = await referenceSubscriptionCounts(userId);
     const listed = await Effect.runPromise(reader.listSubscriptions(userId));
     expect(
-        listed
+        listed.subscriptions
             .map(({ feedId, totalCount, unreadCount }) => ({
                 feedId,
                 totalCount,
@@ -131,9 +132,11 @@ describe('stored entry counters', () => {
     });
 
     it('stay exact through mark-as-read, new entries, and feed deletion', async () => {
-        await Effect.runPromise(reader.advanceReadThrough(1, 6, now));
+        await Effect.runPromise(atTime(now)(reader.advanceReadThrough(1, 6)));
         await Effect.runPromise(
-            reader.advanceReadThroughScope(1, { type: 'feed', id: 19 }, now),
+            atTime(now)(
+                reader.advanceReadThroughScope(1, { type: 'feed', id: 19 }),
+            ),
         );
         await expectCountsMatchReference(1);
 
@@ -178,10 +181,11 @@ describe('stored entry counters', () => {
 
     it('marks a whole category or library as read in one call', async () => {
         const rows = await Effect.runPromise(
-            reader.advanceReadThroughScope(
-                1,
-                { type: 'category', id: READER_FIXTURE.bigCategory },
-                now,
+            atTime(now)(
+                reader.advanceReadThroughScope(1, {
+                    type: 'category',
+                    id: READER_FIXTURE.bigCategory,
+                }),
             ),
         );
         expect(rows.map(({ feedId }) => feedId)).toEqual(
@@ -202,7 +206,7 @@ describe('stored entry counters', () => {
         ).toBe(true);
 
         await Effect.runPromise(
-            reader.advanceReadThroughScope(1, { type: 'all' }, now),
+            atTime(now)(reader.advanceReadThroughScope(1, { type: 'all' })),
         );
         expect(
             (await expectCountsMatchReference(1)).every(

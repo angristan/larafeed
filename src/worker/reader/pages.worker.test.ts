@@ -2,7 +2,6 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { makeD1 } from '../infrastructure/d1';
 import { measuredD1 } from '../test/measured-d1';
 import {
     insertFixtureEntries,
@@ -10,10 +9,18 @@ import {
     referenceEntryIds,
     seedReaderFixture,
 } from '../test/reader-fixture';
-import { makeReaderRepository, type ReaderEntryQuery } from './repository';
+import { buildService } from '../test/services';
+import { Reader, type ReaderEntryQuery } from './service';
 
-const measured = measuredD1(makeD1(env.DB));
-const repository = makeReaderRepository(measured.d1);
+const measured = measuredD1(env.DB);
+const repository = buildService(
+    Reader.make({ proxyImages: true }),
+    measured.d1,
+);
+const parseCursor = (cursor: string) => {
+    const [orderValue, id] = cursor.split(':').map(Number);
+    return { orderValue: orderValue ?? 0, id: id ?? 0 };
+};
 
 const readAll = async (
     userId: number,
@@ -26,9 +33,9 @@ const readAll = async (
     let cursor = first.nextCursor;
     while (cursor !== null) {
         const page = await Effect.runPromise(
-            repository.listEntriesUncounted(userId, {
+            repository.listEntryPage(userId, {
                 ...query,
-                cursor,
+                cursor: parseCursor(cursor),
                 pageSize: 7,
             }),
         );

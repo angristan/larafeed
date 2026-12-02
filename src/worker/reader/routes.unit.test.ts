@@ -9,7 +9,7 @@ import {
     ReaderReadThroughResponse,
     ReaderSubscriptionListResponse,
 } from '@shared/http';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -21,10 +21,10 @@ import type {
     AuthService,
     MutationRequestMetadata,
 } from '../auth/service';
-import { ReaderStorageError } from './errors';
-import type { ReaderEntryQuery } from './repository';
+import { StorageError } from '../errors';
+import { Auth } from '../http/route';
 import { registerReaderRoutes } from './routes';
-import type { ReaderService } from './service';
+import { Reader, type ReaderEntryQuery, type ReaderService } from './service';
 
 const origin = 'https://larafeed-test.stanislas.cloud';
 const config: AuthConfig = {
@@ -163,7 +163,11 @@ const makeApp = (
     const app = new Hono<{ Bindings: Env }>();
     const auth: AuthRuntime = { config, service: authService };
     registerReaderRoutes(app, {
-        runtimeFactory: () => Effect.succeed({ auth, service: readerService }),
+        services: () =>
+            Layer.merge(
+                Layer.succeed(Auth, auth),
+                Layer.succeed(Reader, readerService),
+            ),
     });
     return app;
 };
@@ -437,10 +441,7 @@ describe('reader routes', () => {
     it('never exposes storage causes, defects, or invalid encoded responses', async () => {
         const failures = [
             Effect.fail(
-                new ReaderStorageError({
-                    operation: 'private query',
-                    cause: new Error('database-secret'),
-                }),
+                new StorageError({ cause: new Error('database-secret') }),
             ),
             Effect.die(new Error('private defect')),
             Effect.succeed({ categories: [{ id: 0, name: '' }] }),

@@ -1,38 +1,51 @@
-import { Effect } from 'effect';
-
-import type { D1 } from '../infrastructure/d1';
-
-/** A D1 that adds up the rows each statement reads. */
-export const measuredD1 = (inner: D1) => {
+/**
+ * A D1 binding that adds up the rows each statement reads. Drizzle reads
+ * selects with `raw()`, which has no metadata, so the wrapper runs those
+ * statements once more with `all()` to count them.
+ */
+export const measuredD1 = (inner: D1Database) => {
     let rowsRead = 0;
-    const add = (result: D1Result<unknown>) => {
+    const originals = new WeakMap<object, D1PreparedStatement>();
+    const count = <T extends D1Result<unknown>>(result: T): T => {
         rowsRead += result.meta.rows_read;
+        return result;
     };
-    const d1: D1 = {
-        ...inner,
-        all: <T>(statement: Parameters<D1['all']>[0]) =>
-            inner.all<T>(statement).pipe(
-                Effect.map((result) => {
-                    add(result);
-                    return result;
-                }),
-            ),
-        batch: <T>(statements: Parameters<D1['batch']>[0]) =>
-            inner.batch<T>(statements).pipe(
-                Effect.map((results) => {
-                    results.forEach(add);
-                    return results;
-                }),
-            ),
-        first: ((statement: Parameters<D1['all']>[0], column?: string) =>
-            inner.all<Record<string, unknown>>(statement).pipe(
-                Effect.map((result) => {
-                    add(result);
-                    const row = result.results[0] ?? null;
-                    return column === undefined ? row : (row?.[column] ?? null);
-                }),
-            )) as D1['first'],
+    const wrap = (statement: D1PreparedStatement): D1PreparedStatement => {
+        const wrapped = {
+            bind: (...values: unknown[]) => wrap(statement.bind(...values)),
+            all: () => statement.all().then(count),
+            run: () => statement.run().then(count),
+            first: (column?: string) =>
+                statement
+                    .all<Record<string, unknown>>()
+                    .then(count)
+                    .then(({ results }) => {
+                        const row = results[0] ?? null;
+                        return column === undefined
+                            ? row
+                            : (row?.[column] ?? null);
+                    }),
+            raw: async (options?: { columnNames?: boolean }) => {
+                count(await statement.all());
+                return statement.raw(options as { columnNames: true });
+            },
+        } as unknown as D1PreparedStatement;
+        originals.set(wrapped, statement);
+        return wrapped;
     };
+    const d1: D1Database = {
+        prepare: (query: string) => wrap(inner.prepare(query)),
+        // For makeD1, which runs everything in a session.
+        withSession: () => d1,
+        batch: (statements: D1PreparedStatement[]) =>
+            inner
+                .batch(
+                    statements.map(
+                        (statement) => originals.get(statement) ?? statement,
+                    ),
+                )
+                .then((results) => results.map(count)),
+    } as unknown as D1Database;
     return {
         d1,
         take: () => {

@@ -1,5 +1,4 @@
 import {
-    ApiErrorResponse,
     DesiredArchiveRequest,
     DesiredReadRequest,
     DesiredStarRequest,
@@ -12,33 +11,18 @@ import {
     ReaderReadThroughResponse,
     ReaderSubscriptionListResponse,
 } from '@shared/http';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import type { Hono } from 'hono';
-import { getCookie } from 'hono/cookie';
 
-import { type AuthRuntime, makeDefaultAuthRuntime } from '../auth/routes';
-import type { AuthenticatedSession } from '../auth/service';
-import { recoverHttpCause } from '../http/failures';
+import { ValidationError } from '../errors';
+import { type Auth, apiRoutes, requestLayer } from '../http/route';
 import {
-    isRequestBodyTooLarge,
-    type RequestBodyError,
-    readBoundedJsonBody,
-} from '../http/request-body';
-import { makeD1 } from '../infrastructure/d1';
-import { ReaderValidationError } from './errors';
-import {
-    makeReaderRepository,
+    Reader,
     type ReaderEntryQuery,
     type ReaderEntryScope,
-} from './repository';
-import { makeReaderService, type ReaderService } from './service';
+} from './service';
 
-const NO_STORE_HEADERS = {
-    'cache-control': 'no-store',
-    'content-type': 'application/json; charset=UTF-8',
-} as const;
 const EmptyJsonObject = Schema.Struct({});
-const MAX_JSON_BODY_BYTES = 16 * 1_024;
 const DEFAULT_PAGE_SIZE = 20;
 const CURSOR_PATTERN = /^(\d{1,15}):(\d{1,15})$/u;
 const allowedQueryKeys = new Set([
@@ -51,201 +35,43 @@ const allowedQueryKeys = new Set([
     'created_from',
 ]);
 
-export interface ReaderRuntime {
-    readonly auth: AuthRuntime;
-    readonly service: ReaderService;
-}
-
-export type ReaderRuntimeFactory = (
-    env: Env,
-) => Effect.Effect<ReaderRuntime, unknown>;
-
 export interface ReaderRouteDependencies {
-    readonly runtimeFactory?: ReaderRuntimeFactory;
+    readonly services?: (env: Env) => Layer.Layer<Reader | Auth, unknown>;
 }
 
-export const defaultReaderRuntimeFactory: ReaderRuntimeFactory = (env) => {
-    const d1 = makeD1(env.DB);
-    return makeDefaultAuthRuntime(env, d1).pipe(
-        Effect.map((auth) => ({
-            auth,
-            service: makeReaderService({
-                repository: makeReaderRepository(d1),
-                proxyImages: env.IMAGES_ENABLED === 'true',
-            }),
-        })),
-    );
-};
-
-interface SafeError {
-    readonly code:
-        | 'validation_error'
-        | 'payload_too_large'
-        | 'unauthenticated'
-        | 'forbidden'
-        | 'csrf_invalid'
-        | 'not_found'
-        | 'service_unavailable'
-        | 'internal_server_error';
-    readonly message: string;
-    readonly status: number;
-}
-
-const taggedError = (error: unknown): string | undefined => {
-    if (typeof error !== 'object' || error === null) return undefined;
-    const tag = Reflect.get(error, '_tag');
-    return typeof tag === 'string' ? tag : undefined;
-};
-
-const safeError = (error: unknown): SafeError => {
-    if (isRequestBodyTooLarge(error)) {
-        return {
-            code: 'payload_too_large',
-            message: 'Request body is too large',
-            status: 413,
-        };
-    }
-
-    switch (taggedError(error)) {
-        case 'ReaderValidationError':
-        case 'AuthValidationError':
-            return {
-                code: 'validation_error',
-                message: 'Invalid request',
-                status: 400,
-            };
-        case 'Unauthenticated':
-            return {
-                code: 'unauthenticated',
-                message: 'Authentication required',
-                status: 401,
-            };
-        case 'Forbidden':
-            return { code: 'forbidden', message: 'Forbidden', status: 403 };
-        case 'CsrfInvalid':
-            return {
-                code: 'csrf_invalid',
-                message: 'Request verification failed',
-                status: 403,
-            };
-        case 'ReaderNotFound':
-            return { code: 'not_found', message: 'Not found', status: 404 };
-        case 'ReaderStorageError':
-        case 'AuthStorageError':
-            return {
-                code: 'service_unavailable',
-                message: 'Service unavailable',
-                status: 503,
-            };
-        default:
-            return {
-                code: 'internal_server_error',
-                message: 'Internal server error',
-                status: 500,
-            };
-    }
-};
-
-const responseHeaders = (): Headers => new Headers(NO_STORE_HEADERS);
-
-const apiErrorResponse = (error: unknown): Response => {
-    const safe = safeError(error);
-    try {
-        const encoded = Schema.encodeUnknownSync(ApiErrorResponse)(
-            ApiErrorResponse.make({
-                error: { code: safe.code, message: safe.message },
-            }),
-        );
-        return new Response(JSON.stringify(encoded), {
-            status: safe.status,
-            headers: responseHeaders(),
-        });
-    } catch {
-        return new Response(
-            '{"error":{"code":"internal_server_error","message":"Internal server error"}}',
-            { status: 500, headers: responseHeaders() },
-        );
-    }
-};
-
-const runRoute = (
-    request: Request,
-    program: Effect.Effect<Response, unknown>,
-): Promise<Response> =>
-    Effect.runPromise(
-        program.pipe(
-            Effect.catchCause((cause) =>
-                recoverHttpCause(cause, apiErrorResponse),
-            ),
-        ),
-        { signal: request.signal },
-    );
-
-const jsonResponse = (
-    schema: Schema.ConstraintCodec<unknown>,
-    value: unknown,
-): Effect.Effect<Response, unknown> =>
-    Schema.decodeUnknownEffect(schema)(value).pipe(
-        Effect.flatMap((decoded) =>
-            Schema.encodeUnknownEffect(schema)(decoded),
-        ),
-        Effect.map(
-            (encoded) =>
-                new Response(JSON.stringify(encoded), {
-                    status: 200,
-                    headers: responseHeaders(),
-                }),
-        ),
-    );
-
-const decodeJson = <S extends Schema.ConstraintDecoder<unknown>>(
-    request: Request,
-    schema: S,
-): Effect.Effect<S['Type'], ReaderValidationError | RequestBodyError> =>
-    readBoundedJsonBody(request, MAX_JSON_BODY_BYTES).pipe(
-        Effect.mapError((error) =>
-            isRequestBodyTooLarge(error) ? error : new ReaderValidationError(),
-        ),
-        Effect.flatMap((body) =>
-            Schema.decodeUnknownEffect(schema, {
-                onExcessProperty: 'error',
-            })(body).pipe(Effect.mapError(() => new ReaderValidationError())),
-        ),
+export const readerServices = (env: Env) =>
+    Reader.layer({ proxyImages: env.IMAGES_ENABLED === 'true' }).pipe(
+        Layer.provideMerge(requestLayer(env)),
     );
 
 const parsePositiveInt = (
     value: string | null,
     maximum: number,
-): Effect.Effect<number, ReaderValidationError> => {
+): Effect.Effect<number, ValidationError> => {
     if (value === null || !/^[1-9]\d*$/.test(value)) {
-        return Effect.fail(new ReaderValidationError());
+        return Effect.fail(new ValidationError());
     }
     const parsed = Number(value);
     return Number.isSafeInteger(parsed) && parsed <= maximum
         ? Effect.succeed(parsed)
-        : Effect.fail(new ReaderValidationError());
+        : Effect.fail(new ValidationError());
 };
-
-const decodePathId = (value: string | undefined) =>
-    value === undefined
-        ? Effect.fail(new ReaderValidationError())
-        : parsePositiveInt(value, Number.MAX_SAFE_INTEGER);
 
 export const parseReaderEntryQuery = (
     request: Request,
-): Effect.Effect<ReaderEntryQuery, ReaderValidationError> =>
+): Effect.Effect<ReaderEntryQuery, ValidationError> =>
     Effect.gen(function* () {
         const search = new URL(request.url).searchParams;
         for (const key of search.keys()) {
             if (!allowedQueryKeys.has(key) || search.getAll(key).length !== 1) {
-                return yield* Effect.fail(new ReaderValidationError());
+                return yield* new ValidationError();
             }
         }
 
         const feedValue = search.get('feed_id');
         const categoryValue = search.get('category_id');
         if (feedValue !== null && categoryValue !== null) {
-            return yield* Effect.fail(new ReaderValidationError());
+            return yield* new ValidationError();
         }
 
         let scope: ReaderEntryScope = { type: 'all' };
@@ -271,28 +97,26 @@ export const parseReaderEntryQuery = (
             filter !== 'read' &&
             filter !== 'favorites'
         ) {
-            return yield* Effect.fail(new ReaderValidationError());
+            return yield* new ValidationError();
         }
 
         const orderBy = search.get('order_by') ?? 'published_at';
         if (orderBy !== 'published_at' && orderBy !== 'created_at') {
-            return yield* Effect.fail(new ReaderValidationError());
+            return yield* new ValidationError();
         }
 
         const cursorValue = search.get('cursor');
         let cursor: ReaderEntryQuery['cursor'] = null;
         if (cursorValue !== null) {
             const match = CURSOR_PATTERN.exec(cursorValue);
-            if (match === null) {
-                return yield* Effect.fail(new ReaderValidationError());
-            }
+            if (match === null) return yield* new ValidationError();
             const orderValue = Number(match[1]);
             const id = Number(match[2]);
             if (
                 !Number.isSafeInteger(orderValue) ||
                 !Number.isSafeInteger(id)
             ) {
-                return yield* Effect.fail(new ReaderValidationError());
+                return yield* new ValidationError();
             }
             cursor = { orderValue, id };
         }
@@ -309,9 +133,7 @@ export const parseReaderEntryQuery = (
         if (createdFromValue === null) {
             return { scope, filter, orderBy, cursor, pageSize };
         }
-        if (orderBy !== 'created_at') {
-            return yield* Effect.fail(new ReaderValidationError());
-        }
+        if (orderBy !== 'created_at') return yield* new ValidationError();
         const createdFrom = yield* parsePositiveInt(
             createdFromValue,
             Number.MAX_SAFE_INTEGER,
@@ -326,291 +148,134 @@ export const parseReaderEntryQuery = (
         };
     });
 
-const sessionToken = (
-    context: Parameters<typeof getCookie>[0],
-    runtime: ReaderRuntime,
-) => getCookie(context, runtime.auth.config.sessionCookie.name);
-
-const authenticated = <A, E>(
-    context: Parameters<typeof getCookie>[0],
-    runtime: ReaderRuntime,
-    operation: (session: AuthenticatedSession) => Effect.Effect<A, E>,
-) =>
-    runtime.auth.service
-        .authenticateSession(sessionToken(context, runtime))
-        .pipe(Effect.flatMap(operation));
-
-const authenticatedMutation = <A, E>(
-    context: Parameters<typeof getCookie>[0],
-    runtime: ReaderRuntime,
-    operation: (session: AuthenticatedSession) => Effect.Effect<A, E>,
-) =>
-    authenticated(context, runtime, (session) =>
-        runtime.auth.service
-            .authorizeMutation(session, {
-                method: context.req.raw.method,
-                origin: context.req.raw.headers.get('Origin') ?? undefined,
-                contentType:
-                    context.req.raw.headers.get('Content-Type') ?? undefined,
-                csrfCookieToken: getCookie(
-                    context,
-                    runtime.auth.config.csrfCookie.name,
-                ),
-                csrfHeaderToken:
-                    context.req.raw.headers.get('X-CSRF-Token') ?? undefined,
-            })
-            .pipe(Effect.flatMap(() => operation(session))),
-    );
-
 export const registerReaderRoutes = (
     app: Hono<{ Bindings: Env }>,
     dependencies: ReaderRouteDependencies = {},
 ): Hono<{ Bindings: Env }> => {
-    const runtimeFactory =
-        dependencies.runtimeFactory ?? defaultReaderRuntimeFactory;
-    const runtime = (env: Env) => Effect.suspend(() => runtimeFactory(env));
+    const route = apiRoutes({
+        app,
+        services: dependencies.services ?? readerServices,
+        maxBodyBytes: 16 * 1_024,
+    });
 
-    app.get('/api/categories', (context) =>
-        runRoute(
-            context.req.raw,
-            runtime(context.env).pipe(
-                Effect.flatMap((readerRuntime) =>
-                    authenticated(context, readerRuntime, (session) =>
-                        readerRuntime.service.listCategories(session.user.id),
-                    ),
-                ),
-                Effect.flatMap((body) =>
-                    jsonResponse(ReaderCategoryListResponse, body),
-                ),
-            ),
-        ),
+    route.get(
+        '/api/categories',
+        { response: ReaderCategoryListResponse },
+        ({ session }) =>
+            Reader.use((reader) => reader.listCategories(session.user.id)),
     );
 
-    app.get('/api/subscriptions', (context) =>
-        runRoute(
-            context.req.raw,
-            runtime(context.env).pipe(
-                Effect.flatMap((readerRuntime) =>
-                    authenticated(context, readerRuntime, (session) =>
-                        readerRuntime.service.listSubscriptions(
-                            session.user.id,
-                        ),
-                    ),
-                ),
-                Effect.flatMap((body) =>
-                    jsonResponse(ReaderSubscriptionListResponse, body),
-                ),
-            ),
-        ),
+    route.get(
+        '/api/subscriptions',
+        { response: ReaderSubscriptionListResponse },
+        ({ session }) =>
+            Reader.use((reader) => reader.listSubscriptions(session.user.id)),
     );
 
-    app.get('/api/entries/counts', (context) =>
-        runRoute(
-            context.req.raw,
-            runtime(context.env).pipe(
-                Effect.flatMap((readerRuntime) =>
-                    authenticated(context, readerRuntime, (session) =>
-                        readerRuntime.service.getCounts(session.user.id),
-                    ),
-                ),
-                Effect.flatMap((body) =>
-                    jsonResponse(ReaderCountsResponse, body),
-                ),
-            ),
-        ),
+    route.get(
+        '/api/entries/counts',
+        { response: ReaderCountsResponse },
+        ({ session }) =>
+            Reader.use((reader) => reader.getCounts(session.user.id)),
     );
 
-    app.get('/api/entries', (context) =>
-        runRoute(
-            context.req.raw,
-            runtime(context.env).pipe(
-                Effect.flatMap((readerRuntime) =>
-                    authenticated(context, readerRuntime, (session) =>
-                        parseReaderEntryQuery(context.req.raw).pipe(
-                            Effect.flatMap((query) =>
-                                readerRuntime.service.listEntryPage(
-                                    session.user.id,
-                                    query,
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-                Effect.flatMap((body) =>
-                    jsonResponse(ReaderEntryListResponse, body),
-                ),
-            ),
-        ),
+    route.get(
+        '/api/entries',
+        { response: ReaderEntryListResponse },
+        ({ request, session }) =>
+            Effect.gen(function* () {
+                const query = yield* parseReaderEntryQuery(request);
+                const reader = yield* Reader;
+                return yield* reader.listEntryPage(session.user.id, query);
+            }),
     );
 
-    app.get('/api/entries/:id', (context) =>
-        runRoute(
-            context.req.raw,
-            runtime(context.env).pipe(
-                Effect.flatMap((readerRuntime) =>
-                    authenticated(context, readerRuntime, (session) =>
-                        decodePathId(context.req.param('id')).pipe(
-                            Effect.flatMap((entryId) =>
-                                readerRuntime.service.findEntry(
-                                    session.user.id,
-                                    entryId,
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-                Effect.flatMap((body) => jsonResponse(ReaderEntryDetail, body)),
-            ),
-        ),
+    route.get(
+        '/api/entries/:id',
+        { ids: ['id'], response: ReaderEntryDetail },
+        ({ session, ids }) =>
+            Reader.use((reader) => reader.findEntry(session.user.id, ids.id)),
     );
 
-    const desiredMutation = <S extends Schema.ConstraintDecoder<unknown>>(
-        context: Parameters<typeof getCookie>[0],
-        schema: S,
-        operation: (
-            service: ReaderService,
-            userId: number,
-            entryId: number,
-            body: S['Type'],
-        ) => Effect.Effect<unknown, unknown>,
-    ) =>
-        runtime(context.env).pipe(
-            Effect.flatMap((readerRuntime) =>
-                authenticatedMutation(context, readerRuntime, (session) =>
-                    decodePathId(context.req.param('id')).pipe(
-                        Effect.bindTo('entryId'),
-                        Effect.bind('body', () =>
-                            decodeJson(context.req.raw, schema),
-                        ),
-                        Effect.flatMap(({ entryId, body }) =>
-                            operation(
-                                readerRuntime.service,
-                                session.user.id,
-                                entryId,
-                                body,
-                            ),
-                        ),
-                    ),
-                ),
+    route.put(
+        '/api/entries/:id/read',
+        {
+            ids: ['id'],
+            body: DesiredReadRequest,
+            response: ReaderInteractionResponse,
+        },
+        ({ session, ids, body }) =>
+            Reader.use((reader) =>
+                reader.setRead(session.user.id, ids.id, body.read),
             ),
-            Effect.flatMap((body) =>
-                jsonResponse(ReaderInteractionResponse, body),
-            ),
-        );
-
-    app.put('/api/entries/:id/read', (context) =>
-        runRoute(
-            context.req.raw,
-            desiredMutation(
-                context,
-                DesiredReadRequest,
-                (service, userId, entryId, body) =>
-                    service.setRead(userId, entryId, body.read),
-            ),
-        ),
     );
 
-    app.put('/api/entries/:id/star', (context) =>
-        runRoute(
-            context.req.raw,
-            desiredMutation(
-                context,
-                DesiredStarRequest,
-                (service, userId, entryId, body) =>
-                    service.setStarred(userId, entryId, body.starred),
+    route.put(
+        '/api/entries/:id/star',
+        {
+            ids: ['id'],
+            body: DesiredStarRequest,
+            response: ReaderInteractionResponse,
+        },
+        ({ session, ids, body }) =>
+            Reader.use((reader) =>
+                reader.setStarred(session.user.id, ids.id, body.starred),
             ),
-        ),
     );
 
-    app.put('/api/entries/:id/archive', (context) =>
-        runRoute(
-            context.req.raw,
-            desiredMutation(
-                context,
-                DesiredArchiveRequest,
-                (service, userId, entryId, body) =>
-                    service.setArchived(userId, entryId, body.archived),
+    route.put(
+        '/api/entries/:id/archive',
+        {
+            ids: ['id'],
+            body: DesiredArchiveRequest,
+            response: ReaderInteractionResponse,
+        },
+        ({ session, ids, body }) =>
+            Reader.use((reader) =>
+                reader.setArchived(session.user.id, ids.id, body.archived),
             ),
-        ),
     );
 
-    app.put('/api/subscriptions/:feedId/read-through', (context) =>
-        runRoute(
-            context.req.raw,
-            runtime(context.env).pipe(
-                Effect.flatMap((readerRuntime) =>
-                    authenticatedMutation(context, readerRuntime, (session) =>
-                        decodePathId(context.req.param('feedId')).pipe(
-                            Effect.bindTo('feedId'),
-                            Effect.bind('body', () =>
-                                decodeJson(context.req.raw, EmptyJsonObject),
-                            ),
-                            Effect.flatMap(({ feedId }) =>
-                                readerRuntime.service.advanceReadThrough(
-                                    session.user.id,
-                                    feedId,
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-                Effect.flatMap((body) =>
-                    jsonResponse(ReaderReadThroughResponse, body),
-                ),
+    route.put(
+        '/api/subscriptions/:feedId/read-through',
+        {
+            ids: ['feedId'],
+            body: EmptyJsonObject,
+            response: ReaderReadThroughResponse,
+        },
+        ({ session, ids }) =>
+            Reader.use((reader) =>
+                reader.advanceReadThrough(session.user.id, ids.feedId),
             ),
-        ),
     );
 
     // Marks every feed of a category, or of the library, as read in one
     // request instead of one request per feed.
-    const scopeReadThrough = (
-        context: Parameters<typeof getCookie>[0],
-        scope: (
-            context: Parameters<typeof getCookie>[0],
-        ) => Effect.Effect<
-            | { readonly type: 'all' }
-            | { readonly type: 'category'; readonly id: number },
-            ReaderValidationError
-        >,
-    ) =>
-        runRoute(
-            context.req.raw,
-            runtime(context.env).pipe(
-                Effect.flatMap((readerRuntime) =>
-                    authenticatedMutation(context, readerRuntime, (session) =>
-                        scope(context).pipe(
-                            Effect.tap(() =>
-                                decodeJson(context.req.raw, EmptyJsonObject),
-                            ),
-                            Effect.flatMap((resolved) =>
-                                readerRuntime.service.advanceReadThroughScope(
-                                    session.user.id,
-                                    resolved,
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-                Effect.flatMap((subscriptions) =>
-                    jsonResponse(ReaderReadThroughListResponse, {
-                        subscriptions,
-                    }),
-                ),
-            ),
-        );
-
-    app.put('/api/categories/:categoryId/read-through', (context) =>
-        scopeReadThrough(context, (current) =>
-            decodePathId(current.req.param('categoryId')).pipe(
-                Effect.map((id) => ({ type: 'category' as const, id })),
-            ),
-        ),
+    route.put(
+        '/api/categories/:categoryId/read-through',
+        {
+            ids: ['categoryId'],
+            body: EmptyJsonObject,
+            response: ReaderReadThroughListResponse,
+        },
+        ({ session, ids }) =>
+            Reader.use((reader) =>
+                reader.advanceReadThroughScope(session.user.id, {
+                    type: 'category',
+                    id: ids.categoryId,
+                }),
+            ).pipe(Effect.map((subscriptions) => ({ subscriptions }))),
     );
 
-    app.put('/api/subscriptions/read-through', (context) =>
-        scopeReadThrough(context, () =>
-            Effect.succeed({ type: 'all' as const }),
-        ),
+    route.put(
+        '/api/subscriptions/read-through',
+        { body: EmptyJsonObject, response: ReaderReadThroughListResponse },
+        ({ session }) =>
+            Reader.use((reader) =>
+                reader.advanceReadThroughScope(session.user.id, {
+                    type: 'all',
+                }),
+            ).pipe(Effect.map((subscriptions) => ({ subscriptions }))),
     );
 
     return app;

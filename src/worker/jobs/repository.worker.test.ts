@@ -5,8 +5,9 @@ import { describe, expect, it } from 'vitest';
 import { makeCompatibilityRepository } from '../compat/repository';
 import { makeD1 } from '../infrastructure/d1';
 import { OPML_IMPORT_JOB_KIND, OPML_IMPORT_TOPIC } from '../opml/types';
-import { makeReaderRepository } from '../reader/repository';
+import { Reader } from '../reader/service';
 import { makeSubscriptionRepository } from '../subscriptions/repository';
+import { atTime, buildService } from '../test/services';
 import { RefreshLeaseLostError } from './errors';
 import { makeJobOrchestrator } from './orchestration';
 import { makeJobRepository } from './repository';
@@ -20,6 +21,7 @@ import {
 
 const d1 = makeD1(env.DB);
 const repository = makeJobRepository(d1);
+const reader = buildService(Reader.make({ proxyImages: true }));
 const bytes = (value: number, length = 32) =>
     new Uint8Array(length).fill(value % 255 || 1);
 const allEntryFields = {
@@ -431,9 +433,7 @@ describe('durable feed refresh jobs', () => {
         };
 
         const firstEntryId = await commitEntry(315_100, 'first', now);
-        await run(
-            makeReaderRepository(d1).advanceReadThrough(userId, feedId, now),
-        );
+        await run(atTime(now)(reader.advanceReadThrough(userId, feedId)));
         const lateOldEntryId = await commitEntry(
             315_200,
             'late-old',
@@ -443,7 +443,7 @@ describe('durable feed refresh jobs', () => {
 
         await expect(
             run(
-                makeReaderRepository(d1).listEntries(userId, {
+                reader.listEntries(userId, {
                     scope: { type: 'feed', id: feedId },
                     filter: 'unread',
                     orderBy: 'published_at',

@@ -11,6 +11,7 @@ import { getCookie } from 'hono/cookie';
 import { generateSafeId } from '../auth/crypto';
 import { type AuthRuntime, makeDefaultAuthRuntime } from '../auth/routes';
 import type { AuthenticatedSession } from '../auth/service';
+import { Database } from '../db/database';
 import {
     fullContentRateLimit,
     makeFullContentServiceForEnv,
@@ -23,8 +24,7 @@ import {
 } from '../http/request-body';
 import { makeD1 } from '../infrastructure/d1';
 import { safeErrorClass } from '../observability';
-import { makeReaderRepository } from '../reader/repository';
-import { makeReaderService } from '../reader/service';
+import { Reader } from '../reader/service';
 import { defaultSubscriptionRuntimeFactory } from '../subscriptions/routes';
 import { handleAuthorizeGet, handleAuthorizePost } from './authorize';
 import { McpNotFound, McpValidationError } from './errors';
@@ -84,17 +84,17 @@ export const defaultMcpToolServices: McpToolServicesFactory = (env) =>
         fullContent: makeFullContentServiceForEnv(env, {
             proxyImages: false,
         }).pipe(Effect.orElseSucceed(() => null)),
+        // Proxied image URLs are relative to Larafeed and need a session, so
+        // MCP clients get the publisher's URLs.
+        reader: Reader.make({ proxyImages: false }).pipe(
+            Effect.provide(Database.layer(env.DB)),
+        ),
     }).pipe(
-        Effect.map(({ subscriptions, fullContent }) => {
+        Effect.map(({ subscriptions, fullContent, reader }) => {
             const d1 = makeD1(env.DB);
             const repository = makeMcpRepository(d1);
             return {
-                reader: makeReaderService({
-                    repository: makeReaderRepository(d1),
-                    // Proxied image URLs are relative to Larafeed and need a
-                    // session, so MCP clients get the publisher's URLs.
-                    proxyImages: false,
-                }),
+                reader,
                 subscriptions: subscriptions.service,
                 limitFeedAdd: subscriptions.limitFeedAdd,
                 fullContent,

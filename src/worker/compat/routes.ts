@@ -143,10 +143,10 @@ const googleFailure = (
             return text('Error=RateLimited\n', 429);
         case 'AuthStorageError':
         case 'CompatibilityStorageError':
-        case 'ReaderStorageError':
+        case 'StorageError':
         case 'SubscriptionStorageError':
             return text('Error=ServiceUnavailable\n', 503);
-        case 'ReaderNotFound':
+        case 'NotFound':
             return text('OK');
         default:
             return text('Error=InternalServerError\n', 500);
@@ -182,9 +182,9 @@ const feverFailure = (error: unknown): Response => {
             return json({ api_version: 3, auth: 1 }, 429);
         case 'AuthStorageError':
         case 'CompatibilityStorageError':
-        case 'ReaderStorageError':
+        case 'StorageError':
             return json({ api_version: 3, auth: 0 }, 503);
-        case 'ReaderNotFound':
+        case 'NotFound':
             return json({ api_version: 3, auth: 1 });
         default:
             return json({ api_version: 3, auth: 0 }, 500);

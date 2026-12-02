@@ -2,10 +2,7 @@ import { Effect, Schema } from 'effect';
 
 import type { D1, D1OperationError, D1Statement } from '../infrastructure/d1';
 import { subscriptionCountsSql } from '../reader/counts';
-import {
-    makeReaderRepository,
-    type ReaderRepository,
-} from '../reader/repository';
+import { makeLegacyWrites } from '../reader/legacy-writes';
 import {
     CompatibilityInvariantError,
     CompatibilityStorageError,
@@ -157,11 +154,13 @@ export interface CompatibilityRepository {
         FeverItemPage,
         CompatibilityStorageError | CompatibilityInvariantError
     >;
-    readonly setRead: ReaderRepository['setRead'];
-    readonly setStarred: ReaderRepository['setStarred'];
-    readonly setReadMany: ReaderRepository['setReadMany'];
-    readonly setStarredMany: ReaderRepository['setStarredMany'];
+    readonly setRead: LegacyWrites['setRead'];
+    readonly setStarred: LegacyWrites['setStarred'];
+    readonly setReadMany: LegacyWrites['setReadMany'];
+    readonly setStarredMany: LegacyWrites['setStarredMany'];
 }
+
+type LegacyWrites = ReturnType<typeof makeLegacyWrites>;
 
 const effectiveRead = `CASE
     WHEN ei.read_override IS NOT NULL THEN ei.read_override
@@ -308,7 +307,7 @@ const entryFromRow = (row: typeof EntryRow.Type): CompatibilityEntry => ({
 export const makeCompatibilityRepository = (
     d1: D1,
 ): CompatibilityRepository => {
-    const reader = makeReaderRepository(d1);
+    const reader = makeLegacyWrites(d1);
 
     return {
         getProfile: (userId) =>
