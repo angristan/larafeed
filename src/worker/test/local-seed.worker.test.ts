@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { buildSeedPlan, DAY } from '../../../scripts/seed/plan';
 import { seedStatements } from '../../../scripts/seed/sql';
+import { createApp } from '../app';
 import { makeAuthRepository } from '../auth/repository';
 import { makeChartRepository } from '../charts/repository';
 import { makeD1 } from '../infrastructure/d1';
@@ -69,6 +70,42 @@ describe('local development seed', () => {
         expect(
             subscriptions.filter((row) => row.lastSuccessfulRefreshAt === null),
         ).toHaveLength(5);
+    });
+
+    it('serves a favicon for every fabricated feed', async () => {
+        const { subscriptions } = await Effect.runPromise(
+            makeSubscriptionRepository(d1).listManagement(USER_ID),
+        );
+        const realUrls = new Set(plan.realFeedUrls.values());
+        const assets = new Map(
+            plan.faviconAssets.map((asset) => [asset.hash, asset.svg]),
+        );
+        for (const subscription of subscriptions) {
+            if (realUrls.has(subscription.feedUrl)) {
+                expect(subscription.faviconUrl).toBeNull();
+                continue;
+            }
+            const hash =
+                /^\/api\/public\/favicons\/v1\/([a-f0-9]{64})\.png$/u.exec(
+                    subscription.faviconUrl ?? '',
+                )?.[1];
+            expect(hash, subscription.feedName).toBeDefined();
+            const response = await createApp().request(
+                `https://larafeedcf.stanislas.cloud${subscription.faviconUrl}`,
+                {},
+                env,
+            );
+            expect(response.status, subscription.feedName).toBe(200);
+            expect(response.headers.get('content-type')).toBe('image/svg+xml');
+            expect(new Uint8Array(await response.arrayBuffer())).toEqual(
+                assets.get(hash ?? ''),
+            );
+        }
+        // The second run replaced the first run's rows instead of adding.
+        const stored = await env.DB.prepare(
+            'SELECT COUNT(*) AS count FROM favicon_svg_assets',
+        ).first<{ count: number }>();
+        expect(stored?.count).toBe(plan.faviconAssets.length);
     });
 
     it('counts and lists entries', async () => {

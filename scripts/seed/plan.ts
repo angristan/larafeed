@@ -75,6 +75,10 @@ export type FeedRow = {
     name: string;
     feed_url: string;
     site_url: string | null;
+    favicon_url: string | null;
+    feed_favicon_url: string | null;
+    favicon_asset_hash: string | null;
+    favicon_is_dark: number | null;
     favicon_updated_at: number | null;
     etag: string | null;
     last_modified: string | null;
@@ -92,6 +96,12 @@ export type FeedRow = {
     moved_to_url: string | null;
     created_at: number;
     updated_at: number;
+};
+
+export type FaviconSvgAssetRow = {
+    hash: string;
+    svg: Uint8Array;
+    created_at: number;
 };
 
 export type EntryRow = {
@@ -268,6 +278,8 @@ export interface SeedPlan {
     readonly fabricatedFeedUrls: readonly string[];
     readonly categories: readonly CategoryRow[];
     readonly feeds: readonly FeedRow[];
+    /** Favicons of the fabricated feeds, one per feed. */
+    readonly faviconAssets: readonly FaviconSvgAssetRow[];
     /** Real feeds by ID. Their rows are skipped when the URL exists. */
     readonly realFeedUrls: ReadonlyMap<number, string>;
     readonly entries: readonly EntryRow[];
@@ -406,6 +418,63 @@ const slugify = (title: string): string =>
         .replace(/^-|-$/gu, '');
 
 const isFabricated = (feed: SeedFeed): boolean => feed.scenario.kind !== 'real';
+
+// --- Favicons ----------------------------------------------------------------
+
+const NO_FAVICON = {
+    favicon_url: null,
+    feed_favicon_url: null,
+    favicon_asset_hash: null,
+    favicon_is_dark: null,
+    favicon_updated_at: null,
+} as const;
+
+/** Muted color from the slug: fixed saturation and lightness, varied hue. */
+const faviconColor = (slug: string): string => {
+    const hue = hashString(slug) % 360;
+    const saturation = 0.32;
+    const lightness = 0.42;
+    const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
+    const channel = (offset: number) => {
+        const k = (offset + hue / 30) % 12;
+        const value =
+            lightness - (chroma / 2) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+        return Math.round(value * 255)
+            .toString(16)
+            .padStart(2, '0');
+    };
+    return `#${channel(0)}${channel(8)}${channel(4)}`;
+};
+
+/** "The Query Planner" gives "QP", "Borrowed Time" gives "BT". */
+const faviconInitials = (name: string): string => {
+    const words = name
+        .split(/\s+/u)
+        .filter((word) => /^[A-Za-z0-9]/u.test(word) && word !== 'The');
+    return words
+        .slice(0, 2)
+        .map((word) => word.charAt(0).toUpperCase())
+        .join('');
+};
+
+/**
+ * A 32×32 rounded square with the feed's initials. The markup is written
+ * exactly as the app's SVG sanitizer prints it (src/worker/favicons/svg.ts):
+ * the public favicon route re-sanitizes stored bytes and refuses any
+ * difference. The tests check this.
+ */
+export const faviconSvg = (feed: SeedFeed): string => {
+    const initials = faviconInitials(feed.name);
+    const single = initials.length === 1;
+    return [
+        '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">',
+        `<rect width="32" height="32" rx="7" fill="${faviconColor(feed.slug)}"/>`,
+        `<text x="16" y="${single ? 22 : 21}" fill="#ffffff"`,
+        ' font-family="system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif"',
+        ` font-size="${single ? 18 : 14}" font-weight="600" text-anchor="middle">${initials}</text>`,
+        '</svg>',
+    ].join('');
+};
 
 // --- Articles ---------------------------------------------------------------
 
@@ -692,6 +761,26 @@ export const buildSeedPlan = (input: SeedInput): SeedPlan => {
     const drafts: DraftEntry[] = [];
     const subscribedAtByFeed = new Map<number, number>();
     const feedIdOf = (index: number) => input.feedIdBase + index;
+    const faviconAssets: FaviconSvgAssetRow[] = [];
+    const addFavicon = (feed: SeedFeed, updatedAt: number) => {
+        const svg = faviconSvg(feed);
+        const hash = Buffer.from(sha256(svg)).toString('hex');
+        if (!faviconAssets.some((asset) => asset.hash === hash)) {
+            faviconAssets.push({
+                hash,
+                svg: new TextEncoder().encode(svg),
+                created_at: updatedAt,
+            });
+        }
+        return {
+            favicon_url: `${feed.siteUrl}favicon.svg`,
+            feed_favicon_url: null,
+            favicon_asset_hash: hash,
+            // The app only measures darkness for PNG favicons.
+            favicon_is_dark: null,
+            favicon_updated_at: updatedAt,
+        };
+    };
 
     FEEDS.forEach((feed, feedIndex) => {
         const id = feedIdOf(feedIndex);
@@ -712,8 +801,11 @@ export const buildSeedPlan = (input: SeedInput): SeedPlan => {
                 name: feed.name,
                 feed_url: feed.feedUrl,
                 site_url: feed.siteUrl,
-                favicon_updated_at:
-                    scenario.kind === 'real' ? null : anchor - DAY,
+                // Real feeds get their favicon from the favicon refresh job,
+                // which picks feeds whose favicon_updated_at is NULL first.
+                ...(scenario.kind === 'real'
+                    ? NO_FAVICON
+                    : addFavicon(feed, createdAt + MINUTE)),
                 etag: null,
                 last_modified: null,
                 is_gone: 0,
@@ -890,7 +982,7 @@ export const buildSeedPlan = (input: SeedInput): SeedPlan => {
             name: feed.name,
             feed_url: feed.feedUrl,
             site_url: feed.siteUrl,
-            favicon_updated_at: anchor - 2 * DAY,
+            ...addFavicon(feed, anchor - 2 * DAY),
             etag:
                 feed.etag === true
                     ? `W/"${hashString(`${feed.slug}:${lastChange?.at ?? 0}`).toString(16)}"`
@@ -1359,6 +1451,7 @@ export const buildSeedPlan = (input: SeedInput): SeedPlan => {
         fabricatedFeedUrls,
         categories,
         feeds,
+        faviconAssets,
         realFeedUrls,
         entries,
         entryContents,

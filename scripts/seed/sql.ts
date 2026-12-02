@@ -64,6 +64,7 @@ const list = (values: readonly SqlValue[]): string =>
 export const resetStatements = (
     userId: number,
     fabricatedFeedUrls: readonly string[],
+    faviconHashes: readonly string[],
 ): string[] => {
     const user = sqlValue(userId);
     return [
@@ -80,6 +81,10 @@ export const resetStatements = (
                 AND NOT EXISTS (
                     SELECT 1 FROM feed_subscriptions other
                     WHERE other.feed_id = feeds.id AND other.user_id <> ${user}))`,
+        // Favicons the seed stores, once no remaining feed uses them.
+        `DELETE FROM favicon_svg_assets WHERE hash IN (${list(faviconHashes)})
+            AND NOT EXISTS (
+                SELECT 1 FROM feeds WHERE feeds.favicon_asset_hash = favicon_svg_assets.hash)`,
         // Refresh and favicon jobs of deleted feeds; outbox rows cascade.
         `DELETE FROM jobs WHERE kind IN ('feed_refresh', 'favicon_refresh')
             AND NOT EXISTS (
@@ -126,9 +131,23 @@ export const seedStatements = (plan: SeedPlan): string[] => {
     });
 
     return [
-        ...resetStatements(userId, plan.fabricatedFeedUrls),
+        ...resetStatements(
+            userId,
+            plan.fabricatedFeedUrls,
+            plan.faviconAssets.map((asset) => asset.hash),
+        ),
+        ...insertStatements(
+            'favicon_svg_assets',
+            plan.faviconAssets,
+            '\nON CONFLICT(hash) DO NOTHING',
+        ),
         ...insertStatements('feeds', fabricatedFeeds),
         ...insertStatements('feeds', realFeeds, '\nON CONFLICT DO NOTHING'),
+        // A real feed another user follows keeps its row. Without a stored
+        // favicon, make it due for the favicon refresh job.
+        `UPDATE feeds SET favicon_updated_at = NULL
+            WHERE feed_url IN (${list([...plan.realFeedUrls.values()])})
+              AND favicon_asset_hash IS NULL`,
         ...insertStatements('entries', plan.entries),
         ...insertStatements('entry_contents', plan.entryContents),
         // The scheduled indexer would add these rows later. Adding them now

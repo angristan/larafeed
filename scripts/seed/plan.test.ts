@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
+import { feedFaviconUrl } from '../../src/worker/favicons/assets';
+import { sanitizeSvg } from '../../src/worker/favicons/svg';
 import { parseSeedOptions } from '../seed-local';
 import {
     buildSeedPlan,
@@ -244,6 +247,40 @@ describe('local development seed', () => {
                 if (value !== null) expect(value).toBeLessThan(INPUT.anchor);
             }
         }
+    });
+
+    it('gives every fabricated feed a favicon the app can serve', async () => {
+        const assets = new Map(
+            plan.faviconAssets.map((row) => [row.hash, row]),
+        );
+        for (const feed of plan.feeds) {
+            if (plan.realFeedUrls.has(feed.id)) {
+                // Left to the favicon refresh job, which takes NULL first.
+                expect(feed.favicon_asset_hash).toBeNull();
+                expect(feed.favicon_updated_at).toBeNull();
+                continue;
+            }
+            const asset = assets.get(feed.favicon_asset_hash ?? '');
+            expect(asset, feed.name).toBeDefined();
+            if (asset === undefined) continue;
+            expect(createHash('sha256').update(asset.svg).digest('hex')).toBe(
+                asset.hash,
+            );
+            expect(asset.svg.byteLength).toBeLessThan(4_096);
+            // The public route re-sanitizes stored SVGs and serves them only
+            // when the result is byte-for-byte identical.
+            expect(await sanitizeSvg(asset.svg)).toEqual(asset.svg);
+            expect(
+                feedFaviconUrl({
+                    feedId: feed.id,
+                    upstreamUrl: feed.favicon_url,
+                    assetHash: feed.favicon_asset_hash,
+                }),
+            ).toBe(`/api/public/favicons/v1/${asset.hash}.png`);
+        }
+        expect(plan.faviconAssets).toHaveLength(
+            plan.feeds.length - plan.realFeedUrls.size,
+        );
     });
 
     it('writes readable articles', () => {

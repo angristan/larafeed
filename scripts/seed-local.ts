@@ -219,14 +219,16 @@ const main = (): void => {
     ).length;
     console.log(`Done.
   ${plan.feeds.length} feeds in ${plan.categories.length} categories (${failing} failing, ${plan.feeds.filter((feed) => feed.is_gone === 1).length} gone, ${plan.realFeedUrls.size} real feeds not fetched yet)
-  ${plan.entries.length} entries, ${plan.interactions.length} interaction rows, ${plan.feedRefreshes.length} refresh history rows
+  ${plan.entries.length} entries, ${plan.interactions.length} interaction rows, ${plan.feedRefreshes.length} refresh history rows, ${plan.faviconAssets.length} SVG favicons
   App tokens (Google Reader and Fever clients, user ${target.user.username}):
 ${plan.appTokenSecrets.map(({ name, token }) => `    ${name}: ${token}`).join('\n')}
 
-Real feeds are due now, but local dev does not run the cron by itself.
-With \`bun run dev\` running, fetch them with:
+Real feeds and their favicons are due now, but local dev does not run the
+cron by itself. With \`bun run dev\` running, one cron run queues both:
   curl 'http://localhost:5173/cdn-cgi/handler/scheduled?cron=*/10+*+*+*+*'
-or use "Refresh feed" on the subscriptions page.`);
+Or use "Refresh feed" on the subscriptions page and "Refresh favicon" in the
+reader sidebar. Both need the local Queue names from .dev.vars.local.example;
+favicon refresh also needs FAVICON_REFRESH_ENABLED and IMAGES_ENABLED.`);
 };
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
