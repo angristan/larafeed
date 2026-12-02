@@ -160,8 +160,10 @@ describe('ReaderSidebar', () => {
 
         expect(currentLinks).toHaveLength(1);
         expect(currentLinks[0]).toContain('Cloudflare Blog');
-        // The orange dot is not the only sign of a failing feed.
-        expect(currentLinks[0]).toContain('last refresh failed');
+        // A failing feed says so in text under its name.
+        expect(currentLinks[0]).toContain(
+            'Refresh failing: Refresh failed · never updated',
+        );
     });
 
     it('links to every entry and marks the current filter', () => {
