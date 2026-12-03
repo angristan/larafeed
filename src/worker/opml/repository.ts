@@ -11,7 +11,6 @@ import {
     ne,
     notExists,
     notInArray,
-    type Placeholder,
     type SQL,
     sql,
 } from 'drizzle-orm';
@@ -22,8 +21,6 @@ import { Database, insertRow, NULL, statement, value } from '../db/database';
 import {
     chartDailyRefreshes,
     entries,
-    entryContents,
-    entryIdSequence,
     feedIdSequence,
     feedRefreshes,
     feedSubscriptions,
@@ -35,8 +32,12 @@ import {
     subscriptionCategories,
 } from '../db/schema';
 import { InvariantError } from '../errors';
-import { MAX_CONTENT_BYTES } from '../feeds/sanitize';
 import type { ProcessedRefreshEntry } from '../jobs';
+import {
+    isFirstRefresh,
+    makeFirstRefreshEntries,
+    newFeedRow,
+} from '../subscriptions/first-refresh';
 import { OpmlLeaseLostError } from './errors';
 import {
     MAX_FLATTENED_CATEGORY_LENGTH,
@@ -68,7 +69,6 @@ const i = alias(opmlImportItems, 'i');
 const j = alias(jobs, 'j');
 const o = alias(outboxMessages, 'o');
 const e = alias(entries, 'e');
-const history = alias(feedRefreshes, 'history');
 const prior = alias(feedRefreshes, 'prior');
 
 const one = sql`1`;
@@ -914,139 +914,7 @@ const make = Effect.gen(function* () {
         }
     });
 
-    // The writes after the feed insert apply only when this item created
-    // the feed's first refresh: its history row, without a job.
-    const firstRefresh = (
-        historyId: Placeholder | number,
-        feedId: SQLiteColumn,
-    ) =>
-        exists(
-            db
-                .select({ one })
-                .from(history)
-                .where(
-                    and(
-                        eq(history.id, historyId),
-                        eq(history.feedId, feedId),
-                        isNull(history.jobId),
-                    ),
-                ),
-        );
-    const insertEntry = statement(
-        db
-            .insert(entries)
-            .select(
-                db
-                    .select(
-                        insertRow({
-                            id: entryIdSequence.nextId,
-                            feedId: f.id,
-                            deduplicationKey: value(sql.placeholder('key')),
-                            sourceId: value(sql.placeholder('sourceId')),
-                            title: value(sql.placeholder('title')),
-                            url: value(sql.placeholder('url')),
-                            author: value(sql.placeholder('author')),
-                            publishedAt: value(sql.placeholder('publishedAt')),
-                            sourceUpdatedAt: value(
-                                sql.placeholder('sourceUpdatedAt'),
-                            ),
-                            contentStatus: value(
-                                sql.placeholder('contentStatus'),
-                            ),
-                            createdAt: value(sql.placeholder('now')),
-                            updatedAt: value(sql.placeholder('now')),
-                            searchIndexedAt: NULL,
-                        }),
-                    )
-                    .from(entryIdSequence)
-                    .innerJoin(f, eq(f.feedUrl, sql.placeholder('feedUrl')))
-                    .where(
-                        and(
-                            eq(entryIdSequence.singleton, 1),
-                            firstRefresh(sql.placeholder('historyId'), f.id),
-                        ),
-                    ),
-            )
-            .onConflictDoNothing({
-                target: [entries.feedId, entries.deduplicationKey],
-            }),
-    );
-    const insertContent = statement(
-        db
-            .insert(entryContents)
-            .select(
-                db
-                    .select(
-                        insertRow({
-                            entryId: e.id,
-                            contentHtml: value(sql.placeholder('html')),
-                            contentHash: value(sql.placeholder('hash')),
-                            encodedSizeBytes: value(sql.placeholder('size')),
-                            createdAt: value(sql.placeholder('now')),
-                            updatedAt: value(sql.placeholder('now')),
-                        }),
-                    )
-                    .from(e)
-                    .innerJoin(f, eq(f.id, e.feedId))
-                    .where(
-                        and(
-                            eq(f.feedUrl, sql.placeholder('feedUrl')),
-                            eq(e.deduplicationKey, sql.placeholder('key')),
-                            firstRefresh(sql.placeholder('historyId'), f.id),
-                        ),
-                    ),
-            )
-            .onConflictDoNothing({ target: entryContents.entryId }),
-    );
-
-    /** One or two statements per entry of the feed's first refresh. */
-    const entryStatements = (input: {
-        readonly entries: readonly ProcessedRefreshEntry[];
-        readonly feedUrl: string;
-        readonly historyId: number;
-        readonly now: number;
-    }) =>
-        Effect.gen(function* () {
-            const { feedUrl, historyId, now } = input;
-            const statements = [];
-            for (const entry of input.entries) {
-                const key = entry.deduplicationKey;
-                statements.push(
-                    insertEntry({
-                        key,
-                        sourceId: entry.sourceId,
-                        title: entry.title,
-                        url: entry.url,
-                        author: entry.author,
-                        publishedAt: entry.publishedAt,
-                        sourceUpdatedAt: entry.sourceUpdatedAt,
-                        contentStatus: entry.content.type,
-                        now,
-                        feedUrl,
-                        historyId,
-                    }),
-                );
-                if (entry.content.type !== 'stored') continue;
-                const size = new TextEncoder().encode(
-                    entry.content.html,
-                ).byteLength;
-                if (size > MAX_CONTENT_BYTES) {
-                    return yield* invalid('opml.completeItem');
-                }
-                statements.push(
-                    insertContent({
-                        key,
-                        html: entry.content.html,
-                        hash: entry.content.hash,
-                        size,
-                        now,
-                        feedUrl,
-                        historyId,
-                    }),
-                );
-            }
-            return statements;
-        });
+    const firstRefreshEntries = makeFirstRefreshEntries(db);
 
     /**
      * Subscribes the item's user to its discovered feed, in one batch that
@@ -1087,7 +955,10 @@ const make = Effect.gen(function* () {
             eq(c.userId, claim.userId),
             sql`${c.name} = ${input.categoryName} COLLATE NOCASE`,
         );
-        const newEntries = yield* entryStatements({ ...input, now });
+        const newEntries = yield* firstRefreshEntries(operation, {
+            ...input,
+            now,
+        });
         // A new site or feed icon URL makes the favicon job look again.
         const faviconSourceChanged = [
             input.siteUrl === null
@@ -1123,38 +994,11 @@ const make = Effect.gen(function* () {
                 .select(
                     db
                         .select(
-                            insertRow({
-                                id: feedIdSequence.nextId,
-                                name: value(input.feedName),
-                                feedUrl: value(feedUrl),
-                                siteUrl: value(input.siteUrl),
-                                faviconUrl: value(input.faviconUrl),
-                                faviconIsDark: NULL,
-                                faviconUpdatedAt: NULL,
-                                etag: value(input.etag),
-                                lastModified: value(input.lastModified),
-                                isGone: value(0),
-                                consecutiveFailures: value(0),
-                                lastAttemptAt: NULL,
-                                lastSuccessfulRefreshAt: NULL,
-                                latestEntryAt: NULL,
-                                nextRefreshAt: value(input.nextRefreshAt),
-                                lastErrorClass: NULL,
-                                lastErrorMessage: NULL,
-                                createdAt: value(now),
-                                updatedAt: value(now),
-                                lastFailedRefreshAt: NULL,
-                                consecutiveNotFoundFailures: value(0),
-                                faviconAssetHash: NULL,
-                                consecutiveUnchangedRefreshes:
-                                    value(unchangedRefreshes),
-                                publisherRefreshIntervalMs: value(
-                                    input.publisherRefreshIntervalMs ?? null,
-                                ),
-                                entryWindowTruncated: value(0),
-                                feedFaviconUrl: value(input.faviconUrl),
-                                movedToUrl: NULL,
-                                entryCount: value(0),
+                            newFeedRow({
+                                ...input,
+                                name: input.feedName,
+                                entryCount: input.entries.length,
+                                now,
                             }),
                         )
                         .from(feedIdSequence)
@@ -1247,7 +1091,10 @@ const make = Effect.gen(function* () {
                     updatedAt: now,
                 })
                 .where(
-                    and(eq(f.feedUrl, feedUrl), firstRefresh(historyId, f.id)),
+                    and(
+                        eq(f.feedUrl, feedUrl),
+                        isFirstRefresh(db, historyId, f.id),
+                    ),
                 ),
             db
                 .update(fr)

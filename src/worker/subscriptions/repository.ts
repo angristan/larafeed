@@ -31,7 +31,6 @@ import {
     chartDailyRefreshes,
     entries,
     entryContents,
-    entryIdSequence,
     entryInteractions,
     feedIdSequence,
     feedRefreshes,
@@ -41,9 +40,14 @@ import {
 } from '../db/schema';
 import { InvariantError, NotFound } from '../errors';
 import { feedFaviconUrl } from '../favicons/assets';
-import { MAX_CONTENT_BYTES, type ProcessedRefreshEntry } from '../jobs';
+import type { ProcessedRefreshEntry } from '../jobs';
 import { SubscriptionConflict } from './errors';
 import { parseStoredFilterRules, serializeFilterRules } from './filter';
+import {
+    isFirstRefresh,
+    makeFirstRefreshEntries,
+    newFeedRow,
+} from './first-refresh';
 
 export interface DiscoveredFeedInput {
     readonly feedUrl: string;
@@ -94,7 +98,8 @@ const ownedBy = (userId: number, feedId: number) =>
 const categoryJoin = and(eq(c.userId, fs.userId), eq(c.id, fs.categoryId));
 
 const make = Effect.gen(function* () {
-    const { db, query, batch } = yield* Database;
+    const { db, query, batch, runBatch } = yield* Database;
+    const firstRefreshEntries = makeFirstRefreshEntries(db);
 
     const categoryExists = (userId: number, categoryId: number) =>
         exists(
@@ -259,142 +264,20 @@ const make = Effect.gen(function* () {
                     : Math.max(latest, entry.publishedAt),
             null,
         );
-        // Rows written after the feed insert only apply when this request
-        // created the feed: its history row then exists, without a job.
-        const createdHere = (feedId: SQL | typeof f.id) =>
-            exists(
-                db
-                    .select({ one })
-                    .from(history)
-                    .where(
-                        and(
-                            eq(history.id, historyId),
-                            eq(history.feedId, feedId),
-                            isNull(history.jobId),
-                        ),
-                    ),
-            );
-        const entryStatements = [];
-        for (const entry of input.entries) {
-            entryStatements.push(
-                db
-                    .insert(e)
-                    .select(
-                        db
-                            .select(
-                                insertRow({
-                                    id: entryIdSequence.nextId,
-                                    feedId: f.id,
-                                    deduplicationKey: value(
-                                        entry.deduplicationKey,
-                                    ),
-                                    sourceId: value(entry.sourceId),
-                                    title: value(entry.title),
-                                    url: value(entry.url),
-                                    author: value(entry.author),
-                                    publishedAt: value(entry.publishedAt),
-                                    sourceUpdatedAt: value(
-                                        entry.sourceUpdatedAt,
-                                    ),
-                                    contentStatus: value(entry.content.type),
-                                    createdAt: value(now),
-                                    updatedAt: value(now),
-                                    searchIndexedAt: NULL,
-                                }),
-                            )
-                            .from(entryIdSequence)
-                            .innerJoin(f, eq(f.feedUrl, feedUrl))
-                            .where(
-                                and(
-                                    eq(entryIdSequence.singleton, 1),
-                                    createdHere(f.id),
-                                ),
-                            ),
-                    )
-                    .onConflictDoNothing({
-                        target: [e.feedId, e.deduplicationKey],
-                    }),
-            );
-            if (entry.content.type !== 'stored') continue;
-            const size = new TextEncoder().encode(
-                entry.content.html,
-            ).byteLength;
-            if (size > MAX_CONTENT_BYTES) {
-                return yield* new InvariantError({
-                    operation: 'subscriptions.subscribe',
-                });
-            }
-            entryStatements.push(
-                db
-                    .insert(ec)
-                    .select(
-                        db
-                            .select(
-                                insertRow({
-                                    entryId: e.id,
-                                    contentHtml: value(entry.content.html),
-                                    contentHash: value(entry.content.hash),
-                                    encodedSizeBytes: value(size),
-                                    createdAt: value(now),
-                                    updatedAt: value(now),
-                                }),
-                            )
-                            .from(e)
-                            .innerJoin(f, eq(f.id, e.feedId))
-                            .where(
-                                and(
-                                    eq(f.feedUrl, feedUrl),
-                                    eq(
-                                        e.deduplicationKey,
-                                        entry.deduplicationKey,
-                                    ),
-                                    createdHere(f.id),
-                                ),
-                            ),
-                    )
-                    .onConflictDoNothing({ target: ec.entryId }),
-            );
-        }
+        const newEntries = yield* firstRefreshEntries(
+            'subscriptions.subscribe',
+            input,
+        );
 
-        const [, created, subscribed, , , , [feed]] = yield* batch([
+        const [, created, subscribed, , , , selected] = yield* runBatch([
             db
                 .insert(f)
                 .select(
                     db
                         .select(
-                            insertRow({
-                                id: feedIdSequence.nextId,
-                                name: value(input.name),
-                                feedUrl: value(feedUrl),
-                                siteUrl: value(input.siteUrl),
-                                faviconUrl: value(input.faviconUrl),
-                                faviconIsDark: NULL,
-                                faviconUpdatedAt: NULL,
-                                etag: value(input.etag),
-                                lastModified: value(input.lastModified),
-                                isGone: value(0),
-                                consecutiveFailures: value(0),
-                                lastAttemptAt: NULL,
-                                lastSuccessfulRefreshAt: NULL,
-                                latestEntryAt: NULL,
-                                nextRefreshAt: value(input.nextRefreshAt),
-                                lastErrorClass: NULL,
-                                lastErrorMessage: NULL,
-                                createdAt: value(now),
-                                updatedAt: value(now),
-                                lastFailedRefreshAt: NULL,
-                                consecutiveNotFoundFailures: value(0),
-                                faviconAssetHash: NULL,
-                                consecutiveUnchangedRefreshes: value(
-                                    input.entries.length > 0 ? 0 : 1,
-                                ),
-                                publisherRefreshIntervalMs: value(
-                                    input.publisherRefreshIntervalMs ?? null,
-                                ),
-                                entryWindowTruncated: value(0),
-                                feedFaviconUrl: value(input.faviconUrl),
-                                movedToUrl: NULL,
-                                entryCount: value(0),
+                            newFeedRow({
+                                ...input,
+                                entryCount: input.entries.length,
                             }),
                         )
                         .from(feedIdSequence)
@@ -454,7 +337,12 @@ const make = Effect.gen(function* () {
                     lastErrorMessage: null,
                     updatedAt: now,
                 })
-                .where(and(eq(f.feedUrl, feedUrl), createdHere(f.id))),
+                .where(
+                    and(
+                        eq(f.feedUrl, feedUrl),
+                        isFirstRefresh(db, historyId, f.id),
+                    ),
+                ),
             db
                 .update(fr)
                 .set({
@@ -500,13 +388,14 @@ const make = Effect.gen(function* () {
                 .where(
                     and(eq(f.feedUrl, feedUrl), eq(fs.userId, input.userId)),
                 ),
-            ...entryStatements,
+            ...newEntries,
         ]);
+        const feed = selected?.results[0];
         if (feed === undefined) return yield* new NotFound();
         return {
-            feedId: feed.id,
-            createdFeed: created.length === 1,
-            createdSubscription: subscribed.length === 1,
+            feedId: Number(feed.id),
+            createdFeed: created?.results.length === 1,
+            createdSubscription: subscribed?.results.length === 1,
         };
     });
 
