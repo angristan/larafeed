@@ -14,12 +14,7 @@ import {
     type SQL,
     sql,
 } from 'drizzle-orm';
-import {
-    alias,
-    integer,
-    type SQLiteTable,
-    sqliteTable,
-} from 'drizzle-orm/sqlite-core';
+import { alias, type SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { Context, Effect, Layer } from 'effect';
 import { Forbidden } from '../auth/errors';
 import {
@@ -33,6 +28,9 @@ import { Database } from '../db/database';
 import {
     feedSubscriptions,
     feeds,
+    jobs,
+    opmlImportItems,
+    opmlImports,
     passkeys,
     securityEvents,
     sessions,
@@ -42,15 +40,6 @@ import {
 } from '../db/schema';
 import { InvariantError, NotFound } from '../errors';
 import { AccountConflict } from './errors';
-
-// The OPML import tables belong to the opml module; these name only the
-// columns an account wipe or deletion filters on.
-const jobs = sqliteTable('jobs', { id: integer() });
-const opmlImports = sqliteTable('opml_imports', { userId: integer() });
-const opmlImportItems = sqliteTable('opml_import_items', {
-    userId: integer(),
-    jobId: integer(),
-});
 
 const FRESH_SESSION_MS = 5 * 60_000;
 const l = userAccessLinks;
