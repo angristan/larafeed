@@ -66,4 +66,4 @@ Subscriptions, charts, settings and administration pages share one structure, bu
 
 ## Feed health in the sidebar
 
-Every feed row is one line: icon, name and unread count. A feed whose last refresh failed adds a small warning mark in `--ds-rust` before the count. The row's tooltip and screen readers get the reason, such as `HTTP 403 · updated 3 days ago`, and the feed audit lists every failure in full. Broken feeds stay visible where you read without turning the list into an error log.
+Every feed row is one line: icon, name and unread count. A feed whose last refresh failed adds a small warning mark in `--ds-rust` right after its name. The row's tooltip and screen readers get the reason, such as `HTTP 403 · updated 3 days ago`, and the feed audit lists every failure in full. Broken feeds stay visible where you read without turning the list into an error log.

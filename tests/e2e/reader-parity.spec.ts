@@ -647,7 +647,8 @@ test('keeps queue filters in a dense vertical list', async ({ page }) => {
     expect(favoritesBox?.y).toBeGreaterThanOrEqual(
         (readBox?.y ?? 0) + (readBox?.height ?? 0),
     );
-    expect(unreadBox?.height).toBeGreaterThanOrEqual(32);
+    // Every sidebar row is 30px: filters, categories and feeds.
+    expect(unreadBox?.height).toBeGreaterThanOrEqual(30);
     expect(unreadBox?.height).toBeLessThan(40);
     await expect(page.getByText('Queue', { exact: true })).toHaveCount(0);
 

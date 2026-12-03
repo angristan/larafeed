@@ -2,14 +2,23 @@
     font-size: var(--mantine-font-size-xs);
 }
 
+/* The search field spans the same 8px-inset box as the row highlights,
+   with its icon in the icon column and its text in the name column. */
+.searchRoot {
+    margin-inline: -8px;
+}
+
 .addFeedAction {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
+    /* The glyph's right edge lands on the count column (x 318). */
+    margin-right: -8px;
 }
 
 .sectionLabel {
     display: block;
-    padding: var(--ds-space-3) var(--ds-space-4) var(--ds-space-1);
+    padding: var(--ds-space-3) 16px var(--ds-space-1);
+    line-height: 16px;
     color: var(--ds-subtle);
     font-size: var(--mantine-font-size-xs);
     font-weight: 600;
@@ -38,7 +47,7 @@
     display: flex;
     width: 100%;
     min-width: 0;
-    min-height: 32px;
+    min-height: 30px;
     align-items: center;
     /* 4px on the right puts every count in the sidebar on one right edge. */
     padding: 3px 4px 3px var(--ds-space-2);
@@ -109,6 +118,16 @@
     background: transparent;
 }
 
+/* Counts are regular weight so category names stay the only bold text;
+   the accent unread count keeps the weight. */
+.mainLinkBadge :global(.mantine-Badge-label) {
+    font-weight: 400;
+}
+
+.mainLinkBadge[data-variant='filled'] :global(.mantine-Badge-label) {
+    font-weight: 600;
+}
+
 .feedMenuIcon {
     margin-left: var(--ds-space-2);
 }
@@ -175,8 +194,7 @@
 .managementMenuTarget[data-expanded],
 .managementMenuTarget[aria-expanded='true'] {
     color: var(--ds-ink) !important;
-    background: color-mix(in srgb, var(--ds-ink) 9%, transparent) !important;
-    box-shadow: inset 0 0 0 1px var(--ds-line-strong) !important;
+    background: color-mix(in srgb, var(--ds-ink) 12%, transparent) !important;
 }
 
 .feedRow:hover .managementCount,
@@ -192,7 +210,7 @@
 .categoryRow {
     display: flex;
     width: 100%;
-    min-height: 32px;
+    min-height: 30px;
     align-items: center;
     /* Chevron, name and count line up with the feed rows below: the
        chevron in the icon column, the name in the text column, and the
@@ -230,6 +248,8 @@
     height: 24px;
     flex: 0 0 auto;
     margin-left: 0;
+    /* Same ink as the filter icons in the column above. */
+    color: var(--ds-muted) !important;
     border-color: transparent !important;
     background: transparent !important;
     box-shadow: none !important;
@@ -243,7 +263,7 @@
 
 .categoryDisclosure:hover,
 .categoryDisclosure:focus-visible {
-    background: color-mix(in srgb, var(--ds-ink) 9%, transparent) !important;
+    background: color-mix(in srgb, var(--ds-ink) 12%, transparent) !important;
 }
 
 .categoryDisclosureOpened,
@@ -267,13 +287,13 @@
 /* A rule above each category but the first, so each group of feeds reads
    as one block. It spans the icon column to the menu buttons. */
 .virtualCategoryRow[data-separated] {
-    padding-top: 9px;
+    padding-top: 8px;
 }
 
 .virtualCategoryRow[data-separated]::before {
     position: absolute;
-    top: 4px;
-    right: 4px;
+    top: 3px;
+    right: 10px;
     left: var(--ds-space-2);
     height: 1px;
     /* --ds-line alone nearly vanishes on the sand canvas. */
@@ -287,8 +307,61 @@
     padding-left: 0;
 }
 
+/* Every virtual row keeps a 1px gap below it, like the filter rows, so
+   neighbouring highlights never touch. */
+.virtualFeedRow,
+.virtualCategoryRow {
+    padding-bottom: 1px;
+}
+
 .virtualFeedRow .collectionLink {
     margin-bottom: 0;
+}
+
+/* Opening or closing a category grows or shrinks its feed rows. Each row
+   animates its own height; the virtual list measures it every frame, so
+   the rows below slide along. */
+.virtualFeedRow[data-motion] {
+    display: grid;
+    animation: sidebar-row-open var(--ds-motion-standard)
+        var(--ds-motion-easing) both;
+}
+
+.virtualFeedRow[data-motion='closing'] {
+    animation-name: sidebar-row-close;
+}
+
+.virtualFeedRow[data-motion] > * {
+    min-height: 0;
+    overflow: hidden;
+}
+
+@keyframes sidebar-row-open {
+    from {
+        grid-template-rows: 0fr;
+        padding-bottom: 0;
+        opacity: 0;
+    }
+
+    to {
+        grid-template-rows: 1fr;
+        padding-bottom: 1px;
+        opacity: 1;
+    }
+}
+
+@keyframes sidebar-row-close {
+    from {
+        grid-template-rows: 1fr;
+        padding-bottom: 1px;
+        opacity: 1;
+    }
+
+    to {
+        grid-template-rows: 0fr;
+        padding-bottom: 0;
+        opacity: 0;
+    }
 }
 
 .collections {
@@ -371,9 +444,11 @@
 }
 
 .feedLabel {
-    display: grid;
+    display: flex;
     min-width: 0;
     flex: 1;
+    align-items: center;
+    gap: 6px;
 }
 
 .feedName {
@@ -454,6 +529,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+    .virtualFeedRow[data-motion] {
+        animation: none;
+    }
+
     .mainLink,
     .categoryRow,
     .collectionLink,
