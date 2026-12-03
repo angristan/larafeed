@@ -11,17 +11,18 @@ import { buildSeedPlan, DAY } from '../../../scripts/seed/plan';
 import { seedStatements } from '../../../scripts/seed/sql';
 import { createApp } from '../app';
 import { makeAuthRepository } from '../auth/repository';
-import { makeChartRepository } from '../charts/repository';
+import { Charts } from '../charts/service';
 import { makeD1 } from '../infrastructure/d1';
 import { makeMcpRepository } from '../mcp/repository';
 import { makeOpmlRepository } from '../opml/repository';
-import { makeReaderRepository } from '../reader/repository';
+import { Reader } from '../reader/service';
 import { toFtsQuery } from '../search/query';
-import { makeSubscriptionRepository } from '../subscriptions/repository';
+import { SubscriptionRepository } from '../subscriptions/repository';
+import { buildService } from './services';
 
 /*
  * Runs the local development seed (scripts/seed-local.ts) against the
- * migrated schema and reads it back through the app's repositories, so a
+ * migrated schema and reads it back through the app's services, so a
  * schema change that breaks the seed fails here.
  */
 
@@ -65,7 +66,7 @@ describe('local development seed', () => {
 
     it('lists subscriptions with the seeded feed states', async () => {
         const { subscriptions } = await Effect.runPromise(
-            makeSubscriptionRepository(d1).listManagement(USER_ID),
+            buildService(SubscriptionRepository.make).listManagement(USER_ID),
         );
         expect(subscriptions).toHaveLength(plan.feeds.length);
         expect(subscriptions.filter((row) => row.isGone)).toHaveLength(1);
@@ -102,7 +103,7 @@ describe('local development seed', () => {
 
     it('serves a favicon for every fabricated feed', async () => {
         const { subscriptions } = await Effect.runPromise(
-            makeSubscriptionRepository(d1).listManagement(USER_ID),
+            buildService(SubscriptionRepository.make).listManagement(USER_ID),
         );
         const realUrls = new Set(plan.realFeedUrls.values());
         const assets = new Map(
@@ -137,7 +138,7 @@ describe('local development seed', () => {
     });
 
     it('counts and lists entries', async () => {
-        const reader = makeReaderRepository(d1);
+        const reader = buildService(Reader.make({ proxyImages: true }));
         const counts = await Effect.runPromise(reader.getCounts(USER_ID));
         const page = await Effect.runPromise(
             reader.listEntries(USER_ID, {
@@ -166,7 +167,7 @@ describe('local development seed', () => {
 
     it('loads charts, OPML imports, app tokens, and MCP access', async () => {
         const charts = await Effect.runPromise(
-            makeChartRepository(d1).load({
+            buildService(Charts.make).load({
                 userId: USER_ID,
                 startAt: ANCHOR - 90 * DAY,
                 endAt: ANCHOR,
