@@ -1,7 +1,8 @@
 /**
  * A D1 binding that adds up the rows each statement reads. Drizzle reads
- * selects with `raw()`, which has no metadata, so the wrapper runs those
- * statements once more with `all()` to count them.
+ * selects with `raw()`, which has no metadata, so the wrapper answers
+ * `raw()` from `all()`, as Drizzle's own D1 batch does: each statement
+ * still runs once. Like that batch, it needs distinct column names.
  */
 export const measuredD1 = (inner: D1Database) => {
     let rowsRead = 0;
@@ -25,10 +26,11 @@ export const measuredD1 = (inner: D1Database) => {
                             ? row
                             : (row?.[column] ?? null);
                     }),
-            raw: async (options?: { columnNames?: boolean }) => {
-                count(await statement.all());
-                return statement.raw(options as { columnNames: true });
-            },
+            raw: () =>
+                statement
+                    .all<Record<string, unknown>>()
+                    .then(count)
+                    .then(({ results }) => results.map(Object.values)),
         } as unknown as D1PreparedStatement;
         originals.set(wrapped, statement);
         return wrapped;
