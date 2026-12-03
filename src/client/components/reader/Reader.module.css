@@ -463,7 +463,12 @@
     --mantine-h4-font-size: 1rem;
     --mantine-h5-font-size: 0.9375rem;
     --mantine-h6-font-size: 0.875rem;
-    width: min(100%, var(--ds-prose-width));
+    /* Tuned from the article's text settings (ArticleTextControl). */
+    --article-font: var(--ds-font-sans);
+    --article-size: 1rem;
+    --article-leading: 1.7;
+    --article-width: var(--ds-prose-width);
+    width: min(100%, var(--article-width));
     padding: var(--ds-space-6) var(--ds-space-5) var(--ds-space-7);
     margin-inline: auto;
     color: var(--ds-ink);
@@ -481,18 +486,43 @@
     text-wrap: pretty;
 }
 
+.articleTypography[data-typeface='serif'] {
+    --article-font: var(--ds-font-reading);
+    --article-leading: 1.6;
+}
+
+.articleTypography[data-size='small'] {
+    --article-size: 0.9375rem;
+}
+
+.articleTypography[data-size='large'] {
+    --article-size: 1.125rem;
+}
+
+.articleTypography[data-width='narrow'] {
+    --article-width: 36rem;
+}
+
+.articleTypography[data-width='wide'] {
+    --article-width: 52rem;
+}
+
 .articleContent {
     margin-top: var(--ds-space-5);
     overflow-wrap: anywhere;
     color: var(--ds-ink);
-    font-family: var(--ds-font-reading);
-    font-size: 1.0625rem;
-    line-height: 1.6;
+    font-family: var(--article-font, var(--ds-font-sans));
+    font-size: var(--article-size, 1rem);
+    line-height: var(--article-leading, 1.7);
 }
 
 .articleContent :is(h1, h2, h3, h4, h5, h6) {
-    font-family: var(--ds-font-reading);
+    font-family: var(--article-font, var(--ds-font-sans));
     font-weight: 600;
+}
+
+.textSettings {
+    padding: var(--ds-space-3);
 }
 
 /* Laying out a long article in one frame delays the first paint on open.
@@ -542,18 +572,18 @@
 }
 
 .articleContent :global(code) {
-    padding: 1px 4px;
+    padding: 2px 5px;
     font-family: var(--ds-font-mono);
-    font-size: 0.82em;
+    font-size: 0.875em;
 }
 
 .articleContent :global(pre) {
     max-width: 100%;
-    padding: var(--ds-space-3) var(--ds-space-4);
+    padding: var(--ds-space-4);
     overflow-x: auto;
     border: 1px solid var(--ds-line);
-    font-size: 0.9375rem;
-    line-height: 1.5;
+    font-size: 0.875rem;
+    line-height: 1.55;
 }
 
 .articleContent :global(pre code) {
@@ -562,10 +592,20 @@
 }
 
 .articleContent :global(blockquote) {
-    padding: 0 0 0 var(--ds-space-4);
+    padding: var(--ds-space-3) var(--ds-space-4);
     margin: var(--ds-space-5) 0;
-    border-left: 2px solid var(--ds-line-strong);
+    border-left: 3px solid var(--ds-line-strong);
+    border-radius: 0 var(--ds-radius-sm) var(--ds-radius-sm) 0;
     color: var(--ds-muted);
+    background: var(--ds-paper-muted);
+}
+
+.articleContent :global(blockquote > :first-child) {
+    margin-top: 0;
+}
+
+.articleContent :global(blockquote > :last-child) {
+    margin-bottom: 0;
 }
 
 .articleContent :global(table) {
@@ -583,10 +623,15 @@
 }
 
 .articleContent :global(th) {
-    background: var(--ds-paper-muted);
+    background: var(--ds-paper-strong);
     font-family: var(--ds-font-sans);
     font-size: var(--mantine-font-size-sm);
     font-weight: 600;
+    text-align: left;
+}
+
+.articleContent :global(tr:nth-child(even) td) {
+    background: var(--ds-paper-muted);
 }
 
 .articleContent :global(hr) {
@@ -730,11 +775,6 @@
 
     .articleTypography h1 {
         font-size: 1.375rem;
-    }
-
-    .articleContent {
-        font-size: 1.0625rem;
-        line-height: 1.55;
     }
 }
 

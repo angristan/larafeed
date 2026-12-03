@@ -967,3 +967,39 @@ test('skips the row enter animation under reduced motion', async ({ page }) => {
     );
     expect(animationName).toBe('none');
 });
+
+test('tunes the article text from the toolbar and keeps the choice', async ({
+    page,
+}) => {
+    // Wide enough for the article pane to exceed the medium line width.
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await mockReaderApi(page, 'Example feed', 0, 3);
+    await page.goto('/feeds?filter=all&order_by=published_at&entry=42');
+    await expect(page.locator('h1')).toHaveText('Entry 2');
+
+    const article = page.locator('[data-typeface]');
+    const bodyFont = () =>
+        article
+            .locator('[class*="articleContent"]')
+            .first()
+            .evaluate((body) => getComputedStyle(body).fontFamily);
+    const width = async () => (await article.boundingBox())?.width ?? 0;
+
+    // Sans body by default; the title keeps the reading face.
+    expect(await bodyFont()).toContain('system-ui');
+    expect(
+        await page.locator('h1').evaluate((h1) => getComputedStyle(h1).fontFamily),
+    ).toContain('Charter');
+    const mediumWidth = await width();
+
+    await page.getByRole('button', { name: 'Text settings' }).click();
+    await page.getByText('Serif', { exact: true }).click();
+    await page.getByText('Wide', { exact: true }).click();
+    await expect.poll(bodyFont).toContain('Charter');
+    await expect.poll(width).toBeGreaterThan(mediumWidth);
+
+    await page.reload();
+    await expect(page.locator('h1')).toHaveText('Entry 2');
+    await expect(article).toHaveAttribute('data-typeface', 'serif');
+    await expect(article).toHaveAttribute('data-width', 'wide');
+});

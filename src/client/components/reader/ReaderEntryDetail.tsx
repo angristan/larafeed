@@ -52,6 +52,8 @@ import {
     entrySummaryQueryOptions,
     generateEntrySummaryMutationOptions,
 } from '../../queries/summaries';
+import { useArticleTextSettings } from '../../readerPreferences';
+import { ArticleTextControl } from './ArticleTextControl';
 import { externalizeArticleLinks, prepareArticleHtml } from './articleHtml';
 import { FeedFavicon } from './FeedFavicon';
 import classes from './Reader.module.css';
@@ -431,6 +433,7 @@ export const ReaderEntryDetail = memo(function ReaderEntryDetail({
     );
 
     const [fullArticle, setFullArticle] = useState(false);
+    const [articleText] = useArticleTextSettings();
 
     const entryId = shownEntry?.id;
     useEffect(() => {
@@ -590,6 +593,7 @@ export const ReaderEntryDetail = memo(function ReaderEntryDetail({
                         gap={0}
                         wrap="nowrap"
                     >
+                        <ArticleTextControl />
                         {shownEntry.url !== null && (
                             <>
                                 <Group
@@ -818,7 +822,12 @@ export const ReaderEntryDetail = memo(function ReaderEntryDetail({
                 viewportRef={viewport}
             >
                 <Box className={classes.articleScrollContent} pl={20} pr={20}>
-                    <Typography className={classes.articleTypography}>
+                    <Typography
+                        className={classes.articleTypography}
+                        data-size={articleText.size}
+                        data-typeface={articleText.typeface}
+                        data-width={articleText.width}
+                    >
                         <Title
                             ref={detailHeading}
                             className={classes.entryTitle}

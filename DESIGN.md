@@ -15,11 +15,11 @@ The theme lives in `src/client/theme.ts`. Every font, color, radius, shadow and 
 | Role | Family | Use |
 |---|---|---|
 | Interface | `system-ui` stack (`--ds-font-sans`) | Navigation, lists, controls, labels |
-| Reading | `Charter`, `Iowan Old Style`, Georgia (`--ds-font-reading`) | Article title and body, page titles, headline numbers |
+| Reading | `Charter`, `Iowan Old Style`, Georgia (`--ds-font-reading`) | Article title, page titles, headline numbers; article body when the reader picks Serif |
 | Code | `SFMono-Regular` stack (`--ds-font-mono`) | Code, IDs, URLs in tables |
 
 - Weights: 400 and 600. Nothing else.
-- Interface sizes: 12px (`xs`, meta and counts), 14px (`sm`, body and controls), 16px (`md`, section heading), 20px (`xl`, page heading). The article uses 17px body text and a 26px title.
+- Interface sizes: 12px (`xs`, meta and counts), 14px (`sm`, body and controls), 16px (`md`, section heading), 20px (`xl`, page heading). The article title is 26px in the reading face. The body defaults to 16px sans at 1.7 line height; the "Aa" button in the article toolbar switches typeface (Sans or Serif), size (15, 16 or 18px) and line width (36, 42 or 52rem), stored per browser.
 - Monospace only for code and machine values, never for ordinary metadata.
 
 ## Color
