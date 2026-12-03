@@ -264,6 +264,23 @@
     gap: 1px;
 }
 
+/* A rule above each category but the first, so each group of feeds reads
+   as one block. It spans the icon column to the menu buttons. */
+.virtualCategoryRow[data-separated] {
+    padding-top: 9px;
+}
+
+.virtualCategoryRow[data-separated]::before {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    left: var(--ds-space-2);
+    height: 1px;
+    /* --ds-line alone nearly vanishes on the sand canvas. */
+    background: color-mix(in srgb, var(--ds-line-strong) 60%, transparent);
+    content: '';
+}
+
 /* Feeds line up under their category name; spacing alone shows the
    nesting, so there is no guide line. */
 .virtualFeedRow {
