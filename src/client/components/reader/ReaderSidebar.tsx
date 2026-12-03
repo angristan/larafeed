@@ -1343,12 +1343,54 @@ export const ReaderSidebar = memo(function ReaderSidebar({
     const [categoryOpen, setCategoryOpenState] = useState<
         ReadonlyMap<number, boolean>
     >(new Map());
+    // A category's feeds grow in or shrink away instead of jumping. While
+    // a category closes, its feeds stay in the list until the animation
+    // ends; the virtualizer measures the shrinking rows, so the rows below
+    // follow them up.
+    const [categoryMotion, setCategoryMotion] = useState<
+        ReadonlyMap<number, CategoryMotion>
+    >(new Map());
+    const motionTimers = useRef(new Map<number, number>());
+    useEffect(() => {
+        const timers = motionTimers.current;
+        return () => {
+            for (const timer of timers.values()) window.clearTimeout(timer);
+        };
+    }, []);
     const setCategoryOpen = useCallback((categoryId: number, open: boolean) => {
-        setCategoryOpenState((current) => {
-            const next = new Map(current);
-            next.set(categoryId, open);
-            return next;
-        });
+        const commit = () =>
+            setCategoryOpenState((current) => {
+                const next = new Map(current);
+                next.set(categoryId, open);
+                return next;
+            });
+        const setMotion = (motion: CategoryMotion | null) =>
+            setCategoryMotion((current) => {
+                const next = new Map(current);
+                if (motion === null) next.delete(categoryId);
+                else next.set(categoryId, motion);
+                return next;
+            });
+        const timers = motionTimers.current;
+        window.clearTimeout(timers.get(categoryId));
+        if (
+            typeof window.matchMedia !== 'function' ||
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        ) {
+            setMotion(null);
+            commit();
+            return;
+        }
+        if (open) commit();
+        setMotion(open ? 'opening' : 'closing');
+        timers.set(
+            categoryId,
+            window.setTimeout(() => {
+                timers.delete(categoryId);
+                if (!open) commit();
+                setMotion(null);
+            }, CATEGORY_MOTION_MS),
+        );
     }, []);
 
     const rows = useMemo(() => {
@@ -1362,6 +1404,7 @@ export const ReaderSidebar = memo(function ReaderSidebar({
             const opened =
                 categoryOpen.get(category.id) ??
                 categorySubscriptions.length > 0;
+            const motion = categoryMotion.get(category.id);
             model.push({
                 categoryId: category.id,
                 categoryName: category.name,
@@ -1374,15 +1417,17 @@ export const ReaderSidebar = memo(function ReaderSidebar({
                     (subscription) => subscription.feedId,
                 ),
                 kind: 'category',
-                opened,
+                // The chevron turns as soon as a close starts.
+                opened: opened && motion !== 'closing',
             });
             if (!opened) continue;
             for (const subscription of categorySubscriptions) {
-                model.push({ kind: 'feed', subscription });
+                model.push({ kind: 'feed', motion, subscription });
             }
         }
         return model;
     }, [
+        categoryMotion,
         categoryOpen,
         normalizedSearch,
         sortedCategories,
@@ -1392,11 +1437,12 @@ export const ReaderSidebar = memo(function ReaderSidebar({
     const viewportRef = useRef<HTMLDivElement>(null);
     const estimateRowSize = useCallback(
         (index: number) =>
+            // 30px rows plus the 1px gap under each.
             rows[index]?.kind !== 'category'
-                ? 28
+                ? 31
                 : index === 0
-                  ? 32
-                  : CATEGORY_SEPARATOR_SPACE + 32,
+                  ? 31
+                  : CATEGORY_SEPARATOR_SPACE + 31,
         [rows],
     );
     const getRowKey = useCallback(
@@ -1464,8 +1510,12 @@ export const ReaderSidebar = memo(function ReaderSidebar({
             >
                 <TextInput
                     aria-label="Search feeds"
-                    classNames={{ input: classes.searchInput }}
+                    classNames={{
+                        input: classes.searchInput,
+                        root: classes.searchRoot,
+                    }}
                     leftSection={<IconSearch size={14} stroke={1.6} />}
+                    leftSectionWidth={30}
                     mt="md"
                     onChange={(event) => setSearch(event.currentTarget.value)}
                     onKeyDown={(event) => {
@@ -1596,6 +1646,11 @@ export const ReaderSidebar = memo(function ReaderSidebar({
                                                 : classes.virtualCategoryRow
                                         }
                                         data-index={item.index}
+                                        data-motion={
+                                            row.kind === 'feed'
+                                                ? row.motion
+                                                : undefined
+                                        }
                                         data-separated={
                                             (row.kind === 'category' &&
                                                 item.index > 0) ||
@@ -1680,8 +1735,14 @@ type SidebarRow =
       }
     | {
           readonly kind: 'feed';
+          readonly motion: CategoryMotion | undefined;
           readonly subscription: ReaderSubscriptionList['subscriptions'][number];
       };
+
+type CategoryMotion = 'opening' | 'closing';
+
+/** Matches --ds-motion-standard, the length of the row animation. */
+const CATEGORY_MOTION_MS = 180;
 
 const noCategories: readonly ManagedCategory[] = [];
 
@@ -1755,7 +1816,7 @@ const CategoryRow = memo(function CategoryRow({
                 type="button"
                 variant="subtle"
             >
-                <IconChevronRight aria-hidden="true" size={15} stroke={1.5} />
+                <IconChevronRight aria-hidden="true" size={16} stroke={1.8} />
             </ActionIcon>
             <NavLink
                 active={active}
@@ -1783,8 +1844,9 @@ const CategoryRow = memo(function CategoryRow({
 }, sameCategoryRowProps);
 
 // Space above every category but the first: a 1px rule with 4px on each
-// side (ReaderSidebar.module.css, .virtualCategoryRow).
-const CATEGORY_SEPARATOR_SPACE = 9;
+// side, counting the 1px gap under the row above (ReaderSidebar.module.css,
+// .virtualCategoryRow).
+const CATEGORY_SEPARATOR_SPACE = 8;
 
 // Rendered only while the tooltip is open, so rows do not format refresh
 // dates on every render.
@@ -1872,19 +1934,19 @@ const FeedRow = memo(function FeedRow({
                             />
                             <span className={classes.feedLabel}>
                                 <span className={classes.feedName}>{name}</span>
+                                {healthNote !== null && (
+                                    <span className={classes.feedHealth}>
+                                        <IconAlertTriangle
+                                            aria-hidden="true"
+                                            size={13}
+                                            stroke={1.75}
+                                        />
+                                        <VisuallyHidden>
+                                            Refresh failing: {healthNote}
+                                        </VisuallyHidden>
+                                    </span>
+                                )}
                             </span>
-                            {healthNote !== null && (
-                                <span className={classes.feedHealth}>
-                                    <IconAlertTriangle
-                                        aria-hidden="true"
-                                        size={13}
-                                        stroke={1.75}
-                                    />
-                                    <VisuallyHidden>
-                                        Refresh failing: {healthNote}
-                                    </VisuallyHidden>
-                                </span>
-                            )}
                             <UnreadCountLabel
                                 count={subscription.unreadCount}
                             />

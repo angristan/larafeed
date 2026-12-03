@@ -121,20 +121,23 @@
 
 .sidebarHeader {
     flex: 0 0 auto;
-    padding: var(--ds-space-4) var(--ds-space-4) var(--ds-space-3);
+    /* 16px puts the header text on the same left edge as the row icons
+       (8px panel padding plus 8px row padding). */
+    padding: var(--ds-space-4) 16px var(--ds-space-3);
 }
 
 .sidebarTitle {
     color: var(--ds-ink);
     font-size: var(--mantine-font-size-sm);
     font-weight: 600;
-    line-height: 1.4;
+    /* Whole-pixel line heights keep every row below on whole pixels. */
+    line-height: 20px;
 }
 
 .sidebarDescription {
     color: var(--ds-subtle);
     font-size: var(--mantine-font-size-xs);
-    line-height: 1.4;
+    line-height: 16px;
 }
 
 .sidebarNavigation {
