@@ -45,6 +45,20 @@ const make = Effect.gen(function* () {
         .where(and(eq(e.id, sql.placeholder('entryId')), isNull(ei.filteredAt)))
         .limit(1)
         .prepare();
+    const visibleEntryQuery = db
+        .select({ id: e.id })
+        .from(e)
+        .innerJoin(
+            fs,
+            and(
+                eq(fs.feedId, e.feedId),
+                eq(fs.userId, sql.placeholder('userId')),
+            ),
+        )
+        .leftJoin(ei, and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)))
+        .where(and(eq(e.id, sql.placeholder('entryId')), isNull(ei.filteredAt)))
+        .limit(1)
+        .prepare();
 
     return {
         /** The feed's favicon URL; null unless the user subscribes to it. */
@@ -64,6 +78,16 @@ const make = Effect.gen(function* () {
                 return row ?? null;
             },
         ),
+        /** Whether the user follows the entry's feed and did not filter it. */
+        isEntryVisible: Effect.fn('images.isEntryVisible')(function* (
+            userId: number,
+            entryId: number,
+        ) {
+            const row = yield* query(
+                visibleEntryQuery.get({ userId, entryId }),
+            );
+            return row !== undefined;
+        }),
     };
 });
 

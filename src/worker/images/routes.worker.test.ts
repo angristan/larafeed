@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AuthConfig } from '../auth/config';
 import type { AuthRuntime } from '../auth/routes';
 import type { AuthenticatedSession, AuthService } from '../auth/service';
-import type { FullContentRepository, FullContentStore } from '../fullcontent';
+import type { FullContentStore } from '../fullcontent';
 import { Auth } from '../http/route';
 import { ImageSources } from './repository';
 import {
@@ -94,6 +94,7 @@ describe('article image route', () => {
             repository: {
                 findOwnedFeedSource: () => Effect.succeed(null),
                 findOwnedArticleSource,
+                isEntryVisible: () => Effect.succeed(true),
             } as ImageSources['Service'],
             service: {
                 transformFeedImage: vi.fn(),
@@ -128,6 +129,7 @@ describe('article image route', () => {
             repository: {
                 findOwnedFeedSource: () => Effect.succeed(null),
                 findOwnedArticleSource: () => Effect.succeed(null),
+                isEntryVisible: () => Effect.succeed(false),
             } as ImageSources['Service'],
             service: {
                 transformFeedImage: vi.fn(),
@@ -202,22 +204,17 @@ describe('article image rate limiting', () => {
                     contentHtml: '<img src="https://cdn.example.test/one.png">',
                     entryUrl: 'https://publisher.example.test/posts/one',
                 }),
+            isEntryVisible: () => Effect.succeed(true),
         } as ImageSources['Service'],
         service,
         rateLimit,
         fullContent: {
-            repository: {
-                findOwnedEntry: () =>
-                    Effect.succeed({ entryId: 41, title: 'Entry', url: null }),
-            } as FullContentRepository,
-            store: {
-                load: () =>
-                    Effect.succeed({
-                        html: '<img src="https://cdn.example.test/full.png">',
-                        sourceUrl: 'https://publisher.example.test/posts/one',
-                    }),
-            } as unknown as FullContentStore,
-        },
+            load: () =>
+                Effect.succeed({
+                    html: '<img src="https://cdn.example.test/full.png">',
+                    sourceUrl: 'https://publisher.example.test/posts/one',
+                }),
+        } as unknown as FullContentStore,
     });
 
     it.each(['/api/images/entries/41/1', '/api/images/entries/41/full/1'])(

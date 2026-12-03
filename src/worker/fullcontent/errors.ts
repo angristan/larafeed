@@ -5,12 +5,6 @@ export class FullContentConfigError extends Schema.TaggedError<FullContentConfig
     {},
 ) {}
 
-/** Only the D1-wrapper repository that images/routes.ts uses fails with it. */
-export class FullContentNotFound extends Schema.TaggedError<FullContentNotFound>()(
-    'FullContentNotFound',
-    {},
-) {}
-
 export class FullContentDisabled extends Schema.TaggedError<FullContentDisabled>()(
     'FullContentDisabled',
     {},

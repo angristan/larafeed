@@ -106,6 +106,7 @@ const makeRuntime = (overrides: Partial<ImageRuntime> = {}) =>
                         '<img src="https://images.example.test/article.png">',
                     entryUrl: 'https://publisher.example.test/article',
                 }),
+            isEntryVisible: () => Effect.succeed(true),
         } as ImageSources['Service'],
         service: {
             transformFeedImage: async () =>

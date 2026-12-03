@@ -3,15 +3,9 @@ import type { Hono, Context as HonoContext } from 'hono';
 import { getCookie } from 'hono/cookie';
 
 import type { AuthenticatedSession } from '../auth/service';
-import {
-    type FullContentRepository,
-    type FullContentStore,
-    makeFullContentRepository,
-    makeKvFullContentStore,
-} from '../fullcontent';
+import { type FullContentStore, makeKvFullContentStore } from '../fullcontent';
 import { reportUnexpectedHttpError } from '../http/failures';
 import { Auth, requestLayer, runRequest, servicesPerEnv } from '../http/route';
-import { makeD1 } from '../infrastructure/d1';
 import { findArticleImageSource, MAX_ARTICLE_IMAGES } from './article';
 import { ImageSources } from './repository';
 import {
@@ -75,13 +69,10 @@ export class ImageRateLimiter extends Context.Service<
     Pick<RateLimit, 'limit'>
 >()('larafeed/ImageRateLimiter') {}
 
-/** Stored full content; present only when its KV namespace is bound. */
+/** Stored full articles; present only when their KV namespace is bound. */
 export class ArticleFullContent extends Context.Service<
     ArticleFullContent,
-    {
-        readonly repository: FullContentRepository;
-        readonly store: FullContentStore;
-    }
+    FullContentStore
 >()('larafeed/ArticleFullContent') {}
 
 const imageServices = (env: Env) => {
@@ -92,10 +83,7 @@ const imageServices = (env: Env) => {
         Layer.succeed(ImageRateLimiter, env.IMAGE_RATE_LIMITER),
         kv === undefined
             ? Layer.empty
-            : Layer.sync(ArticleFullContent, () => ({
-                  repository: makeFullContentRepository(makeD1(env.DB)),
-                  store: makeKvFullContentStore(kv),
-              })),
+            : Layer.sync(ArticleFullContent, () => makeKvFullContentStore(kv)),
     ).pipe(Layer.provideMerge(requestLayer(env)));
 };
 
@@ -326,24 +314,22 @@ export const registerImageRoutes = (
         return run(
             context,
             Effect.gen(function* () {
-                const fullContent =
-                    yield* Effect.serviceOption(ArticleFullContent);
-                if (Option.isNone(fullContent)) return notFound();
-                const { repository, store } = fullContent.value;
+                const store = yield* Effect.serviceOption(ArticleFullContent);
+                if (Option.isNone(store)) return notFound();
 
                 const session = yield* authenticate(context);
-                const owned = yield* repository
-                    .findOwnedEntry(session.user.id, ids.entryId)
-                    .pipe(
-                        Effect.as(true),
-                        Effect.catchTag('FullContentNotFound', () =>
-                            Effect.succeed(false),
-                        ),
-                    );
-                if (!owned) return notFound();
+                const sources = yield* ImageSources;
+                if (
+                    !(yield* sources.isEntryVisible(
+                        session.user.id,
+                        ids.entryId,
+                    ))
+                ) {
+                    return notFound();
+                }
 
                 // A missing or unreadable record shows the placeholder.
-                const record = yield* store
+                const record = yield* store.value
                     .load(ids.entryId)
                     .pipe(Effect.orElseSucceed(() => null));
                 if (record === null) return placeholderResponse();

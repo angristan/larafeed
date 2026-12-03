@@ -169,6 +169,10 @@ describe('image D1 repository', () => {
                 repository.findOwnedArticleSource(outsiderId, entryId),
             ),
         ).resolves.toBeNull();
+        const visible = (userId: number) =>
+            Effect.runPromise(repository.isEntryVisible(userId, entryId));
+        expect(await visible(ownerId)).toBe(true);
+        expect(await visible(outsiderId)).toBe(false);
 
         await Effect.runPromise(
             d1.run({
@@ -184,5 +188,6 @@ describe('image D1 repository', () => {
                 repository.findOwnedArticleSource(ownerId, entryId),
             ),
         ).resolves.toBeNull();
+        expect(await visible(ownerId)).toBe(false);
     });
 });
