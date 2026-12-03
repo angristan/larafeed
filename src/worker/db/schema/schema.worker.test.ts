@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers';
 import { getTableConfig, type SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 
-import * as schema from './schema';
+import * as schema from './index';
 
 const snakeCase = (name: string) =>
     name.replace(/[A-Z]/gu, (letter) => `_${letter.toLowerCase()}`);
