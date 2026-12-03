@@ -3,7 +3,8 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { makeD1 } from '../infrastructure/d1';
-import { makeOpmlRepository } from './repository';
+import { atTime, buildService } from '../test/services';
+import { OpmlRepository } from './repository';
 import {
     MAX_OUTBOX_ATTEMPTS,
     OPML_IMPORT_JOB_KIND,
@@ -11,8 +12,10 @@ import {
 } from './types';
 
 const d1 = makeD1(env.DB);
-const repository = makeOpmlRepository(d1);
+const repository = buildService(OpmlRepository.make);
 const run = <A>(effect: Effect.Effect<A, unknown>) => Effect.runPromise(effect);
+const at = <A>(now: number, effect: Effect.Effect<A, unknown>) =>
+    run(atTime(now)(effect));
 const handle = (value: number) => new Uint8Array(32).fill(value % 255 || 1);
 
 const insertUser = (id: number, now: number) =>
@@ -57,28 +60,31 @@ describe('OPML D1 repository', () => {
         const importId = 711_001;
         await insertUser(userId, now);
 
-        const created = await repository.createImport({
-            id: importId,
-            userId,
-            filename: 'subscriptions.opml',
-            maxAttempts: 3,
+        const created = await at(
             now,
-            items: [
-                {
-                    id: 712_001,
-                    jobId: 713_001,
-                    outboxId: 714_001,
-                    operationId: 'opml-workerd-operation',
-                    position: 0,
-                    title: 'Example feed',
-                    customTitle: 'My Example',
-                    feedUrl: 'https://opml-workerd.example.test/rss',
-                    normalizedFeedUrl: 'https://opml-workerd.example.test/rss',
-                    siteUrl: 'https://opml-workerd.example.test/',
-                    categoryPath: ['Tech', 'Web'],
-                },
-            ],
-        });
+            repository.createImport({
+                id: importId,
+                userId,
+                filename: 'subscriptions.opml',
+                maxAttempts: 3,
+                items: [
+                    {
+                        id: 712_001,
+                        jobId: 713_001,
+                        outboxId: 714_001,
+                        operationId: 'opml-workerd-operation',
+                        position: 0,
+                        title: 'Example feed',
+                        customTitle: 'My Example',
+                        feedUrl: 'https://opml-workerd.example.test/rss',
+                        normalizedFeedUrl:
+                            'https://opml-workerd.example.test/rss',
+                        siteUrl: 'https://opml-workerd.example.test/',
+                        categoryPath: ['Tech', 'Web'],
+                    },
+                ],
+            }),
+        );
 
         expect(created).toMatchObject({
             id: importId,
@@ -103,63 +109,69 @@ describe('OPML D1 repository', () => {
             payload_json: '{"operationId":"opml-workerd-operation"}',
         });
 
-        const leased = await repository.leaseOutbox({
-            owner: 'dispatcher',
+        const leased = await at(
             now,
-            leaseMs: 10_000,
-            limit: 10,
-        });
+            repository.leaseOutbox({
+                owner: 'dispatcher',
+                leaseMs: 10_000,
+                limit: 10,
+            }),
+        );
         expect(leased).toHaveLength(1);
         const leasedMessage = leased[0];
         if (leasedMessage === undefined) throw new Error('Expected lease');
-        await repository.markDispatched(leasedMessage, now);
-        const claimed = await repository.claimJob({
-            operationId: 'opml-workerd-operation',
-            owner: 'consumer',
+        await run(repository.markDispatchedBatch([leasedMessage], now));
+        const claimed = await at(
             now,
-            leaseMs: 10_000,
-        });
+            repository.claimJob({
+                operationId: 'opml-workerd-operation',
+                owner: 'consumer',
+                leaseMs: 10_000,
+            }),
+        );
         if (claimed.type !== 'claimed') {
             throw new Error(`Expected claim, received ${claimed.type}`);
         }
 
         await expect(
-            repository.completeItem({
-                claim: claimed.claim,
-                categoryId: 716_001,
-                ...discovery(717_001, now + 1),
-                entries: [
-                    {
-                        deduplicationKey: handle(91),
-                        sourceId: 'opml-entry',
-                        title: 'Initial OPML post',
-                        url: 'https://opml-workerd.example.test/post',
-                        author: 'Author',
-                        publishedAt: now,
-                        sourceUpdatedAt: now,
-                        updateMask: {
-                            title: true,
-                            url: true,
-                            author: true,
-                            publishedAt: true,
-                            sourceUpdatedAt: true,
-                            content: true,
+            run(
+                repository.completeItem({
+                    claim: claimed.claim,
+                    categoryId: 716_001,
+                    ...discovery(717_001, now + 1),
+                    entries: [
+                        {
+                            deduplicationKey: handle(91),
+                            sourceId: 'opml-entry',
+                            title: 'Initial OPML post',
+                            url: 'https://opml-workerd.example.test/post',
+                            author: 'Author',
+                            publishedAt: now,
+                            sourceUpdatedAt: now,
+                            updateMask: {
+                                title: true,
+                                url: true,
+                                author: true,
+                                publishedAt: true,
+                                sourceUpdatedAt: true,
+                                content: true,
+                            },
+                            content: {
+                                type: 'stored' as const,
+                                html: '<p>Initial OPML content</p>',
+                                hash: handle(92),
+                            },
+                            filteredUserIds: [],
                         },
-                        content: {
-                            type: 'stored' as const,
-                            html: '<p>Initial OPML content</p>',
-                            hash: handle(92),
-                        },
-                        filteredUserIds: [],
-                    },
-                ],
-                feedUrl: 'https://opml-workerd.example.test/feed.xml',
-                feedName: 'Example feed',
-                categoryName: 'Tech / Web',
-                siteUrl: 'https://opml-workerd.example.test/',
-                faviconUrl: 'https://opml-workerd.example.test/favicon.ico',
-                completedAt: now + 1,
-            }),
+                    ],
+                    feedUrl: 'https://opml-workerd.example.test/feed.xml',
+                    feedName: 'Example feed',
+                    categoryName: 'Tech / Web',
+                    siteUrl: 'https://opml-workerd.example.test/',
+                    faviconUrl: 'https://opml-workerd.example.test/favicon.ico',
+                    completedAt: now + 1,
+                }),
+            ),
         ).resolves.toEqual({ state: 'succeeded' });
 
         const feedId = await scalar(
@@ -188,7 +200,7 @@ describe('OPML D1 repository', () => {
         });
 
         await expect(
-            repository.getImport(userId, importId),
+            run(repository.getImport(userId, importId)),
         ).resolves.toMatchObject({
             state: 'completed',
             totalItems: 1,
@@ -241,12 +253,14 @@ describe('OPML D1 repository', () => {
             ),
         ).resolves.toEqual({ jobs: 1, outbox: 1 });
         await expect(
-            repository.claimJob({
-                operationId: 'opml-workerd-operation',
-                owner: 'duplicate',
-                now: now + 2,
-                leaseMs: 10_000,
-            }),
+            at(
+                now + 2,
+                repository.claimJob({
+                    operationId: 'opml-workerd-operation',
+                    owner: 'duplicate',
+                    leaseMs: 10_000,
+                }),
+            ),
         ).resolves.toEqual({ type: 'completed', state: 'succeeded' });
     });
 
@@ -273,38 +287,44 @@ describe('OPML D1 repository', () => {
             siteUrl: null,
             categoryPath: [],
         });
-        await repository.createImport({
-            id: importId,
-            userId,
-            filename: null,
-            maxAttempts: 3,
+        await at(
             now,
-            items: [
-                item(0, 728_110, 'opml-batch-0'),
-                item(1, 728_120, 'opml-batch-1'),
-            ],
-        });
-        await repository.createImport({
-            id: 728_200,
-            userId,
-            filename: null,
-            maxAttempts: 3,
+            repository.createImport({
+                id: importId,
+                userId,
+                filename: null,
+                maxAttempts: 3,
+                items: [
+                    item(0, 728_110, 'opml-batch-0'),
+                    item(1, 728_120, 'opml-batch-1'),
+                ],
+            }),
+        );
+        await at(
             now,
-            items: [item(0, 728_210, 'opml-other-import')],
-        });
+            repository.createImport({
+                id: 728_200,
+                userId,
+                filename: null,
+                maxAttempts: 3,
+                items: [item(0, 728_210, 'opml-other-import')],
+            }),
+        );
 
-        const leased = await repository.leaseOutbox({
-            owner: 'batch-dispatcher',
+        const leased = await at(
             now,
-            leaseMs: 10_000,
-            limit: 10,
-            importId,
-        });
+            repository.leaseOutbox({
+                owner: 'batch-dispatcher',
+                leaseMs: 10_000,
+                limit: 10,
+                importId,
+            }),
+        );
         expect(leased.map((message) => message.operationId)).toEqual([
             'opml-batch-0',
             'opml-batch-1',
         ]);
-        await repository.markDispatchedBatch(leased, now);
+        await run(repository.markDispatchedBatch(leased, now));
 
         await expect(
             scalar(
@@ -329,20 +349,24 @@ describe('OPML D1 repository', () => {
             ),
         ).resolves.toEqual({ job_state: 'pending', outbox_state: 'pending' });
 
-        const failedBatch = await repository.leaseOutbox({
-            owner: 'failed-batch-dispatcher',
+        const failedBatch = await at(
             now,
-            leaseMs: 10_000,
-            limit: 10,
-            importId: 728_200,
-        });
-        await repository.releaseOutboxBatch({
-            messages: failedBatch,
-            now,
-            availableAt: now + 30_000,
-            errorClass: 'queue_error',
-            errorMessage: 'Queue batch failed',
-        });
+            repository.leaseOutbox({
+                owner: 'failed-batch-dispatcher',
+                leaseMs: 10_000,
+                limit: 10,
+                importId: 728_200,
+            }),
+        );
+        await run(
+            repository.releaseOutboxBatch({
+                messages: failedBatch,
+                now,
+                availableAt: now + 30_000,
+                errorClass: 'queue_error',
+                errorMessage: 'Queue batch failed',
+            }),
+        );
         await expect(
             first<{ state: string; attempt_count: number }>(
                 `SELECT o.state, o.attempt_count FROM outbox_messages o
@@ -350,14 +374,16 @@ describe('OPML D1 repository', () => {
                  WHERE j.operation_id = 'opml-other-import'`,
             ),
         ).resolves.toEqual({ state: 'pending', attempt_count: 1 });
-        const retryBatch = await repository.leaseOutbox({
-            owner: 'retry-batch-dispatcher',
-            now: now + 30_000,
-            leaseMs: 10_000,
-            limit: 10,
-            importId: 728_200,
-        });
-        await repository.markDispatchedBatch(retryBatch, now + 30_000);
+        const retryBatch = await at(
+            now + 30_000,
+            repository.leaseOutbox({
+                owner: 'retry-batch-dispatcher',
+                leaseMs: 10_000,
+                limit: 10,
+                importId: 728_200,
+            }),
+        );
+        await run(repository.markDispatchedBatch(retryBatch, now + 30_000));
     });
 
     it('creates no duplicate refresh work for retried items or shared feeds', async () => {
@@ -368,61 +394,71 @@ describe('OPML D1 repository', () => {
         await insertUser(firstUserId, now);
         await insertUser(secondUserId, now);
 
-        await repository.createImport({
-            id: 719_101,
-            userId: firstUserId,
-            filename: null,
-            maxAttempts: 3,
+        await at(
             now,
-            items: [
-                {
-                    id: 719_102,
-                    jobId: 719_103,
-                    outboxId: 719_104,
-                    operationId: 'opml-retried-shared-first',
-                    position: 0,
-                    title: 'Original shared feed',
-                    customTitle: null,
-                    feedUrl: sharedFeedUrl,
-                    normalizedFeedUrl: sharedFeedUrl,
-                    siteUrl: null,
-                    categoryPath: [],
-                },
-            ],
-        });
-        const firstAttempt = await repository.claimJob({
-            operationId: 'opml-retried-shared-first',
-            owner: 'first-attempt',
+            repository.createImport({
+                id: 719_101,
+                userId: firstUserId,
+                filename: null,
+                maxAttempts: 3,
+                items: [
+                    {
+                        id: 719_102,
+                        jobId: 719_103,
+                        outboxId: 719_104,
+                        operationId: 'opml-retried-shared-first',
+                        position: 0,
+                        title: 'Original shared feed',
+                        customTitle: null,
+                        feedUrl: sharedFeedUrl,
+                        normalizedFeedUrl: sharedFeedUrl,
+                        siteUrl: null,
+                        categoryPath: [],
+                    },
+                ],
+            }),
+        );
+        const firstAttempt = await at(
             now,
-            leaseMs: 10_000,
-        });
+            repository.claimJob({
+                operationId: 'opml-retried-shared-first',
+                owner: 'first-attempt',
+                leaseMs: 10_000,
+            }),
+        );
         if (firstAttempt.type !== 'claimed') throw new Error('Expected claim');
-        await repository.recordFailure({
-            claim: firstAttempt.claim,
-            failedAt: now + 1,
-            retryable: true,
-            retryAt: now + 2,
-            errorClass: 'temporary_failure',
-            errorMessage: 'retry me',
-        });
-        const retried = await repository.claimJob({
-            operationId: 'opml-retried-shared-first',
-            owner: 'retried-attempt',
-            now: now + 2,
-            leaseMs: 10_000,
-        });
+        await at(
+            now + 1,
+            repository.recordFailure({
+                claim: firstAttempt.claim,
+                retryable: true,
+                retryAt: now + 2,
+                errorClass: 'temporary_failure',
+                errorMessage: 'retry me',
+            }),
+        );
+        const retried = await at(
+            now + 2,
+            repository.claimJob({
+                operationId: 'opml-retried-shared-first',
+                owner: 'retried-attempt',
+                leaseMs: 10_000,
+            }),
+        );
         if (retried.type !== 'claimed') throw new Error('Expected retry claim');
-        await repository.completeItem({
-            claim: retried.claim,
-            categoryId: 719_502,
-            ...discovery(719_503, now + 3),
-            feedUrl: sharedFeedUrl,
-            feedName: 'Canonical shared feed',
-            categoryName: 'Uncategorized',
-            siteUrl: null,
-            faviconUrl: null,
-            completedAt: now + 3,
-        });
+        await run(
+            repository.completeItem({
+                claim: retried.claim,
+                categoryId: 719_502,
+                ...discovery(719_503, now + 3),
+                feedUrl: sharedFeedUrl,
+                feedName: 'Canonical shared feed',
+                categoryName: 'Uncategorized',
+                siteUrl: null,
+                faviconUrl: null,
+                completedAt: now + 3,
+            }),
+        );
 
         const sharedFeedId = await scalar(
             'SELECT id AS value FROM feeds WHERE feed_url = ?',
@@ -430,47 +466,53 @@ describe('OPML D1 repository', () => {
         );
         if (sharedFeedId === null) throw new Error('Expected shared feed');
 
-        await repository.createImport({
-            id: 719_201,
-            userId: secondUserId,
-            filename: null,
-            maxAttempts: 3,
-            now: now + 4,
-            items: [
-                {
-                    id: 719_202,
-                    jobId: 719_203,
-                    outboxId: 719_204,
-                    operationId: 'opml-retried-shared-second',
-                    position: 0,
-                    title: 'Ignored fallback',
-                    customTitle: 'Second user title',
-                    feedUrl: sharedFeedUrl,
-                    normalizedFeedUrl: sharedFeedUrl,
-                    siteUrl: null,
-                    categoryPath: [],
-                },
-            ],
-        });
-        const sharedClaim = await repository.claimJob({
-            operationId: 'opml-retried-shared-second',
-            owner: 'shared-attempt',
-            now: now + 4,
-            leaseMs: 10_000,
-        });
+        await at(
+            now + 4,
+            repository.createImport({
+                id: 719_201,
+                userId: secondUserId,
+                filename: null,
+                maxAttempts: 3,
+                items: [
+                    {
+                        id: 719_202,
+                        jobId: 719_203,
+                        outboxId: 719_204,
+                        operationId: 'opml-retried-shared-second',
+                        position: 0,
+                        title: 'Ignored fallback',
+                        customTitle: 'Second user title',
+                        feedUrl: sharedFeedUrl,
+                        normalizedFeedUrl: sharedFeedUrl,
+                        siteUrl: null,
+                        categoryPath: [],
+                    },
+                ],
+            }),
+        );
+        const sharedClaim = await at(
+            now + 4,
+            repository.claimJob({
+                operationId: 'opml-retried-shared-second',
+                owner: 'shared-attempt',
+                leaseMs: 10_000,
+            }),
+        );
         if (sharedClaim.type !== 'claimed') throw new Error('Expected claim');
         await expect(
-            repository.completeItem({
-                claim: sharedClaim.claim,
-                categoryId: 719_602,
-                ...discovery(719_603, now + 5),
-                feedUrl: sharedFeedUrl,
-                feedName: 'Replacement canonical title',
-                categoryName: 'Uncategorized',
-                siteUrl: null,
-                faviconUrl: null,
-                completedAt: now + 5,
-            }),
+            run(
+                repository.completeItem({
+                    claim: sharedClaim.claim,
+                    categoryId: 719_602,
+                    ...discovery(719_603, now + 5),
+                    feedUrl: sharedFeedUrl,
+                    feedName: 'Replacement canonical title',
+                    categoryName: 'Uncategorized',
+                    siteUrl: null,
+                    faviconUrl: null,
+                    completedAt: now + 5,
+                }),
+            ),
         ).resolves.toEqual({ state: 'succeeded' });
 
         await expect(
@@ -491,7 +533,7 @@ describe('OPML D1 repository', () => {
             ),
         ).resolves.toEqual({ jobs: 0, outbox: 0 });
         await expect(
-            repository.listExportSubscriptions(secondUserId),
+            run(repository.exportSubscriptions(secondUserId)),
         ).resolves.toEqual([
             {
                 category: 'Uncategorized',
@@ -502,12 +544,14 @@ describe('OPML D1 repository', () => {
             },
         ]);
         await expect(
-            repository.claimJob({
-                operationId: 'opml-retried-shared-first',
-                owner: 'duplicate-delivery',
-                now: now + 6,
-                leaseMs: 10_000,
-            }),
+            at(
+                now + 6,
+                repository.claimJob({
+                    operationId: 'opml-retried-shared-first',
+                    owner: 'duplicate-delivery',
+                    leaseMs: 10_000,
+                }),
+            ),
         ).resolves.toEqual({ type: 'completed', state: 'succeeded' });
     });
 
@@ -554,46 +598,52 @@ describe('OPML D1 repository', () => {
             idBase: number,
             completedAt: number,
         ) => {
-            await repository.createImport({
-                id: importId,
-                userId,
-                filename: null,
-                maxAttempts: 3,
-                now: completedAt - 1,
-                items: [
-                    {
-                        id: idBase,
-                        jobId: idBase + 1,
-                        outboxId: idBase + 2,
-                        operationId,
-                        position: 0,
-                        title: 'Fallback title',
-                        customTitle: null,
-                        feedUrl,
-                        normalizedFeedUrl: feedUrl,
-                        siteUrl: null,
-                        categoryPath: [],
-                    },
-                ],
-            });
-            const claim = await repository.claimJob({
-                operationId,
-                owner: `${operationId}-owner`,
-                now: completedAt - 1,
-                leaseMs: 10_000,
-            });
+            await at(
+                completedAt - 1,
+                repository.createImport({
+                    id: importId,
+                    userId,
+                    filename: null,
+                    maxAttempts: 3,
+                    items: [
+                        {
+                            id: idBase,
+                            jobId: idBase + 1,
+                            outboxId: idBase + 2,
+                            operationId,
+                            position: 0,
+                            title: 'Fallback title',
+                            customTitle: null,
+                            feedUrl,
+                            normalizedFeedUrl: feedUrl,
+                            siteUrl: null,
+                            categoryPath: [],
+                        },
+                    ],
+                }),
+            );
+            const claim = await at(
+                completedAt - 1,
+                repository.claimJob({
+                    operationId,
+                    owner: `${operationId}-owner`,
+                    leaseMs: 10_000,
+                }),
+            );
             if (claim.type !== 'claimed') throw new Error('Expected claim');
-            return repository.completeItem({
-                claim: claim.claim,
-                categoryId: idBase + 4,
-                ...discovery(idBase + 5, completedAt),
-                feedUrl,
-                feedName: 'Replacement title',
-                categoryName: 'Uncategorized',
-                siteUrl: 'https://opml-existing-empty.example.test/',
-                faviconUrl: advertisedUrl,
-                completedAt,
-            });
+            return run(
+                repository.completeItem({
+                    claim: claim.claim,
+                    categoryId: idBase + 4,
+                    ...discovery(idBase + 5, completedAt),
+                    feedUrl,
+                    feedName: 'Replacement title',
+                    categoryName: 'Uncategorized',
+                    siteUrl: 'https://opml-existing-empty.example.test/',
+                    faviconUrl: advertisedUrl,
+                    completedAt,
+                }),
+            );
         };
 
         await expect(
@@ -659,28 +709,30 @@ describe('OPML D1 repository', () => {
         const otherUserId = 720_002;
         await insertUser(userId, now);
         await insertUser(otherUserId, now);
-        await repository.createImport({
-            id: 721_001,
-            userId,
-            filename: null,
-            maxAttempts: 2,
+        await at(
             now,
-            items: [
-                {
-                    id: 722_001,
-                    jobId: 723_001,
-                    outboxId: 724_001,
-                    operationId: 'opml-filtered-operation',
-                    position: 0,
-                    title: null,
-                    customTitle: null,
-                    feedUrl: 'https://filtered.example.test/rss',
-                    normalizedFeedUrl: 'https://filtered.example.test/rss',
-                    siteUrl: null,
-                    categoryPath: [],
-                },
-            ],
-        });
+            repository.createImport({
+                id: 721_001,
+                userId,
+                filename: null,
+                maxAttempts: 2,
+                items: [
+                    {
+                        id: 722_001,
+                        jobId: 723_001,
+                        outboxId: 724_001,
+                        operationId: 'opml-filtered-operation',
+                        position: 0,
+                        title: null,
+                        customTitle: null,
+                        feedUrl: 'https://filtered.example.test/rss',
+                        normalizedFeedUrl: 'https://filtered.example.test/rss',
+                        siteUrl: null,
+                        categoryPath: [],
+                    },
+                ],
+            }),
+        );
         await run(
             d1.batch([
                 {
@@ -712,12 +764,14 @@ describe('OPML D1 repository', () => {
             }),
         );
         await expect(
-            repository.leaseOutbox({
-                owner: 'incomplete-dispatcher',
+            at(
                 now,
-                leaseMs: 1_000,
-                limit: 10,
-            }),
+                repository.leaseOutbox({
+                    owner: 'incomplete-dispatcher',
+                    leaseMs: 1_000,
+                    limit: 10,
+                }),
+            ),
         ).resolves.toEqual([]);
         await run(
             d1.run({
@@ -726,17 +780,19 @@ describe('OPML D1 repository', () => {
             }),
         );
 
-        const leased = await repository.leaseOutbox({
-            owner: 'filtered-dispatcher',
+        const leased = await at(
             now,
-            leaseMs: 1_000,
-            limit: 10,
-        });
+            repository.leaseOutbox({
+                owner: 'filtered-dispatcher',
+                leaseMs: 1_000,
+                limit: 10,
+            }),
+        );
         expect(leased.map((message) => message.operationId)).toEqual([
             'opml-filtered-operation',
         ]);
         await expect(
-            repository.getImport(otherUserId, 721_001),
+            run(repository.getImport(otherUserId, 721_001)),
         ).resolves.toBeNull();
         await expect(
             first<{ state: string }>(
@@ -752,43 +808,47 @@ describe('OPML D1 repository', () => {
         const importId = 740_101;
         const operationId = 'opml-lost-delivery';
         await insertUser(userId, now);
-        await repository.createImport({
-            id: importId,
-            userId,
-            filename: null,
-            maxAttempts: 3,
+        await at(
             now,
-            items: [
-                {
-                    id: 740_201,
-                    jobId: 740_301,
-                    outboxId: 740_401,
-                    operationId,
-                    position: 0,
-                    title: null,
-                    customTitle: null,
-                    feedUrl: 'https://lost-delivery.example.test/rss',
-                    normalizedFeedUrl: 'https://lost-delivery.example.test/rss',
-                    siteUrl: null,
-                    categoryPath: [],
-                },
-            ],
-        });
+            repository.createImport({
+                id: importId,
+                userId,
+                filename: null,
+                maxAttempts: 3,
+                items: [
+                    {
+                        id: 740_201,
+                        jobId: 740_301,
+                        outboxId: 740_401,
+                        operationId,
+                        position: 0,
+                        title: null,
+                        customTitle: null,
+                        feedUrl: 'https://lost-delivery.example.test/rss',
+                        normalizedFeedUrl:
+                            'https://lost-delivery.example.test/rss',
+                        siteUrl: null,
+                        categoryPath: [],
+                    },
+                ],
+            }),
+        );
 
         for (let attempt = 1; attempt <= MAX_OUTBOX_ATTEMPTS; attempt += 1) {
             const dispatchedAt = now + attempt * 10_000;
-            const [message] = await repository.leaseOutbox({
-                owner: `lost-delivery-${attempt}`,
-                now: dispatchedAt,
-                leaseMs: 1_000,
-                limit: 1,
-            });
-            if (message === undefined) throw new Error('Expected outbox lease');
-            await repository.markDispatchedBatch([message], dispatchedAt);
-            const recovered = await repository.recoverActiveImports(
-                dispatchedAt + 1,
+            const [message] = await at(
                 dispatchedAt,
-                1,
+                repository.leaseOutbox({
+                    owner: `lost-delivery-${attempt}`,
+                    leaseMs: 1_000,
+                    limit: 1,
+                }),
+            );
+            if (message === undefined) throw new Error('Expected outbox lease');
+            await run(repository.markDispatchedBatch([message], dispatchedAt));
+            const recovered = await at(
+                dispatchedAt + 1,
+                repository.recoverActiveImports(dispatchedAt, 1),
             );
             expect(recovered, `recovery attempt ${attempt}`).toEqual({
                 imports: 0,
@@ -830,7 +890,7 @@ describe('OPML D1 repository', () => {
             error_class: 'queue_redrive_exhausted',
         });
         await expect(
-            repository.getImport(userId, importId),
+            run(repository.getImport(userId, importId)),
         ).resolves.toMatchObject({
             state: 'completed',
             failedItems: 1,
@@ -842,47 +902,53 @@ describe('OPML D1 repository', () => {
         const now = 2_200_002_000_000;
         const userId = 730_001;
         await insertUser(userId, now);
-        await repository.createImport({
-            id: 731_001,
-            userId,
-            filename: null,
-            maxAttempts: 3,
+        await at(
             now,
-            items: [
-                {
-                    id: 732_001,
-                    jobId: 733_001,
-                    outboxId: 734_001,
-                    operationId: 'opml-terminal-failure',
-                    position: 0,
-                    title: 'Private feed',
-                    customTitle: null,
-                    feedUrl: 'http://127.0.0.1/rss',
-                    normalizedFeedUrl: 'http://127.0.0.1/rss',
-                    siteUrl: null,
-                    categoryPath: [],
-                },
-            ],
-        });
-        const claim = await repository.claimJob({
-            operationId: 'opml-terminal-failure',
-            owner: 'failure-consumer',
+            repository.createImport({
+                id: 731_001,
+                userId,
+                filename: null,
+                maxAttempts: 3,
+                items: [
+                    {
+                        id: 732_001,
+                        jobId: 733_001,
+                        outboxId: 734_001,
+                        operationId: 'opml-terminal-failure',
+                        position: 0,
+                        title: 'Private feed',
+                        customTitle: null,
+                        feedUrl: 'http://127.0.0.1/rss',
+                        normalizedFeedUrl: 'http://127.0.0.1/rss',
+                        siteUrl: null,
+                        categoryPath: [],
+                    },
+                ],
+            }),
+        );
+        const claim = await at(
             now,
-            leaseMs: 10_000,
-        });
+            repository.claimJob({
+                operationId: 'opml-terminal-failure',
+                owner: 'failure-consumer',
+                leaseMs: 10_000,
+            }),
+        );
         if (claim.type !== 'claimed') throw new Error('Expected claim');
 
-        await repository.recordFailure({
-            claim: claim.claim,
-            failedAt: now + 1,
-            retryable: false,
-            retryAt: now + 30_000,
-            errorClass: 'FeedPolicyError',
-            errorMessage: 'forbidden_ip_address',
-        });
+        await at(
+            now + 1,
+            repository.recordFailure({
+                claim: claim.claim,
+                retryable: false,
+                retryAt: now + 30_000,
+                errorClass: 'FeedPolicyError',
+                errorMessage: 'forbidden_ip_address',
+            }),
+        );
 
         await expect(
-            repository.getImport(userId, 731_001),
+            run(repository.getImport(userId, 731_001)),
         ).resolves.toMatchObject({
             state: 'completed',
             failedItems: 1,
@@ -895,15 +961,17 @@ describe('OPML D1 repository', () => {
             ],
         });
         await expect(
-            repository.claimJob({
-                operationId: 'opml-terminal-failure',
-                owner: 'duplicate-consumer',
-                now: now + 2,
-                leaseMs: 10_000,
-            }),
+            at(
+                now + 2,
+                repository.claimJob({
+                    operationId: 'opml-terminal-failure',
+                    owner: 'duplicate-consumer',
+                    leaseMs: 10_000,
+                }),
+            ),
         ).resolves.toEqual({ type: 'dead', state: 'dead_lettered' });
         await expect(
-            repository.getImport(userId, 731_001),
+            run(repository.getImport(userId, 731_001)),
         ).resolves.toMatchObject({
             failedItems: 1,
         });

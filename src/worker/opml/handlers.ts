@@ -1,18 +1,17 @@
+import { Effect } from 'effect';
+
+import { servicesPerEnv } from '../http/route';
 import { recordCronResult, recordQueueDecision } from '../observability';
 import { singleQueueMessage } from '../queue';
-import type { OpmlOrchestrator } from './orchestration';
+import { Opml, type OpmlQueueDecision, opmlLayer } from './service';
 
 const MAX_QUEUE_DELAY_SECONDS = 12 * 60 * 60;
 
+const provideOpml = servicesPerEnv(opmlLayer);
+
 const applyDecision = (
     message: Message<unknown>,
-    decision:
-        | { readonly action: 'ack' | 'dead'; readonly reason: string }
-        | {
-              readonly action: 'retry';
-              readonly reason: string;
-              readonly retryDelaySeconds: number;
-          },
+    decision: OpmlQueueDecision,
 ): void => {
     if (decision.action === 'retry') {
         message.retry({
@@ -29,10 +28,9 @@ const applyDecision = (
     message.ack();
 };
 
-/** Parent integration supplies an invocation-scoped orchestrator and Queue binding. */
 export const handleOpmlQueue = async (
     batch: MessageBatch<unknown>,
-    orchestrator: OpmlOrchestrator,
+    env: Env,
 ): Promise<void> => {
     const message = singleQueueMessage(batch);
     if (message === null) {
@@ -43,27 +41,22 @@ export const handleOpmlQueue = async (
         return;
     }
 
-    const decision = await orchestrator.processQueueMessage(
-        message.body,
-        `opml-queue:${message.id}`,
+    const decision = await Effect.runPromise(
+        Opml.use((opml) =>
+            opml.processQueueMessage(message.body, `opml-queue:${message.id}`),
+        ).pipe(provideOpml(env)),
     );
     recordQueueDecision('opml', decision);
     applyDecision(message, decision);
 };
 
-export const handleOpmlCron = async (
-    orchestrator: OpmlOrchestrator,
-    input: {
-        readonly dispatchEnabled?: boolean;
-        readonly dispatchLimit?: number;
-        readonly recoveryLimit?: number;
-    } = {},
-): Promise<void> => {
-    const result = await orchestrator.runCron({
-        dispatch: input.dispatchEnabled,
-        dispatchLimit: input.dispatchLimit,
-        recoveryLimit: input.recoveryLimit,
-    });
+/** Recovers stalled imports, and dispatches their work when enabled. */
+export const handleOpmlCron = async (env: Env): Promise<void> => {
+    const result = await Effect.runPromise(
+        Opml.use((opml) => opml.runCron({ dispatch: opml.importEnabled })).pipe(
+            provideOpml(env),
+        ),
+    );
     recordCronResult(
         'opml',
         {

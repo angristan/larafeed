@@ -87,24 +87,24 @@ const categorySegment = (node: XmlRecord): string | null =>
 
 export const parseOpml = (source: string): readonly ParsedOpmlItem[] => {
     if (source.length === 0 || source.length > MAX_OPML_CHARACTERS) {
-        throw new OpmlValidationError('document_size');
+        throw new OpmlValidationError({ reason: 'document_size' });
     }
     if (/<!\s*(?:doctype|entity)\b/iu.test(source)) {
-        throw new OpmlValidationError('forbidden_declaration');
+        throw new OpmlValidationError({ reason: 'forbidden_declaration' });
     }
 
     let parsed: unknown;
     try {
         parsed = parser.parse(source, true);
     } catch {
-        throw new OpmlValidationError('malformed_xml');
+        throw new OpmlValidationError({ reason: 'malformed_xml' });
     }
 
     const document = record(parsed);
     const opml = record(document?.opml);
     const body = record(opml?.body);
     if (document === undefined || opml === undefined || body === undefined) {
-        throw new OpmlValidationError('unsupported_document');
+        throw new OpmlValidationError({ reason: 'unsupported_document' });
     }
 
     const items: ParsedOpmlItem[] = [];
@@ -116,7 +116,7 @@ export const parseOpml = (source: string): readonly ParsedOpmlItem[] => {
         depth: number,
     ): void => {
         if (depth > MAX_OPML_DEPTH) {
-            throw new OpmlValidationError('outline_depth');
+            throw new OpmlValidationError({ reason: 'outline_depth' });
         }
 
         for (const outline of outlines) {
@@ -127,7 +127,9 @@ export const parseOpml = (source: string): readonly ParsedOpmlItem[] => {
                 const normalizedFeedUrl = normalizeFeedIdentity(feedUrl);
                 if (!seen.has(normalizedFeedUrl)) {
                     if (items.length >= MAX_OPML_FEEDS) {
-                        throw new OpmlValidationError('too_many_feeds');
+                        throw new OpmlValidationError({
+                            reason: 'too_many_feeds',
+                        });
                     }
                     seen.add(normalizedFeedUrl);
                     items.push({

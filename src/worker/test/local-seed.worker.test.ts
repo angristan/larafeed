@@ -14,7 +14,7 @@ import { makeAuthRepository } from '../auth/repository';
 import { Charts } from '../charts/service';
 import { makeD1 } from '../infrastructure/d1';
 import { makeMcpRepository } from '../mcp/repository';
-import { makeOpmlRepository } from '../opml/repository';
+import { OpmlRepository } from '../opml/repository';
 import { Reader } from '../reader/service';
 import { toFtsQuery } from '../search/query';
 import { SubscriptionRepository } from '../subscriptions/repository';
@@ -177,7 +177,9 @@ describe('local development seed', () => {
         expect(charts.refreshes.length).toBeGreaterThan(80);
         expect(charts.activity.length).toBeGreaterThan(30);
 
-        const [opmlImport] = await makeOpmlRepository(d1).listImports(USER_ID);
+        const [opmlImport] = await Effect.runPromise(
+            buildService(OpmlRepository.make).listImports(USER_ID),
+        );
         expect(opmlImport?.state).toBe('completed');
         expect(opmlImport?.errors).toHaveLength(2);
 

@@ -5,13 +5,7 @@ import type { FaviconQueueMessage } from './favicons/job-types';
 import { makeD1 } from './infrastructure/d1';
 import type { RefreshQueueMessage } from './jobs';
 import { operationNames, traceOperation } from './observability';
-import {
-    handleOpmlCron,
-    handleOpmlQueue,
-    makeDefaultOpmlOrchestrator,
-    type OpmlQueueMessage,
-    opmlImportEnabled,
-} from './opml';
+import { handleOpmlCron, handleOpmlQueue, type OpmlQueueMessage } from './opml';
 import { handleRefreshCron, handleRefreshQueue } from './refresh/handlers';
 import { runScheduledSubsystems } from './scheduled';
 import { handleSearchIndexCron } from './search/indexer';
@@ -49,7 +43,7 @@ export default {
                 operationNames.opmlQueue,
                 'queue',
                 { batchSize: batch.messages.length },
-                () => handleOpmlQueue(batch, makeDefaultOpmlOrchestrator(env)),
+                () => handleOpmlQueue(batch, env),
             );
             return;
         }
@@ -75,9 +69,7 @@ export default {
                 ),
             () =>
                 traceOperation(operationNames.opmlCron, 'scheduled', {}, () =>
-                    handleOpmlCron(makeDefaultOpmlOrchestrator(env), {
-                        dispatchEnabled: opmlImportEnabled(env),
-                    }),
+                    handleOpmlCron(env),
                 ),
             () =>
                 traceOperation(

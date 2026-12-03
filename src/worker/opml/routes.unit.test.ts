@@ -1,11 +1,13 @@
-import { Effect } from 'effect';
+import { Effect, Layer } from 'effect';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AuthConfig } from '../auth/config';
 import type { AuthService } from '../auth/service';
-import type { OpmlOrchestrator } from './orchestration';
-import { opmlImportEnabled, registerOpmlRoutes } from './routes';
+import { Auth } from '../http/route';
+import { OpmlRepository } from './repository';
+import { registerOpmlRoutes } from './routes';
+import { Opml, opmlImportEnabled } from './service';
 
 const origin = 'https://larafeed-test.stanislas.cloud';
 const config: AuthConfig = {
@@ -49,6 +51,58 @@ const response = {
     errors: [],
 };
 
+const session = {
+    sessionId: 1,
+    user: {
+        id: 2,
+        username: 'owner',
+        displayName: 'Owner',
+        isAdmin: false,
+    },
+    expiresAt: 2_000_000_000_000,
+    csrfTokenHash: new Uint8Array(32),
+};
+
+/**
+ * The real OPML service, with `opml` methods replaced, over a stub
+ * repository.
+ */
+const opmlApp = (input: {
+    readonly auth: Partial<AuthService>;
+    readonly opml?: Partial<Opml['Service']>;
+    readonly repository?: Partial<OpmlRepository['Service']>;
+    readonly importEnabled?: boolean;
+    readonly limit?: RateLimit['limit'];
+}) => {
+    const app = new Hono<{ Bindings: Env }>();
+    const opml = Opml.make({
+        sendBatch: async () => undefined,
+        discoverFeed: () => Effect.die('unexpected discovery'),
+        rateLimiter: {
+            limit: input.limit ?? (async () => ({ success: true })),
+        },
+        importEnabled: input.importEnabled ?? true,
+    }).pipe(Effect.map((service) => ({ ...service, ...input.opml })));
+    registerOpmlRoutes(app, {
+        services: () =>
+            Layer.mergeAll(
+                Layer.succeed(Auth, {
+                    config,
+                    service: input.auth as AuthService,
+                }),
+                Layer.effect(Opml, opml),
+            ).pipe(
+                Layer.provideMerge(
+                    Layer.succeed(
+                        OpmlRepository,
+                        input.repository as OpmlRepository['Service'],
+                    ),
+                ),
+            ),
+    });
+    return app;
+};
+
 describe('OPML routes', () => {
     it('enables imports only for the exact rollout value', () => {
         expect(opmlImportEnabled({ OPML_IMPORT_ENABLED: 'true' })).toBe(true);
@@ -58,33 +112,13 @@ describe('OPML routes', () => {
 
     it('rejects new imports before persistence when disabled', async () => {
         const createImport = vi.fn();
-        const app = new Hono<{ Bindings: Env }>();
-        registerOpmlRoutes(app, {
-            runtimeFactory: () =>
-                Effect.succeed({
-                    auth: {
-                        config,
-                        service: {
-                            authenticateSession: () =>
-                                Effect.succeed({
-                                    sessionId: 1,
-                                    user: {
-                                        id: 2,
-                                        username: 'owner',
-                                        displayName: 'Owner',
-                                        isAdmin: false,
-                                    },
-                                    expiresAt: 2_000_000_000_000,
-                                    csrfTokenHash: new Uint8Array(32),
-                                }),
-                            authorizeMutation: () => Effect.void,
-                        } as unknown as AuthService,
-                    },
-                    orchestrator: {
-                        createImport,
-                    } as unknown as OpmlOrchestrator,
-                    importEnabled: false,
-                }),
+        const app = opmlApp({
+            auth: {
+                authenticateSession: () => Effect.succeed(session),
+                authorizeMutation: () => Effect.succeed(undefined),
+            },
+            opml: { createImport },
+            importEnabled: false,
         });
 
         const result = await app.request(
@@ -102,11 +136,7 @@ describe('OPML routes', () => {
                     filename: 'feeds.opml',
                 }),
             },
-            {
-                AUTH_RATE_LIMITER: {
-                    limit: () => Promise.resolve({ success: true }),
-                },
-            } as unknown as Env,
+            {} as Env,
         );
 
         expect(result.status).toBe(503);
@@ -120,47 +150,23 @@ describe('OPML routes', () => {
     });
 
     it('requires session, CSRF, rate limit, and returns a typed import', async () => {
-        const session = {
-            sessionId: 1,
-            user: {
-                id: 2,
-                username: 'owner',
-                displayName: 'Owner',
-                isAdmin: false,
-            },
-            expiresAt: 2_000_000_000_000,
-            csrfTokenHash: new Uint8Array(32),
-        };
         const authenticateSession = vi.fn(() => Effect.succeed(session));
-        const authorizeMutation = vi.fn(() => Effect.void);
-        const createImport = vi.fn(() => Promise.resolve(response));
+        const authorizeMutation = vi.fn(() => Effect.succeed(undefined));
+        const createImport = vi.fn(() => Effect.succeed(response));
         const dispatchOutbox = vi.fn(() =>
-            Promise.resolve({
+            Effect.succeed({
                 leased: 1,
                 sent: 1,
                 released: 0,
                 ambiguous: 0,
             }),
         );
-        const app = new Hono<{ Bindings: Env }>();
-        registerOpmlRoutes(app, {
-            runtimeFactory: () =>
-                Effect.succeed({
-                    auth: {
-                        config,
-                        service: {
-                            authenticateSession,
-                            authorizeMutation,
-                        } as unknown as AuthService,
-                    },
-                    orchestrator: {
-                        createImport,
-                        dispatchOutbox,
-                    } as unknown as OpmlOrchestrator,
-                    importEnabled: true,
-                }),
-        });
         const limit = vi.fn(() => Promise.resolve({ success: true }));
+        const app = opmlApp({
+            auth: { authenticateSession, authorizeMutation },
+            opml: { createImport, dispatchOutbox },
+            limit,
+        });
 
         const result = await app.request(
             '/api/opml/imports',
@@ -177,7 +183,7 @@ describe('OPML routes', () => {
                     filename: 'feeds.opml',
                 }),
             },
-            { AUTH_RATE_LIMITER: { limit } } as unknown as Env,
+            {} as Env,
         );
 
         expect(result.status).toBe(202);
@@ -195,33 +201,11 @@ describe('OPML routes', () => {
     });
 
     it('exports with the legacy feeds.opml filename', async () => {
-        const session = {
-            sessionId: 1,
-            user: {
-                id: 2,
-                username: 'owner',
-                displayName: 'Owner',
-                isAdmin: false,
+        const app = opmlApp({
+            auth: { authenticateSession: () => Effect.succeed(session) },
+            opml: {
+                exportOpml: () => Effect.succeed('<opml version="2.0" />'),
             },
-            expiresAt: 2_000_000_000_000,
-            csrfTokenHash: new Uint8Array(32),
-        };
-        const app = new Hono<{ Bindings: Env }>();
-        registerOpmlRoutes(app, {
-            runtimeFactory: () =>
-                Effect.succeed({
-                    auth: {
-                        config,
-                        service: {
-                            authenticateSession: () => Effect.succeed(session),
-                        } as unknown as AuthService,
-                    },
-                    orchestrator: {
-                        exportOpml: () =>
-                            Promise.resolve('<opml version="2.0" />'),
-                    } as unknown as OpmlOrchestrator,
-                    importEnabled: true,
-                }),
         });
 
         for (const path of ['/api/opml/export', '/export']) {
@@ -232,11 +216,7 @@ describe('OPML routes', () => {
                         Cookie: `${config.sessionCookie.name}=session`,
                     },
                 },
-                {
-                    AUTH_RATE_LIMITER: {
-                        limit: () => Promise.resolve({ success: true }),
-                    },
-                } as unknown as Env,
+                {} as Env,
             );
 
             expect(result.status).toBe(200);
@@ -248,32 +228,9 @@ describe('OPML routes', () => {
     });
 
     it('returns not found instead of exposing another user import', async () => {
-        const session = {
-            sessionId: 1,
-            user: {
-                id: 2,
-                username: 'owner',
-                displayName: 'Owner',
-                isAdmin: false,
-            },
-            expiresAt: 2_000_000_000_000,
-            csrfTokenHash: new Uint8Array(32),
-        };
-        const app = new Hono<{ Bindings: Env }>();
-        registerOpmlRoutes(app, {
-            runtimeFactory: () =>
-                Effect.succeed({
-                    auth: {
-                        config,
-                        service: {
-                            authenticateSession: () => Effect.succeed(session),
-                        } as unknown as AuthService,
-                    },
-                    orchestrator: {
-                        getImport: () => Promise.resolve(null),
-                    } as unknown as OpmlOrchestrator,
-                    importEnabled: true,
-                }),
+        const app = opmlApp({
+            auth: { authenticateSession: () => Effect.succeed(session) },
+            repository: { getImport: () => Effect.succeed(null) },
         });
 
         const result = await app.request(
@@ -283,11 +240,7 @@ describe('OPML routes', () => {
                     Cookie: `${config.sessionCookie.name}=session`,
                 },
             },
-            {
-                AUTH_RATE_LIMITER: {
-                    limit: () => Promise.resolve({ success: true }),
-                },
-            } as unknown as Env,
+            {} as Env,
         );
 
         expect(result.status).toBe(404);
