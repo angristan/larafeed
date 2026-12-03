@@ -1391,7 +1391,12 @@ export const ReaderSidebar = memo(function ReaderSidebar({
 
     const viewportRef = useRef<HTMLDivElement>(null);
     const estimateRowSize = useCallback(
-        (index: number) => (rows[index]?.kind === 'category' ? 32 : 28),
+        (index: number) =>
+            rows[index]?.kind !== 'category'
+                ? 28
+                : index === 0
+                  ? 32
+                  : CATEGORY_SEPARATOR_SPACE + 32,
         [rows],
     );
     const getRowKey = useCallback(
@@ -1588,9 +1593,14 @@ export const ReaderSidebar = memo(function ReaderSidebar({
                                         className={
                                             row.kind === 'feed'
                                                 ? classes.virtualFeedRow
-                                                : undefined
+                                                : classes.virtualCategoryRow
                                         }
                                         data-index={item.index}
+                                        data-separated={
+                                            (row.kind === 'category' &&
+                                                item.index > 0) ||
+                                            undefined
+                                        }
                                         key={item.key}
                                         ref={measureRow}
                                         style={{
@@ -1771,6 +1781,10 @@ const CategoryRow = memo(function CategoryRow({
         </div>
     );
 }, sameCategoryRowProps);
+
+// Space above every category but the first: a 1px rule with 4px on each
+// side (ReaderSidebar.module.css, .virtualCategoryRow).
+const CATEGORY_SEPARATOR_SPACE = 9;
 
 // Rendered only while the tooltip is open, so rows do not format refresh
 // dates on every render.
