@@ -318,48 +318,59 @@
     margin-bottom: 0;
 }
 
-/* Opening or closing a category grows or shrinks its feed rows. Each row
-   animates its own height; the virtual list measures it every frame, so
-   the rows below slide along. */
-.virtualFeedRow[data-motion] {
-    display: grid;
-    animation: sidebar-row-open var(--ds-motion-standard)
+/* Opening or closing a category: the list takes its new layout at once,
+   then every row below the category slides from where it was
+   (--row-shift) back to its place, and newly shown feeds fade in behind
+   them. Only translate and opacity animate, so no frame re-lays out the
+   list. The two animation names alternate (data-run) so a second toggle
+   restarts the slide. */
+.virtualFeedRow[data-motion='shift'],
+.virtualCategoryRow[data-motion='shift'] {
+    animation: sidebar-row-shift-0 var(--ds-motion-standard)
         var(--ds-motion-easing) both;
 }
 
-.virtualFeedRow[data-motion='closing'] {
-    animation-name: sidebar-row-close;
+[data-motion='shift'][data-run='1'] {
+    animation-name: sidebar-row-shift-1;
 }
 
-.virtualFeedRow[data-motion] > * {
-    min-height: 0;
-    overflow: hidden;
+.virtualFeedRow[data-motion='enter'] {
+    animation: sidebar-row-enter-0 var(--ds-motion-standard)
+        var(--ds-motion-easing) both;
 }
 
-@keyframes sidebar-row-open {
+.virtualFeedRow[data-motion='enter'][data-run='1'] {
+    animation-name: sidebar-row-enter-1;
+}
+
+@keyframes sidebar-row-shift-0 {
     from {
-        grid-template-rows: 0fr;
-        padding-bottom: 0;
+        translate: 0 var(--row-shift);
+    }
+}
+
+@keyframes sidebar-row-shift-1 {
+    from {
+        translate: 0 var(--row-shift);
+    }
+}
+
+@keyframes sidebar-row-enter-0 {
+    from {
         opacity: 0;
     }
 
-    to {
-        grid-template-rows: 1fr;
-        padding-bottom: 1px;
-        opacity: 1;
+    40% {
+        opacity: 0;
     }
 }
 
-@keyframes sidebar-row-close {
+@keyframes sidebar-row-enter-1 {
     from {
-        grid-template-rows: 1fr;
-        padding-bottom: 1px;
-        opacity: 1;
+        opacity: 0;
     }
 
-    to {
-        grid-template-rows: 0fr;
-        padding-bottom: 0;
+    40% {
         opacity: 0;
     }
 }
@@ -529,7 +540,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .virtualFeedRow[data-motion] {
+    .virtualFeedRow[data-motion],
+    .virtualCategoryRow[data-motion] {
         animation: none;
     }
 
