@@ -1,10 +1,6 @@
 import type { ReaderEntryDetail } from '@shared/schemas/reader';
 import { Effect } from 'effect';
 
-import type {
-    FullContentRateLimited,
-    FullContentStorageError,
-} from '../fullcontent/errors';
 import type { FullContentService } from '../fullcontent/service';
 import type { ReaderService } from '../reader/service';
 import { htmlToText, truncateText } from './content';
@@ -21,9 +17,6 @@ export interface EntryContentServices {
     readonly reader: ReaderService;
     /** Null when full-article fetching is not configured. */
     readonly fullContent: FullContentService | null;
-    readonly limitFullContent: (
-        userId: number,
-    ) => Effect.Effect<void, FullContentRateLimited | FullContentStorageError>;
 }
 
 export interface EntryContentOptions {
@@ -54,7 +47,7 @@ export interface RenderedEntry {
 
 const fullContentErrors: Readonly<Record<string, string>> = {
     FullContentDisabled: 'full article fetching is turned off',
-    FullContentRateLimited: 'too many article fetches; try again in a minute',
+    RateLimited: 'too many article fetches; try again in a minute',
     FullContentSourceMissing: 'the entry has no article URL',
     FullContentExtractError: 'no article text was found on the page',
     FullContentTooLarge: 'the article is too large',
@@ -83,7 +76,7 @@ const fetchArticleHtml = (
     if (fullContent === null) {
         return Effect.succeed({ error: fullContentErrors.FullContentDisabled });
     }
-    return services.limitFullContent(userId).pipe(
+    return fullContent.limit(userId).pipe(
         Effect.flatMap(() => fullContent.fetchContent(userId, entryId)),
         Effect.map((response) =>
             response.fullContent === null

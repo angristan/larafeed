@@ -1,12 +1,18 @@
+import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { SummaryConfig } from '../summaries/config';
+import { buildService } from '../test/services';
 import { FullContentFetchError } from './errors';
 import type { ArticlePageFetcher } from './fetch';
-import type { FullContentRepository } from './repository';
-import { makeFullContentService } from './service';
+import { FullContent, type FullContentOptions } from './service';
 import type { FullContentStore, StoredFullContent } from './store';
+
+const USER = 8_810_001;
+const ENTRY = 8_840_001;
+// The same feed's entry without an article link.
+const ENTRY_WITHOUT_URL = 8_840_002;
 
 const enabledSummaryConfig: SummaryConfig = {
     enabled: true,
@@ -30,6 +36,53 @@ const articlePage = `<!doctype html><html>
 <footer>Footer noise.</footer>
 </body></html>`;
 
+beforeAll(async () => {
+    const now = 1_760_000_000_000;
+    const feed = 8_820_001;
+    const category = 8_830_001;
+    await env.DB.batch([
+        env.DB.prepare(
+            `INSERT INTO users (id, webauthn_user_handle, username, email,
+                display_name, created_at, updated_at)
+             VALUES (?, ?, 'full-content', 'full-content@example.test',
+                'Reader', ?, ?)`,
+        ).bind(USER, new Uint8Array(32).fill(9), now, now),
+        env.DB.prepare(
+            `INSERT INTO feeds (id, name, feed_url, next_refresh_at,
+                created_at, updated_at)
+             VALUES (?, 'Feed', 'https://example.test/full.xml', ?, ?, ?)`,
+        ).bind(feed, now, now, now),
+        env.DB.prepare(
+            `INSERT INTO subscription_categories (id, user_id, name,
+                created_at, updated_at)
+             VALUES (?, ?, 'Articles', ?, ?)`,
+        ).bind(category, USER, now, now),
+        env.DB.prepare(
+            `INSERT INTO feed_subscriptions (user_id, feed_id, category_id,
+                created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?)`,
+        ).bind(USER, feed, category, now, now),
+        ...[
+            [ENTRY, 'https://example.test/article'],
+            [ENTRY_WITHOUT_URL, null],
+        ].map(([id, url]) =>
+            env.DB.prepare(
+                `INSERT INTO entries (id, feed_id, deduplication_key, title,
+                    url, published_at, content_status, created_at, updated_at)
+                 VALUES (?, ?, ?, 'Title', ?, ?, 'oversized', ?, ?)`,
+            ).bind(
+                id,
+                feed,
+                new Uint8Array(32).fill(Number(id) % 251),
+                url,
+                now,
+                now,
+                now,
+            ),
+        ),
+    ]);
+});
+
 const makeMemoryStore = (): FullContentStore & {
     readonly records: Map<number, StoredFullContent>;
 } => {
@@ -44,48 +97,39 @@ const makeMemoryStore = (): FullContentStore & {
     };
 };
 
-const repository: FullContentRepository = {
-    findOwnedEntry: (_userId, entryId) =>
-        Effect.succeed({
-            entryId,
-            title: 'Title',
-            url: 'https://example.test/article',
-        }),
-};
-
 const fetchPageOk: ArticlePageFetcher = () =>
     Effect.succeed({
         html: articlePage,
         finalUrl: new URL('https://example.test/article'),
     });
 
-const identityRewrite = (_entryId: number, html: string) =>
-    Promise.resolve(html);
-
-const makeService = (
-    overrides: Partial<Parameters<typeof makeFullContentService>[0]> = {},
-) =>
-    makeFullContentService({
-        config: { enabled: true },
-        summaryConfig: enabledSummaryConfig,
-        repository,
-        store: makeMemoryStore(),
-        fetchPage: fetchPageOk,
-        now: () => 1_900_000_000_000,
-        rewriteImages: identityRewrite,
-        ...overrides,
-    });
+const makeService = (overrides: Partial<FullContentOptions> = {}) =>
+    buildService(
+        FullContent.make({
+            enabled: true,
+            summaryConfig: enabledSummaryConfig,
+            store: makeMemoryStore(),
+            fetchPage: fetchPageOk,
+            limiter: { limit: () => Promise.resolve({ success: true }) },
+            rewriteImages: (_entryId, html) => Promise.resolve(html),
+            ...overrides,
+        }),
+    );
 
 describe('full content service', () => {
     it('returns null when nothing is cached', async () => {
-        const response = await Effect.runPromise(makeService().get(7, 31));
+        const response = await Effect.runPromise(
+            makeService().get(USER, ENTRY),
+        );
         expect(response.fullContent).toBeNull();
     });
 
     it('fetches, extracts, sanitizes, and stores the article', async () => {
         const store = makeMemoryStore();
         const service = makeService({ store });
-        const response = await Effect.runPromise(service.fetchContent(7, 31));
+        const response = await Effect.runPromise(
+            service.fetchContent(USER, ENTRY),
+        );
 
         expect(response.fullContent).not.toBeNull();
         expect(response.fullContent?.html).toContain('Paragraph 1');
@@ -93,7 +137,7 @@ describe('full content service', () => {
         expect(response.fullContent?.sourceUrl).toBe(
             'https://example.test/article',
         );
-        expect(store.records.get(31)?.summary).toBeNull();
+        expect(store.records.get(ENTRY)?.summary).toBeNull();
     });
 
     it('returns the cached record without fetching again', async () => {
@@ -101,20 +145,14 @@ describe('full content service', () => {
         const fetchPage = vi.fn(fetchPageOk);
         const service = makeService({ store, fetchPage });
 
-        await Effect.runPromise(service.fetchContent(7, 31));
-        await Effect.runPromise(service.fetchContent(7, 31));
+        await Effect.runPromise(service.fetchContent(USER, ENTRY));
+        await Effect.runPromise(service.fetchContent(USER, ENTRY));
         expect(fetchPage).toHaveBeenCalledTimes(1);
     });
 
     it('fails when the entry has no source URL', async () => {
-        const service = makeService({
-            repository: {
-                findOwnedEntry: (_userId, entryId) =>
-                    Effect.succeed({ entryId, title: 'Title', url: null }),
-            },
-        });
         const error = await Effect.runPromise(
-            Effect.flip(service.fetchContent(7, 31)),
+            Effect.flip(makeService().fetchContent(USER, ENTRY_WITHOUT_URL)),
         );
         expect(error).toMatchObject({ _tag: 'FullContentSourceMissing' });
     });
@@ -125,7 +163,7 @@ describe('full content service', () => {
                 Effect.fail(new FullContentFetchError({ kind: 'timeout' })),
         });
         const error = await Effect.runPromise(
-            Effect.flip(service.fetchContent(7, 31)),
+            Effect.flip(service.fetchContent(USER, ENTRY)),
         );
         expect(error).toMatchObject({
             _tag: 'FullContentFetchError',
@@ -142,15 +180,15 @@ describe('full content service', () => {
                 }),
         });
         const error = await Effect.runPromise(
-            Effect.flip(service.fetchContent(7, 31)),
+            Effect.flip(service.fetchContent(USER, ENTRY)),
         );
         expect(error).toMatchObject({ _tag: 'FullContentExtractError' });
     });
 
     it('fails when the feature is disabled', async () => {
-        const service = makeService({ config: { enabled: false } });
+        const service = makeService({ enabled: false });
         const error = await Effect.runPromise(
-            Effect.flip(service.fetchContent(7, 31)),
+            Effect.flip(service.fetchContent(USER, ENTRY)),
         );
         expect(error).toMatchObject({ _tag: 'FullContentDisabled' });
     });
@@ -166,8 +204,10 @@ describe('full content service', () => {
             provider: { generate },
         });
 
-        await Effect.runPromise(service.fetchContent(7, 31));
-        const response = await Effect.runPromise(service.summarize(7, 31));
+        await Effect.runPromise(service.fetchContent(USER, ENTRY));
+        const response = await Effect.runPromise(
+            service.summarize(USER, ENTRY),
+        );
 
         expect(generate).toHaveBeenCalledTimes(1);
         expect(generate.mock.calls[0]?.[0]).toMatchObject({ title: 'Title' });
@@ -176,7 +216,7 @@ describe('full content service', () => {
             model: '@cf/test/model',
             promptVersion: 'entry-summary-v1',
         });
-        expect(store.records.get(31)?.summary?.html).toBe(
+        expect(store.records.get(ENTRY)?.summary?.html).toBe(
             '<p><strong>Summary.</strong></p>',
         );
     });
@@ -186,9 +226,9 @@ describe('full content service', () => {
         const generate = vi.fn(() => Effect.succeed('<p>Summary.</p>'));
         const service = makeService({ store, provider: { generate } });
 
-        await Effect.runPromise(service.fetchContent(7, 31));
-        await Effect.runPromise(service.summarize(7, 31));
-        await Effect.runPromise(service.summarize(7, 31));
+        await Effect.runPromise(service.fetchContent(USER, ENTRY));
+        await Effect.runPromise(service.summarize(USER, ENTRY));
+        await Effect.runPromise(service.summarize(USER, ENTRY));
         expect(generate).toHaveBeenCalledTimes(1);
     });
 
@@ -197,9 +237,25 @@ describe('full content service', () => {
             provider: { generate: () => Effect.succeed('<p>x</p>') },
         });
         const error = await Effect.runPromise(
-            Effect.flip(service.summarize(7, 31)),
+            Effect.flip(service.summarize(USER, ENTRY)),
         );
         expect(error).toMatchObject({ _tag: 'FullContentUnavailable' });
+    });
+
+    it('fails for an entry the user is not subscribed to', async () => {
+        const error = await Effect.runPromise(
+            Effect.flip(makeService().fetchContent(USER + 1, ENTRY)),
+        );
+        expect(error).toMatchObject({ _tag: 'NotFound' });
+    });
+
+    it('rate limits fetches per user', async () => {
+        const limit = vi.fn(() => Promise.resolve({ success: false }));
+        const error = await Effect.runPromise(
+            Effect.flip(makeService({ limiter: { limit } }).limit(USER)),
+        );
+        expect(error).toMatchObject({ _tag: 'RateLimited' });
+        expect(limit).toHaveBeenCalledWith({ key: `full-content:${USER}` });
     });
 
     it('fails summarize when AI summaries are disabled', async () => {
@@ -210,7 +266,7 @@ describe('full content service', () => {
             },
         });
         const error = await Effect.runPromise(
-            Effect.flip(service.summarize(7, 31)),
+            Effect.flip(service.summarize(USER, ENTRY)),
         );
         expect(error).toMatchObject({ _tag: 'FullContentSummaryDisabled' });
     });

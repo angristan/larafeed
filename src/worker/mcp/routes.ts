@@ -12,10 +12,7 @@ import { generateSafeId } from '../auth/crypto';
 import { type AuthRuntime, makeDefaultAuthRuntime } from '../auth/routes';
 import type { AuthenticatedSession } from '../auth/service';
 import { Database } from '../db/database';
-import {
-    fullContentRateLimit,
-    makeFullContentServiceForEnv,
-} from '../fullcontent/routes';
+import { FullContent, fullContentOptions } from '../fullcontent/service';
 import { recoverHttpCause } from '../http/failures';
 import {
     isRequestBodyTooLarge,
@@ -86,9 +83,11 @@ export const defaultMcpToolServices: McpToolServicesFactory = (env) =>
         ),
         // A broken full-content configuration only disables that option;
         // every other tool keeps working.
-        fullContent: makeFullContentServiceForEnv(env, {
-            proxyImages: false,
-        }).pipe(Effect.orElseSucceed(() => null)),
+        fullContent: fullContentOptions(env, { proxyImages: false }).pipe(
+            Effect.flatMap(FullContent.make),
+            Effect.provide(Database.layer(env.DB)),
+            Effect.orElseSucceed(() => null),
+        ),
         // Proxied image URLs are relative to Larafeed and need a session, so
         // MCP clients get the publisher's URLs.
         reader: Reader.make({ proxyImages: false }).pipe(
@@ -102,8 +101,6 @@ export const defaultMcpToolServices: McpToolServicesFactory = (env) =>
                 reader,
                 subscriptions,
                 fullContent,
-                limitFullContent: (userId: number) =>
-                    fullContentRateLimit(env, userId),
                 contentPrefixes: repository.contentPrefixes,
                 publicOrigin: env.AUTH_ORIGIN,
             };

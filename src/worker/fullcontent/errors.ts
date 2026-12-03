@@ -5,11 +5,7 @@ export class FullContentConfigError extends Schema.TaggedError<FullContentConfig
     {},
 ) {}
 
-export class FullContentValidationError extends Schema.TaggedError<FullContentValidationError>()(
-    'FullContentValidationError',
-    {},
-) {}
-
+/** Only the D1-wrapper repository that images/routes.ts uses fails with it. */
 export class FullContentNotFound extends Schema.TaggedError<FullContentNotFound>()(
     'FullContentNotFound',
     {},
@@ -22,11 +18,6 @@ export class FullContentDisabled extends Schema.TaggedError<FullContentDisabled>
 
 export class FullContentSummaryDisabled extends Schema.TaggedError<FullContentSummaryDisabled>()(
     'FullContentSummaryDisabled',
-    {},
-) {}
-
-export class FullContentRateLimited extends Schema.TaggedError<FullContentRateLimited>()(
-    'FullContentRateLimited',
     {},
 ) {}
 
@@ -66,20 +57,5 @@ export class FullContentFetchError extends Schema.TaggedError<FullContentFetchEr
     {
         kind: FullContentFetchFailureKind,
         status: Schema.optional(Schema.Int),
-    },
-) {}
-
-export class FullContentStorageError extends Schema.TaggedError<FullContentStorageError>()(
-    'FullContentStorageError',
-    {
-        operation: Schema.String,
-        cause: Schema.Defect(),
-    },
-) {}
-
-export class FullContentInvariantError extends Schema.TaggedError<FullContentInvariantError>()(
-    'FullContentInvariantError',
-    {
-        operation: Schema.String,
     },
 ) {}

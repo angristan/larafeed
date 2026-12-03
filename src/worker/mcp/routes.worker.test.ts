@@ -85,8 +85,8 @@ const toolServices: McpToolServicesFactory = (workerEnv) =>
     defaultMcpToolServices(workerEnv).pipe(
         Effect.map((services) => ({
             ...services,
-            limitFullContent: () => Effect.void,
             fullContent: {
+                limit: () => Effect.void,
                 fetchContent: (_userId: number, entryId: number) =>
                     Effect.succeed({
                         fullContent: {

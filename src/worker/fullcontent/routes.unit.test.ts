@@ -1,18 +1,16 @@
 import { ApiErrorResponse, EntryFullContentResponse } from '@shared/http';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthConfig } from '../auth/config';
 import { CsrfInvalid } from '../auth/errors';
 import type { AuthRuntime } from '../auth/routes';
 import type { AuthenticatedSession, AuthService } from '../auth/service';
-import {
-    FullContentFetchError,
-    FullContentNotFound,
-    FullContentUnavailable,
-} from './errors';
+import { NotFound, RateLimited } from '../errors';
+import { Auth } from '../http/route';
+import { FullContentFetchError, FullContentUnavailable } from './errors';
 import { registerFullContentRoutes } from './routes';
-import type { FullContentService } from './service';
+import { FullContent, type FullContentService } from './service';
 
 const origin = 'https://larafeed-test.stanislas.cloud';
 const config: AuthConfig = {
@@ -77,6 +75,7 @@ const makeService = (
             ),
         fetchContent: () => Effect.succeed(response),
         summarize: () => Effect.succeed(response),
+        limit: () => Effect.void,
         ...overrides,
     }) as FullContentService;
 
@@ -84,7 +83,11 @@ const makeApp = (service = makeService(), authService = makeAuthService()) => {
     const app = new Hono<{ Bindings: Env }>();
     const auth: AuthRuntime = { config, service: authService };
     registerFullContentRoutes(app, {
-        runtimeFactory: () => Effect.succeed({ auth, service }),
+        services: () =>
+            Layer.merge(
+                Layer.succeed(Auth, auth),
+                Layer.succeed(FullContent, service),
+            ),
     });
     return app;
 };
@@ -100,8 +103,6 @@ const post = {
     },
     body: '{}',
 };
-const envWithLimit = (limit: ReturnType<typeof vi.fn>) =>
-    ({ AUTH_RATE_LIMITER: { limit } }) as unknown as Env;
 
 describe('full content routes', () => {
     it('returns a side-effect-free authenticated GET response', async () => {
@@ -130,7 +131,7 @@ describe('full content routes', () => {
     it('maps ownership failures to an opaque not found response', async () => {
         const app = makeApp(
             makeService({
-                get: () => Effect.fail(new FullContentNotFound()),
+                get: () => Effect.fail(new NotFound()),
             }),
         );
         const result = await app.request('/api/entries/31/full-content', {
@@ -143,19 +144,15 @@ describe('full content routes', () => {
     });
 
     it('requires session CSRF before consuming the per-user limit', async () => {
-        const limit = vi.fn(() => Promise.resolve({ success: true }));
+        const limit = vi.fn(() => Effect.void);
         const fetchContent = vi.fn(() => Effect.succeed(response));
         const app = makeApp(
-            makeService({ fetchContent }),
+            makeService({ fetchContent, limit }),
             makeAuthService({
                 authorizeMutation: () => Effect.fail(new CsrfInvalid()),
             }),
         );
-        const result = await app.request(
-            '/api/entries/31/full-content',
-            post,
-            envWithLimit(limit),
-        );
+        const result = await app.request('/api/entries/31/full-content', post);
 
         expect(result.status).toBe(403);
         expect(limit).not.toHaveBeenCalled();
@@ -163,33 +160,32 @@ describe('full content routes', () => {
     });
 
     it('rate limits by authenticated user before fetching', async () => {
-        const limit = vi.fn(() => Promise.resolve({ success: false }));
+        const limit = vi.fn(() => Effect.fail(new RateLimited()));
         const fetchContent = vi.fn(() => Effect.succeed(response));
-        const app = makeApp(makeService({ fetchContent }));
-        const result = await app.request(
-            '/api/entries/31/full-content',
-            post,
-            envWithLimit(limit),
-        );
+        const app = makeApp(makeService({ fetchContent, limit }));
+        const result = await app.request('/api/entries/31/full-content', post);
 
         expect(result.status).toBe(429);
-        expect(limit).toHaveBeenCalledWith({ key: 'full-content:7' });
+        expect(
+            Schema.decodeUnknownSync(ApiErrorResponse)(await result.json()),
+        ).toEqual({
+            error: {
+                code: 'rate_limited',
+                message: 'Too many full article requests',
+            },
+        });
+        expect(limit).toHaveBeenCalledWith(7);
         expect(fetchContent).not.toHaveBeenCalled();
     });
 
     it('maps upstream fetch failures to a bad gateway response', async () => {
-        const limit = vi.fn(() => Promise.resolve({ success: true }));
         const app = makeApp(
             makeService({
                 fetchContent: () =>
                     Effect.fail(new FullContentFetchError({ kind: 'timeout' })),
             }),
         );
-        const result = await app.request(
-            '/api/entries/31/full-content',
-            post,
-            envWithLimit(limit),
-        );
+        const result = await app.request('/api/entries/31/full-content', post);
 
         expect(result.status).toBe(502);
         expect(
@@ -205,16 +201,11 @@ describe('full content routes', () => {
     it('authorizes and schema-encodes a successful fetch', async () => {
         const authorizeMutation = vi.fn(() => Effect.succeed(undefined));
         const fetchContent = vi.fn(() => Effect.succeed(response));
-        const limit = vi.fn(() => Promise.resolve({ success: true }));
         const app = makeApp(
             makeService({ fetchContent }),
             makeAuthService({ authorizeMutation }),
         );
-        const result = await app.request(
-            '/api/entries/31/full-content',
-            post,
-            envWithLimit(limit),
-        );
+        const result = await app.request('/api/entries/31/full-content', post);
 
         expect(result.status).toBe(200);
         expect(fetchContent).toHaveBeenCalledWith(7, 31);
@@ -236,21 +227,19 @@ describe('full content routes', () => {
 
     it('summarizes through the dedicated route with guards applied', async () => {
         const summarize = vi.fn(() => Effect.succeed(response));
-        const limit = vi.fn(() => Promise.resolve({ success: true }));
-        const app = makeApp(makeService({ summarize }));
+        const limit = vi.fn(() => Effect.void);
+        const app = makeApp(makeService({ summarize, limit }));
         const result = await app.request(
             '/api/entries/31/full-content/summary',
             post,
-            envWithLimit(limit),
         );
 
         expect(result.status).toBe(200);
         expect(summarize).toHaveBeenCalledWith(7, 31);
-        expect(limit).toHaveBeenCalledWith({ key: 'full-content:7' });
+        expect(limit).toHaveBeenCalledWith(7);
     });
 
     it('maps missing fetched content to a conflict', async () => {
-        const limit = vi.fn(() => Promise.resolve({ success: true }));
         const app = makeApp(
             makeService({
                 summarize: () => Effect.fail(new FullContentUnavailable()),
@@ -259,7 +248,6 @@ describe('full content routes', () => {
         const result = await app.request(
             '/api/entries/31/full-content/summary',
             post,
-            envWithLimit(limit),
         );
 
         expect(result.status).toBe(409);

@@ -1,6 +1,6 @@
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 
-import { FullContentStorageError } from './errors';
+import { StorageError } from '../errors';
 
 export const FULL_CONTENT_TTL_SECONDS = 60 * 24 * 60 * 60;
 
@@ -21,52 +21,37 @@ export const StoredFullContent = Schema.Struct({
 });
 export type StoredFullContent = typeof StoredFullContent.Type;
 
-export interface FullContentStore {
-    readonly load: (
-        entryId: number,
-    ) => Effect.Effect<StoredFullContent | null, FullContentStorageError>;
-    readonly save: (
-        record: StoredFullContent,
-    ) => Effect.Effect<void, FullContentStorageError>;
-}
-
 const storeKey = (entryId: number): string => `entry:${entryId}:full:v1`;
+const decodeStored = Schema.decodeUnknownOption(StoredFullContent);
+const encodeStored = Schema.encodeUnknownSync(StoredFullContent);
 
-export const makeKvFullContentStore = (kv: KVNamespace): FullContentStore => ({
-    load: (entryId) =>
+/** Fetched articles in KV, shared by every user subscribed to the feed. */
+export const makeKvFullContentStore = (kv: KVNamespace) => ({
+    load: (
+        entryId: number,
+    ): Effect.Effect<StoredFullContent | null, StorageError> =>
         Effect.tryPromise({
             try: () => kv.get(storeKey(entryId), 'json'),
-            catch: (cause) =>
-                new FullContentStorageError({
-                    operation: 'fullContent.load',
-                    cause,
-                }),
+            catch: (cause) => new StorageError({ cause }),
         }).pipe(
-            Effect.map((value) => {
-                if (value === null) return null;
-                // A corrupt or outdated record is treated as a cache miss so
-                // the next fetch replaces it.
-                try {
-                    return Schema.decodeUnknownSync(StoredFullContent)(value);
-                } catch {
-                    return null;
-                }
-            }),
+            // A corrupt or outdated record is a cache miss, so the next
+            // fetch replaces it.
+            Effect.map((value) =>
+                value === null ? null : Option.getOrNull(decodeStored(value)),
+            ),
         ),
-    save: (record) =>
+    save: (record: StoredFullContent): Effect.Effect<void, StorageError> =>
         Effect.tryPromise({
             try: () =>
                 kv.put(
                     storeKey(record.entryId),
-                    JSON.stringify(
-                        Schema.encodeUnknownSync(StoredFullContent)(record),
-                    ),
-                    { expirationTtl: FULL_CONTENT_TTL_SECONDS },
+                    JSON.stringify(encodeStored(record)),
+                    {
+                        expirationTtl: FULL_CONTENT_TTL_SECONDS,
+                    },
                 ),
-            catch: (cause) =>
-                new FullContentStorageError({
-                    operation: 'fullContent.save',
-                    cause,
-                }),
-        }).pipe(Effect.asVoid),
+            catch: (cause) => new StorageError({ cause }),
+        }),
 });
+
+export type FullContentStore = ReturnType<typeof makeKvFullContentStore>;

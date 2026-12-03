@@ -1,35 +1,52 @@
 import { EntryFullContentResponse } from '@shared/schemas/fullContent';
-import { Effect } from 'effect';
+import { and, eq, isNull } from 'drizzle-orm';
+import { Clock, Context, Effect, Layer } from 'effect';
 
+import { Database } from '../db/database';
+import { entries, entryInteractions, feedSubscriptions } from '../db/schema';
+import { InvariantError, NotFound, RateLimited, StorageError } from '../errors';
 import { MAX_CONTENT_BYTES, sanitizeArticleHtml } from '../feeds/sanitize';
-import type { SummaryConfig } from '../summaries/config';
-import type { SummaryProvider } from '../summaries/provider';
-import { summarizeArticle } from '../summaries/text';
-import type { FullContentConfig } from './config';
 import {
+    fullArticleImagePath,
+    rewriteArticleImageUrls,
+} from '../images/article';
+import { parseSummaryConfig, type SummaryConfig } from '../summaries/config';
+import {
+    makeSummaryProvider,
+    type SummaryProvider,
+} from '../summaries/provider';
+import { summarizeArticle } from '../summaries/text';
+import {
+    FullContentConfigError,
     FullContentDisabled,
     FullContentExtractError,
-    FullContentInvariantError,
     FullContentSourceMissing,
     FullContentSummaryDisabled,
     FullContentTooLarge,
     FullContentUnavailable,
 } from './errors';
 import { extractArticle } from './extract';
-import type { ArticlePageFetcher } from './fetch';
-import type { FullContentRepository } from './repository';
-import type { FullContentStore, StoredFullContent } from './store';
+import { type ArticlePageFetcher, makeArticlePageFetcher } from './fetch';
+import {
+    type FullContentStore,
+    makeKvFullContentStore,
+    type StoredFullContent,
+} from './store';
 
-export interface FullContentServiceDependencies {
-    readonly config: FullContentConfig;
+export interface FullContentOptions {
+    /** FULL_CONTENT_ENABLED: article fetching and its summaries. */
+    readonly enabled: boolean;
     readonly summaryConfig: SummaryConfig;
-    readonly repository: FullContentRepository;
     readonly store: FullContentStore;
     readonly fetchPage: ArticlePageFetcher;
+    /** Absent when summaries are off or the AI binding is missing. */
     readonly provider?: SummaryProvider;
-    readonly now?: () => number;
-    // Injected when the image proxy is enabled; the default keeps the
-    // sanitized source URLs so images still load where CSP allows them.
+    /** Limits article fetches and summaries per user. */
+    readonly limiter: RateLimit;
+    /**
+     * Points article images at the image proxy. Without it, the sanitized
+     * source URLs stay, and images load where the CSP allows them.
+     */
     readonly rewriteImages?: (
         entryId: number,
         html: string,
@@ -37,120 +54,190 @@ export interface FullContentServiceDependencies {
     ) => Promise<string>;
 }
 
+/**
+ * The options from Worker bindings. Callers outside the web app (MCP) pass
+ * `proxyImages: false`: proxied image URLs are relative to Larafeed and need
+ * a browser session.
+ */
+export const fullContentOptions = (
+    env: Env,
+    { proxyImages }: { readonly proxyImages: boolean },
+): Effect.Effect<FullContentOptions, FullContentConfigError> =>
+    Effect.gen(function* () {
+        const enabled = Reflect.get(env, 'FULL_CONTENT_ENABLED');
+        const kv = env.FULL_CONTENT_KV;
+        if (
+            (enabled !== 'true' && enabled !== 'false') ||
+            (enabled === 'true' && kv === undefined)
+        ) {
+            return yield* new FullContentConfigError();
+        }
+        const summaryConfig = yield* parseSummaryConfig(env).pipe(
+            Effect.mapError(() => new FullContentConfigError()),
+        );
+        return {
+            enabled: enabled === 'true',
+            summaryConfig,
+            store: makeKvFullContentStore(kv),
+            fetchPage: makeArticlePageFetcher(),
+            limiter: env.AUTH_RATE_LIMITER,
+            ...(summaryConfig.enabled && env.AI
+                ? { provider: makeSummaryProvider(summaryConfig, env.AI) }
+                : {}),
+            ...(proxyImages
+                ? {
+                      rewriteImages: (
+                          entryId: number,
+                          html: string,
+                          baseUrl: string,
+                      ) =>
+                          rewriteArticleImageUrls(
+                              entryId,
+                              html,
+                              baseUrl,
+                              fullArticleImagePath,
+                          ),
+                  }
+                : {}),
+        };
+    });
+
+const e = entries;
+const fs = feedSubscriptions;
+const ei = entryInteractions;
 const utf8 = new TextEncoder();
 
-export const makeFullContentService = (
-    dependencies: FullContentServiceDependencies,
-) => {
-    const { config, summaryConfig, repository, store, fetchPage } =
-        dependencies;
-    const currentTime = dependencies.now ?? Date.now;
-    const rewriteImages =
-        dependencies.rewriteImages ??
-        ((_entryId: number, html: string) => Promise.resolve(html));
+/** The article's main content, sanitized, or why there is none. */
+const articleHtml = (page: {
+    readonly html: string;
+    readonly finalUrl: URL;
+}) => {
+    const extracted = extractArticle(page.html);
+    if (extracted === null) return Effect.fail(new FullContentExtractError());
+    const html = sanitizeArticleHtml(extracted.html, page.finalUrl);
+    if (html.trim().length === 0) {
+        return Effect.fail(new FullContentExtractError());
+    }
+    if (utf8.encode(html).byteLength > MAX_CONTENT_BYTES) {
+        return Effect.fail(new FullContentTooLarge());
+    }
+    return Effect.succeed(html);
+};
 
-    const toResponse = (record: StoredFullContent) =>
-        Effect.tryPromise({
-            try: async () =>
-                EntryFullContentResponse.make({
-                    fullContent: {
-                        entryId: record.entryId,
-                        html: await rewriteImages(
-                            record.entryId,
-                            record.html,
-                            record.sourceUrl,
-                        ),
-                        sourceUrl: record.sourceUrl,
-                        fetchedAt: record.fetchedAt,
-                        summary: record.summary,
-                    },
-                }),
-            catch: () =>
-                new FullContentInvariantError({
-                    operation: 'fullContent.images',
-                }),
+const make = (options: FullContentOptions) =>
+    Effect.gen(function* () {
+        const { db, query } = yield* Database;
+        const { store, summaryConfig } = options;
+        const rewriteImages =
+            options.rewriteImages ??
+            ((_entryId: number, html: string) => Promise.resolve(html));
+
+        /** The entry, if the user follows its feed and did not filter it. */
+        const findOwnedEntry = Effect.fn('fullContent.entry.find')(function* (
+            userId: number,
+            entryId: number,
+        ) {
+            const [entry] = yield* query(
+                db
+                    .select({ title: e.title, url: e.url })
+                    .from(e)
+                    .innerJoin(
+                        fs,
+                        and(eq(fs.feedId, e.feedId), eq(fs.userId, userId)),
+                    )
+                    .leftJoin(
+                        ei,
+                        and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)),
+                    )
+                    .where(and(eq(e.id, entryId), isNull(ei.filteredAt)))
+                    .limit(1),
+            );
+            return entry ?? (yield* new NotFound());
         });
 
-    return {
-        get: (userId: number, entryId: number) =>
-            Effect.gen(function* () {
-                yield* repository.findOwnedEntry(userId, entryId);
+        const toResponse = (record: StoredFullContent) =>
+            Effect.tryPromise({
+                try: async () =>
+                    EntryFullContentResponse.make({
+                        fullContent: {
+                            entryId: record.entryId,
+                            html: await rewriteImages(
+                                record.entryId,
+                                record.html,
+                                record.sourceUrl,
+                            ),
+                            sourceUrl: record.sourceUrl,
+                            fetchedAt: record.fetchedAt,
+                            summary: record.summary,
+                        },
+                    }),
+                catch: () =>
+                    new InvariantError({ operation: 'fullContent.images' }),
+            });
+
+        // Concurrent writes of one entry store equivalent records, and the
+        // last one wins.
+        const save = (record: StoredFullContent) =>
+            store.save(record).pipe(Effect.andThen(toResponse(record)));
+
+        return {
+            get: Effect.fn('fullContent.get')(function* (
+                userId: number,
+                entryId: number,
+            ) {
+                yield* findOwnedEntry(userId, entryId);
                 const record = yield* store.load(entryId);
-                if (record === null) {
-                    return EntryFullContentResponse.make({ fullContent: null });
-                }
-                return yield* toResponse(record);
+                return record === null
+                    ? EntryFullContentResponse.make({ fullContent: null })
+                    : yield* toResponse(record);
             }),
-        fetchContent: (userId: number, entryId: number) =>
-            Effect.gen(function* () {
-                if (!config.enabled) {
-                    return yield* Effect.fail(new FullContentDisabled());
-                }
-                const entry = yield* repository.findOwnedEntry(userId, entryId);
+
+            /** Fetches the article page once and keeps it for every reader. */
+            fetchContent: Effect.fn('fullContent.fetch')(function* (
+                userId: number,
+                entryId: number,
+            ) {
+                if (!options.enabled) return yield* new FullContentDisabled();
+                const entry = yield* findOwnedEntry(userId, entryId);
                 const existing = yield* store.load(entryId);
-                if (existing !== null) {
-                    return yield* toResponse(existing);
-                }
+                if (existing !== null) return yield* toResponse(existing);
                 if (entry.url === null) {
-                    return yield* Effect.fail(new FullContentSourceMissing());
+                    return yield* new FullContentSourceMissing();
                 }
-
-                const page = yield* fetchPage(entry.url);
-                const extracted = extractArticle(page.html);
-                if (extracted === null) {
-                    return yield* Effect.fail(new FullContentExtractError());
-                }
-                const sanitized = sanitizeArticleHtml(
-                    extracted.html,
-                    page.finalUrl,
-                );
-                if (sanitized.trim().length === 0) {
-                    return yield* Effect.fail(new FullContentExtractError());
-                }
-                if (utf8.encode(sanitized).byteLength > MAX_CONTENT_BYTES) {
-                    return yield* Effect.fail(new FullContentTooLarge());
-                }
-
-                // Concurrent fetches of the same entry are rare and harmless:
-                // both produce equivalent records and the last write wins.
-                const record: StoredFullContent = {
+                const page = yield* options.fetchPage(entry.url);
+                return yield* save({
                     version: 1,
                     entryId,
                     sourceUrl: page.finalUrl.href,
-                    fetchedAt: currentTime(),
-                    html: sanitized,
+                    fetchedAt: yield* Clock.currentTimeMillis,
+                    html: yield* articleHtml(page),
                     summary: null,
-                };
-                yield* store.save(record);
-                return yield* toResponse(record);
+                });
             }),
-        summarize: (userId: number, entryId: number) =>
-            Effect.gen(function* () {
-                if (!config.enabled) {
-                    return yield* Effect.fail(new FullContentDisabled());
-                }
-                if (!summaryConfig.enabled) {
-                    return yield* Effect.fail(new FullContentSummaryDisabled());
-                }
-                const entry = yield* repository.findOwnedEntry(userId, entryId);
-                const record = yield* store.load(entryId);
-                if (record === null) {
-                    return yield* Effect.fail(new FullContentUnavailable());
-                }
-                if (record.summary !== null) {
-                    return yield* toResponse(record);
-                }
-                const provider = dependencies.provider;
-                if (provider === undefined) {
-                    return yield* Effect.fail(
-                        new FullContentInvariantError({
-                            operation: 'fullContent.provider.missing',
-                        }),
-                    );
-                }
 
+            /**
+             * Summarizes the fetched article once. A new fetch replaces the
+             * record and with it the summary.
+             */
+            summarize: Effect.fn('fullContent.summarize')(function* (
+                userId: number,
+                entryId: number,
+            ) {
+                if (!options.enabled) return yield* new FullContentDisabled();
+                if (!summaryConfig.enabled) {
+                    return yield* new FullContentSummaryDisabled();
+                }
+                const entry = yield* findOwnedEntry(userId, entryId);
+                const record = yield* store.load(entryId);
+                if (record === null) return yield* new FullContentUnavailable();
+                if (record.summary !== null) return yield* toResponse(record);
+                if (options.provider === undefined) {
+                    return yield* new InvariantError({
+                        operation: 'fullContent.provider.missing',
+                    });
+                }
                 const html = yield* summarizeArticle(
-                    provider,
+                    options.provider,
                     {
                         title: entry.title,
                         html: record.html,
@@ -158,22 +245,40 @@ export const makeFullContentService = (
                     },
                     'fullContent.provider.missing',
                 );
-
-                // Concurrent generations both write an equivalent summary;
-                // a re-fetch resets the summary together with the content.
-                const updated: StoredFullContent = {
+                return yield* save({
                     ...record,
                     summary: {
                         html,
                         model: summaryConfig.model,
                         promptVersion: summaryConfig.promptVersion,
-                        generatedAt: currentTime(),
+                        generatedAt: yield* Clock.currentTimeMillis,
                     },
-                };
-                yield* store.save(updated);
-                return yield* toResponse(updated);
+                });
             }),
-    };
-};
 
-export type FullContentService = ReturnType<typeof makeFullContentService>;
+            limit: (userId: number) =>
+                Effect.tryPromise({
+                    try: () =>
+                        options.limiter.limit({
+                            key: `full-content:${userId}`,
+                        }),
+                    catch: (cause) => new StorageError({ cause }),
+                }).pipe(
+                    Effect.flatMap((outcome) =>
+                        outcome.success
+                            ? Effect.void
+                            : Effect.fail(new RateLimited()),
+                    ),
+                ),
+        };
+    });
+
+export class FullContent extends Context.Service<FullContent>()(
+    'larafeed/FullContent',
+    { make },
+) {
+    static readonly layer = (options: FullContentOptions) =>
+        Layer.effect(FullContent, make(options));
+}
+
+export type FullContentService = FullContent['Service'];
