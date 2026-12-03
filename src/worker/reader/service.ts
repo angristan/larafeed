@@ -246,8 +246,10 @@ const shapeOf = (query: ReaderEntryQuery): EntryQueryShape => ({
         query.cursor === null
             ? null
             : { orderValue: param.cursorValue, id: param.cursorId },
+    // A range with no bound is no range: the total then comes from the
+    // stored counts instead of a scan.
     range:
-        query.range === undefined
+        query.range?.from === undefined && query.range?.to === undefined
             ? undefined
             : {
                   from: query.range.from === undefined ? undefined : param.from,

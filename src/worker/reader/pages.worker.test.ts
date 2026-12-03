@@ -170,4 +170,27 @@ describe('reader entry pages', () => {
         await Effect.runPromise(repository.getCounts(1));
         expect(measured.take()).toBeLessThan(budget);
     });
+
+    it('counts an empty range like no range, from the stored counts', async () => {
+        const query = {
+            scope: { type: 'all' },
+            filter: 'all',
+            orderBy: 'published_at',
+            cursor: null,
+            pageSize: 1,
+        } as const;
+        // Fresh services, so neither call reuses the other's query.
+        const total = async (range?: ReaderEntryQuery['range']) => {
+            const reader = buildService(
+                Reader.make({ proxyImages: true }),
+                measured.d1,
+            );
+            measured.take();
+            const page = await Effect.runPromise(
+                reader.listEntries(1, { ...query, range }),
+            );
+            return { total: page.total, rowsRead: measured.take() };
+        };
+        expect(await total({})).toEqual(await total(undefined));
+    });
 });
