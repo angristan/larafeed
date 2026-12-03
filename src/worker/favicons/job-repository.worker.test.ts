@@ -3,9 +3,7 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { Database } from '../db/database';
-import { JobRepository } from '../jobs/repository';
 import { d1 } from '../test/d1';
-import { buildService } from '../test/services';
 import { FaviconJobs } from './job-repository';
 import { FAVICON_REFRESH_JOB_KIND, FAVICON_REFRESH_TOPIC } from './job-types';
 
@@ -385,8 +383,7 @@ describe('favicon durable job repository', () => {
             lease_owner: 'dispatcher',
             sent_at: null,
         });
-        const jobs = buildService(JobRepository.make);
-        await Effect.runPromise(jobs.cleanupTerminalJobs(now + 3_001, 100));
+        await repository.cleanupTerminalJobs(now + 3_001, 100);
         await expect(jobExists()).resolves.toBe(true);
 
         await expect(
@@ -404,7 +401,7 @@ describe('favicon durable job repository', () => {
             sent_at: now + 61_001,
         });
 
-        await Effect.runPromise(jobs.cleanupTerminalJobs(now + 3_001, 100));
+        await repository.cleanupTerminalJobs(now + 3_001, 100);
         await expect(jobExists()).resolves.toBe(false);
         await expect(outbox()).resolves.toBeNull();
     });
@@ -469,6 +466,102 @@ describe('favicon durable job repository', () => {
             });
         },
     );
+
+    it('deletes bounded old terminal jobs without deleting protected work', async () => {
+        const now = 2_200_007_000_000;
+        const old = now - 100 * 24 * 60 * 60_000;
+        const cutoff = now - 90 * 24 * 60 * 60_000;
+        const feedId = await insertSubscribedFeed(976_000, now);
+        const jobs = [
+            { id: 976_100, state: 'succeeded', completedAt: old },
+            { id: 976_110, state: 'canceled', completedAt: old + 1 },
+            { id: 976_120, state: 'succeeded', completedAt: now - 1 },
+            { id: 976_130, state: 'pending', completedAt: null },
+            { id: 976_140, state: 'succeeded', completedAt: old + 2 },
+            { id: 976_150, state: 'dead_lettered', completedAt: old + 3 },
+            // Old and terminal, but a dispatcher still holds its message.
+            { id: 976_160, state: 'canceled', completedAt: old + 4 },
+        ] as const;
+        await Effect.runPromise(
+            d1.batch(
+                jobs.flatMap((job) => {
+                    const leased = job.id === 976_160;
+                    return [
+                        {
+                            sql: `INSERT INTO jobs (
+                                    id, operation_id, kind, state, payload_json,
+                                    max_attempts, available_at, completed_at,
+                                    created_at, updated_at
+                                ) VALUES (?, ?, ?, ?, ?, 6, ?, ?, ?, ?)`,
+                            bindings: [
+                                job.id,
+                                `favicon-refresh:retention-${job.id}`,
+                                FAVICON_REFRESH_JOB_KIND,
+                                job.state,
+                                JSON.stringify({ feedId }),
+                                old,
+                                job.completedAt,
+                                old,
+                                job.completedAt ?? old,
+                            ],
+                        },
+                        {
+                            sql: `INSERT INTO outbox_messages (
+                                    id, job_id, topic, payload_json, state,
+                                    available_at, lease_owner, lease_expires_at,
+                                    sent_at, created_at, updated_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                            bindings: [
+                                job.id + 1,
+                                job.id,
+                                FAVICON_REFRESH_TOPIC,
+                                JSON.stringify({
+                                    operationId: `favicon-refresh:retention-${job.id}`,
+                                }),
+                                leased ? 'leased' : 'sent',
+                                old,
+                                leased ? 'retention-lease' : null,
+                                leased ? now + 60_000 : null,
+                                leased ? null : old,
+                                old,
+                                old,
+                            ],
+                        },
+                    ];
+                }),
+            ),
+        );
+        const remaining = async () =>
+            (
+                await Effect.runPromise(
+                    d1.all<{ id: number }>({
+                        sql: `SELECT id FROM jobs
+                              WHERE id BETWEEN 976100 AND 976160 ORDER BY id`,
+                    }),
+                )
+            ).results.map(({ id }) => id);
+
+        // The limit takes the oldest first.
+        await expect(repository.cleanupTerminalJobs(cutoff, 1)).resolves.toBe(
+            1,
+        );
+        await expect(remaining()).resolves.toEqual([
+            976_110, 976_120, 976_130, 976_140, 976_150, 976_160,
+        ]);
+        await expect(repository.cleanupTerminalJobs(cutoff, 10)).resolves.toBe(
+            3,
+        );
+        await expect(remaining()).resolves.toEqual([976_120, 976_130, 976_160]);
+        await expect(
+            Effect.runPromise(
+                d1.all<{ job_id: number }>({
+                    sql: `SELECT job_id FROM outbox_messages
+                          WHERE job_id BETWEEN 976100 AND 976160
+                          ORDER BY job_id`,
+                }),
+            ).then((result) => result.results.map(({ job_id }) => job_id)),
+        ).resolves.toEqual([976_120, 976_130, 976_160]);
+    });
 });
 
 const outcome = (operationId: string) =>

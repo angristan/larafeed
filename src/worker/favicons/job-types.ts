@@ -7,6 +7,8 @@ export const FAVICON_REDRIVE_AGE_MS = 15 * 60_000;
 export const FAVICON_MAX_BACKOFF_MS = 6 * 60 * 60_000;
 export const FAVICON_MAX_OUTBOX_ATTEMPTS = 10;
 export const FAVICON_MAX_DISPATCH = 100;
+export const FAVICON_TERMINAL_JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;
+export const FAVICON_MAX_TERMINAL_JOB_CLEANUP = 500;
 
 export interface FaviconQueueMessage {
     readonly operationId: string;

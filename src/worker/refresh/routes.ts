@@ -11,11 +11,9 @@ import {
     parseId,
     requestLayer,
 } from '../http/route';
-import { ManualRefreshCooldownError, RefreshAlreadyActiveError } from '../jobs';
+import { ManualRefreshCooldownError } from './errors';
 import { ManualRefresh } from './manual';
 import { RefreshUnavailable, refreshLayer } from './runtime';
-
-/** `{}` and nothing else: no keys, no array. */
 
 export interface RefreshRouteDependencies {
     readonly services?: (
@@ -37,13 +35,6 @@ const refreshFailure = (error: unknown): ApiFailure | undefined => {
             message: 'This feed was refreshed less than five minutes ago',
             status: 429,
             headers: { 'retry-after': String(Math.max(1, seconds)) },
-        };
-    }
-    if (error instanceof RefreshAlreadyActiveError) {
-        return {
-            code: 'conflict',
-            message: 'A refresh is already active for this feed',
-            status: 409,
         };
     }
     if (error instanceof RateLimited) {
@@ -86,12 +77,11 @@ export const registerRefreshRoutes = (
                 // After the body: an oversized body is a 413 even with a bad ID.
                 const feedId = yield* parseId(param('id'));
                 const manual = yield* ManualRefresh;
-                const { job, operationId } = yield* manual.request(
+                return yield* manual.request(
                     session.user.id,
                     feedId,
                     request.headers.get('Idempotency-Key'),
                 );
-                return { jobId: job.id, operationId, state: job.state };
             }),
     );
 

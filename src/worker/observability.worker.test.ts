@@ -12,7 +12,7 @@ describe('native operation tracing', () => {
     it('returns the operation result', async () => {
         await expect(
             traceOperation(
-                operationNames.refreshQueue,
+                operationNames.faviconQueue,
                 'queue',
                 { batchSize: 1 },
                 async () => 'done',

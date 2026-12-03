@@ -72,7 +72,6 @@ describe('Deploy-to-Cloudflare configuration', () => {
         expect(wrangler.env?.production?.placement).toEqual({ mode: 'smart' });
         expect(wrangler.env?.production?.vars).toMatchObject({
             REFRESH_SCHEDULER_ENABLED: 'true',
-            REFRESH_DISPATCH_ENABLED: 'true',
             OPML_IMPORT_ENABLED: 'true',
             FAVICON_REFRESH_ENABLED: 'true',
             IMAGES_ENABLED: 'true',
@@ -148,8 +147,8 @@ describe('Deploy-to-Cloudflare configuration', () => {
         for (const binding of [
             'AUTH_OPERATOR_SECRET',
             'AUTH_ORIGIN',
-            'FEED_REFRESH_QUEUE_NAME',
             'FAVICON_REFRESH_QUEUE_NAME',
+            'FEED_REFRESH_WORKFLOW',
         ]) {
             expect(descriptions[binding]?.description, binding).toBeTruthy();
         }

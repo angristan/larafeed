@@ -2,7 +2,7 @@ import { Effect } from 'effect';
 
 import { type AuthCryptoError, sha256Bytes } from '../auth/crypto';
 import type { NormalizedFeedEntry } from '../feeds';
-import type { ProcessedRefreshEntry } from '../jobs';
+import type { ProcessedRefreshEntry } from './types';
 
 export const prepareRefreshEntry = (
     entry: NormalizedFeedEntry,

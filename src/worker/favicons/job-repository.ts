@@ -21,6 +21,7 @@ import { feedSubscriptions, feeds, jobs, outboxMessages } from '../db/schema';
 import { InvariantError } from '../errors';
 import {
     FAVICON_MAX_OUTBOX_ATTEMPTS,
+    FAVICON_MAX_TERMINAL_JOB_CLEANUP,
     FAVICON_REFRESH_JOB_KIND,
     FAVICON_REFRESH_TOPIC,
     type FaviconJobClaim,
@@ -32,6 +33,7 @@ const fs = feedSubscriptions;
 const j = jobs;
 const o = alias(outboxMessages, 'o');
 const active = alias(jobs, 'active');
+const done = alias(jobs, 'done');
 const one = sql`1`;
 
 /**
@@ -45,6 +47,7 @@ const ACTIVE = states('pending', 'queued', 'running', 'failed');
 const RUNNABLE = states('pending', 'failed');
 const STRANDED = states('queued', 'failed');
 const DEAD = literal('dead_lettered');
+const TERMINAL = states('succeeded', 'dead_lettered', 'canceled');
 
 /** The expression of the jobs_favicon_refresh_active_feed index. */
 const feedIdOf = (payload: SQLiteColumn) =>
@@ -941,8 +944,60 @@ const make = Effect.gen(function* () {
         return { redriven, deadLettered };
     });
 
+    /**
+     * Deletes jobs that ended before `cutoff`, with their outbox messages,
+     * unless a dispatcher still leases one of the messages.
+     */
+    const cleanupTerminalJobs = (cutoff: number, limit: number) =>
+        query(
+            db
+                .delete(j)
+                .where(
+                    inArray(
+                        j.id,
+                        db
+                            .select({ id: done.id })
+                            .from(done)
+                            .where(
+                                and(
+                                    sql`${done.state} IN ${TERMINAL}`,
+                                    lt(done.completedAt, cutoff),
+                                    notExists(
+                                        db
+                                            .select({ one })
+                                            .from(o)
+                                            .where(
+                                                and(
+                                                    eq(o.jobId, done.id),
+                                                    eq(
+                                                        o.state,
+                                                        literal('leased'),
+                                                    ),
+                                                ),
+                                            ),
+                                    ),
+                                ),
+                            )
+                            .orderBy(done.completedAt, done.id)
+                            .limit(
+                                Math.max(
+                                    1,
+                                    Math.min(
+                                        FAVICON_MAX_TERMINAL_JOB_CLEANUP,
+                                        Math.trunc(limit),
+                                    ),
+                                ),
+                            ),
+                    ),
+                )
+                // D1's change count would include the outbox rows the
+                // cascade deletes; RETURNING counts the jobs only.
+                .returning({ id: j.id }),
+        ).pipe(Effect.map((deleted) => deleted.length));
+
     return {
         listStaleFeedIds,
+        cleanupTerminalJobs,
         createJob,
         leaseOutbox,
         markDispatched,

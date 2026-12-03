@@ -25,27 +25,27 @@ const batch = (queue: string) => {
 };
 
 describe('Queue routing', () => {
-    it.each(['foreign-feed-refresh', 'larafeed-test-feed-refresh-dlq'])(
-        'rejects unknown or retired Queue name %s',
-        async (queue) => {
-            const item = batch(queue);
+    it.each([
+        'foreign-favicon-refresh',
+        // Feed refreshes run as a Workflow now.
+        'larafeed-test-feed-refresh',
+        'larafeed-test-favicon-refresh-dlq',
+    ])('rejects unknown or retired Queue name %s', async (queue) => {
+        const item = batch(queue);
 
-            await expect(worker.queue(item.batch, env)).rejects.toThrow(
-                'Unknown Queue binding',
-            );
-            expect(item.message.ack).not.toHaveBeenCalled();
-        },
-    );
+        await expect(worker.queue(item.batch, env)).rejects.toThrow(
+            'Unknown Queue binding',
+        );
+        expect(item.message.ack).not.toHaveBeenCalled();
+    });
 
-    it('rejects duplicate configured Queue names before dispatch', async () => {
-        const duplicate = 'larafeed-duplicate';
-        const item = batch(duplicate);
+    it('rejects a blank configured Queue name before dispatch', async () => {
+        const item = batch('');
 
         await expect(
             worker.queue(item.batch, {
                 ...env,
-                FEED_REFRESH_QUEUE_NAME: duplicate,
-                FAVICON_REFRESH_QUEUE_NAME: duplicate,
+                FAVICON_REFRESH_QUEUE_NAME: '',
             }),
         ).rejects.toThrow('Invalid Queue configuration');
         expect(item.message.ack).not.toHaveBeenCalled();

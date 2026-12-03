@@ -1,7 +1,6 @@
 import { tracing } from 'cloudflare:workers';
 
 export const operationNames = {
-    refreshQueue: 'app.refresh.queue.consume',
     faviconQueue: 'app.favicon.queue.consume',
     refreshCron: 'app.refresh.cron',
     opmlCron: 'app.opml.cron',

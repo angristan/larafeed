@@ -176,33 +176,12 @@ export const queryPlanSpecs = (
             required: ['outbox_messages_pending'],
         },
         {
-            name: 'refresh.reconcile',
-            sql: `SELECT o.id
-                FROM jobs j INDEXED BY jobs_feed_refresh_reconcile
-                JOIN outbox_messages o ON o.job_id = j.id
-                WHERE j.kind = 'feed_refresh'
-                    AND j.state IN ('queued', 'failed')
-                    AND j.updated_at <= ? AND j.available_at <= ?
-                    AND o.topic = 'feed-refresh' AND o.state = 'sent'
-                    AND o.updated_at <= ?
-                ORDER BY j.updated_at, j.id LIMIT 10`,
-            bindings: [
-                fixture.generatedAt,
-                fixture.generatedAt,
-                fixture.generatedAt,
-            ],
-            required: [
-                'jobs_feed_refresh_reconcile',
-                'sqlite_autoindex_outbox_messages_1',
-            ],
-        },
-        {
             // Stale-lease recovery finds the jobs it just dead-lettered.
             name: 'recovery.stale_lease_jobs',
             sql: `SELECT id FROM jobs
                 WHERE state IN ('succeeded', 'dead_lettered', 'canceled')
                     AND completed_at = ?
-                    AND kind = 'feed_refresh' AND state = 'dead_lettered'
+                    AND kind = 'favicon_refresh' AND state = 'dead_lettered'
                     AND last_error_class = 'stale_lease'
                     AND updated_at = ?`,
             bindings: [fixture.generatedAt, fixture.generatedAt],

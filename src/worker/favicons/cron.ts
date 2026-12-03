@@ -77,6 +77,7 @@ export const handleFaviconCron = async (env: Env): Promise<void> => {
             'app.cron.released_messages': result.dispatched.released,
             'app.cron.ambiguous_messages': result.dispatched.ambiguous,
             'app.cron.deleted_orphans': deletedOrphans ?? 0,
+            'app.cron.jobs_deleted': result.deletedJobs,
         },
         deletedOrphans === null ||
             result.deadLetteredJobs > 0 ||

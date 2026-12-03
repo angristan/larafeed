@@ -15,6 +15,7 @@ import {
     FAVICON_OUTBOX_LEASE_MS,
     FAVICON_QUEUE_MAX_ATTEMPTS,
     FAVICON_REDRIVE_AGE_MS,
+    FAVICON_TERMINAL_JOB_RETENTION_MS,
     type FaviconJobClaim,
     type FaviconQueueDecision,
     type FaviconQueueMessage,
@@ -352,7 +353,8 @@ const make = Effect.gen(function* () {
 
     /**
      * The Cron pass: ends expired leases, resends lost deliveries, creates
-     * jobs for stale favicons, and dispatches the outbox.
+     * jobs for stale favicons, dispatches the outbox, and deletes old
+     * finished jobs.
      */
     const runCron = Effect.fn('faviconOrchestrator.runCron')(function* (
         input: {
@@ -371,7 +373,12 @@ const make = Effect.gen(function* () {
         });
         const reservedJobs = yield* reserveStale(input.reserveLimit, now);
         const dispatched = yield* dispatchOutbox(input.dispatchLimit);
+        const deletedJobs = yield* jobs.cleanupTerminalJobs(
+            Math.max(0, now - FAVICON_TERMINAL_JOB_RETENTION_MS),
+            recoveryLimit,
+        );
         return {
+            deletedJobs,
             recoveredJobs,
             redrivenJobs: reconciled.redriven,
             deadLetteredJobs: reconciled.deadLettered,

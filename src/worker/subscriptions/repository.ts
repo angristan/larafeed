@@ -40,7 +40,7 @@ import {
 } from '../db/schema';
 import { InvariantError, NotFound } from '../errors';
 import { feedFaviconUrl } from '../favicons/assets';
-import type { ProcessedRefreshEntry } from '../jobs';
+import type { ProcessedRefreshEntry } from '../refresh/types';
 import { SubscriptionConflict } from './errors';
 import { parseStoredFilterRules, serializeFilterRules } from './filter';
 import {

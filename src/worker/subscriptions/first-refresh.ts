@@ -13,7 +13,7 @@ import {
 } from '../db/schema';
 import { InvariantError } from '../errors';
 import { MAX_CONTENT_BYTES } from '../feeds/sanitize';
-import type { ProcessedRefreshEntry } from '../jobs';
+import type { ProcessedRefreshEntry } from '../refresh/types';
 
 /*
  * The writes shared by the two ways a user subscribes to a feed nobody

@@ -1,6 +1,6 @@
 # Deployment
 
-Larafeed runs as one Cloudflare Worker with Static Assets, D1, two Workers KV namespaces, three Queues, Cron, three rate-limit bindings, and an optional Images binding. Image routes use their own `IMAGE_RATE_LIMITER`, which only counts images that miss the transform cache.
+Larafeed runs as one Cloudflare Worker with Static Assets, D1, two Workers KV namespaces, one Queue, two Workflows, Cron, three rate-limit bindings, and an optional Images binding. Image routes use their own `IMAGE_RATE_LIMITER`, which only counts images that miss the transform cache.
 
 ## Deploy button
 
@@ -10,7 +10,7 @@ During setup:
 
 1. Set `AUTH_ORIGIN` to the exact public HTTPS origin, without a trailing slash.
 2. Generate `AUTH_OPERATOR_SECRET` with `openssl rand -hex 32` and save it securely.
-3. Keep each `*_QUEUE_NAME` value identical to its Queue resource name.
+3. Keep `FAVICON_REFRESH_QUEUE_NAME` identical to its Queue resource name.
 4. Deploy.
 
 The deployment builds the application, applies every D1 migration, and deploys the Worker with Smart Placement. The WebAuthn RP ID is derived from `AUTH_ORIGIN`; it never comes from the request `Host` header.
@@ -23,14 +23,13 @@ Requirements: Node.js 24, Bun 1.3.14, and an authenticated Wrangler session. The
 
 ### Provision a fresh portable environment
 
-Install dependencies, then create the D1 database, both KV namespaces, and both Queues. These commands create remote resources:
+Install dependencies, then create the D1 database, both KV namespaces, and the Queue. These commands create remote resources. Workflows are created by the first deployment:
 
 ```bash
 bun install --frozen-lockfile
 bunx --no-install wrangler d1 create larafeed-template
 bunx --no-install wrangler kv namespace create larafeed-template-full-content
 bunx --no-install wrangler kv namespace create larafeed-template-oauth
-bunx --no-install wrangler queues create larafeed-template-feed-refresh
 bunx --no-install wrangler queues create larafeed-template-favicon-refresh
 ```
 
@@ -41,7 +40,7 @@ Before deployment, edit the default environment in `wrangler.jsonc`:
 3. Replace the `OAUTH_KV` `id` value `00000000000000000000000000000020` with the ID returned for `larafeed-template-oauth`. It stores MCP OAuth clients, grants, and token hashes.
 4. Set `AUTH_ORIGIN` to the exact public HTTPS origin, without a path or trailing slash.
 5. Change the Worker `name` if `larafeed-template` is already in use in the account.
-6. If you change a Queue resource name, replace it in its producer, consumer, and matching `*_QUEUE_NAME` variable. These three values must be identical.
+6. If you change the Queue resource name, replace it in its producer, consumer, and `FAVICON_REFRESH_QUEUE_NAME`. These three values must be identical.
 7. If you change the D1 name, update `database_name` as well as the ID.
 
 Set the required operator secret through Wrangler's hidden prompt. Generate and store a private value in a password manager first. Do not put the value on the command line.

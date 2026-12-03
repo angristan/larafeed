@@ -13,7 +13,7 @@ const field = (row: unknown, name: string): unknown =>
         : undefined;
 
 describe('D1 migration upgrades', () => {
-    it('reconciles duplicate active refresh jobs before adding the fence', async () => {
+    it('reconciles duplicate active refresh jobs, then deletes them for the workflow', async () => {
         const database = new DatabaseSync(':memory:');
         try {
             database.exec('PRAGMA foreign_keys = ON');
@@ -54,18 +54,20 @@ describe('D1 migration upgrades', () => {
                 );
             `);
 
-            for (const migration of migrations.filter(
-                (name) => name >= '0013_terminal_job_retention.sql',
-            )) {
+            const workflowMigration = '0033_feed_refresh_workflow.sql';
+            const apply = async (name: string) =>
                 database.exec(
                     await readFile(
-                        new URL(
-                            `../../migrations/${migration}`,
-                            import.meta.url,
-                        ),
+                        new URL(`../../migrations/${name}`, import.meta.url),
                         'utf8',
                     ),
                 );
+            for (const migration of migrations.filter(
+                (name) =>
+                    name >= '0013_terminal_job_retention.sql' &&
+                    name < workflowMigration,
+            )) {
+                await apply(migration);
             }
 
             const active = database
@@ -93,6 +95,35 @@ describe('D1 migration upgrades', () => {
                     '{"feedId":1,"trigger":"manual"}', 8, 110, 110, 110
                 )`),
             ).toThrow('UNIQUE constraint failed');
+
+            database.exec(`INSERT INTO jobs (
+                id, operation_id, kind, state, payload_json, max_attempts,
+                available_at, created_at, updated_at
+            ) VALUES (
+                104, 'favicon:pending', 'favicon_refresh', 'pending',
+                '{"feedId":1}', 6, 120, 120, 120
+            )`);
+            for (const migration of migrations.filter(
+                (name) => name >= workflowMigration,
+            )) {
+                await apply(migration);
+            }
+            expect(
+                database
+                    .prepare('SELECT id FROM jobs ORDER BY id')
+                    .all()
+                    .map((row) => field(row, 'id')),
+            ).toEqual([104]);
+            expect(
+                field(
+                    database
+                        .prepare(
+                            'SELECT COUNT(*) AS count FROM outbox_messages',
+                        )
+                        .get(),
+                    'count',
+                ),
+            ).toBe(0);
             expect(database.prepare('PRAGMA foreign_key_check').all()).toEqual(
                 [],
             );

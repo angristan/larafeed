@@ -259,7 +259,7 @@ describe('subscription management query contracts', () => {
     it.each([
         {
             name: 'feed refresh',
-            response: { jobId: 1, operationId: 'op-1', state: 'queued' },
+            response: { operationId: 'op-1' },
             run: (queryClient: QueryClient) =>
                 queryClient
                     .getMutationCache()

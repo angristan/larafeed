@@ -88,7 +88,7 @@ describe('local development seed', () => {
         }
         // --fetch keeps calling the cron while these are due.
         expect(pendingFeedUrls(realUrls, statuses, ANCHOR)).toEqual(realUrls);
-        // The same feeds the refresh cron selects (jobs/repository.ts).
+        // The same feeds the refresh cron selects (refresh/repository.ts).
         const due = await env.DB.prepare(
             `SELECT feed_url FROM feeds WHERE next_refresh_at <= ?
              ORDER BY next_refresh_at, id`,

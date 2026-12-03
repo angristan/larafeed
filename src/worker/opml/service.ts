@@ -9,12 +9,12 @@ import {
     type FeedUpdatedResult,
     makeFeedRefreshService,
 } from '../feeds/service';
+import { recordHandledFailure, spanNames } from '../observability';
+import { prepareRefreshEntry } from '../refresh/entries';
 import {
     DEFAULT_REFRESH_INTERVAL_MS,
     UNCHANGED_REFRESH_INTERVALS_MS,
-} from '../jobs';
-import { recordHandledFailure, spanNames } from '../observability';
-import { prepareRefreshEntry } from '../refresh/entries';
+} from '../refresh/types';
 import {
     OpmlFeatureDisabled,
     OpmlItemRetryable,

@@ -26,7 +26,7 @@ import {
     subscriptionCategories,
 } from '../db/schema';
 import { InvariantError } from '../errors';
-import type { ProcessedRefreshEntry } from '../jobs';
+import type { ProcessedRefreshEntry } from '../refresh/types';
 import {
     firstRefreshEntriesApplied,
     isFirstRefresh,

@@ -22,15 +22,15 @@ import type { FeedRefreshError } from '../feeds/errors';
 import { validateFeedUrl } from '../feeds/policy';
 import type { FeedDiscoveryResult, FeedUpdatedResult } from '../feeds/service';
 import {
-    DEFAULT_REFRESH_INTERVAL_MS,
-    UNCHANGED_REFRESH_INTERVALS_MS,
-} from '../jobs';
-import {
     recordHandledFailure,
     safeErrorClass,
     spanNames,
 } from '../observability';
 import { prepareRefreshEntry } from '../refresh/entries';
+import {
+    DEFAULT_REFRESH_INTERVAL_MS,
+    UNCHANGED_REFRESH_INTERVALS_MS,
+} from '../refresh/types';
 import { SubscriptionConflict, SubscriptionFeedError } from './errors';
 import {
     compileFilterRules,

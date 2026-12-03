@@ -10,23 +10,21 @@ import {
     validateFeedUrl,
 } from '../feeds';
 import {
-    type FeedRefreshInput,
-    JobOrchestrator,
-    JobRepository,
-    type RefreshFailure,
-    type RefreshProcessor,
-    type RefreshProcessorResult,
-    type RefreshQueueMessage,
-} from '../jobs';
-import {
     compileFilterRules,
     matchesSubscriptionFilter,
 } from '../subscriptions/filter';
 import { prepareRefreshEntry } from './entries';
+import { Refresh, type RefreshStart } from './service';
+import type {
+    FeedRefreshInput,
+    RefreshFailure,
+    RefreshProcessor,
+    RefreshProcessorResult,
+    RefreshTarget,
+} from './types';
 
 export interface RefreshRuntimeConfig {
     readonly schedulerEnabled: boolean;
-    readonly dispatchEnabled: boolean;
     readonly dueLimit: number;
 }
 
@@ -62,10 +60,6 @@ export const parseRefreshRuntimeConfig = (env: Env): RefreshRuntimeConfig => ({
     schedulerEnabled: parseBoolean(
         'REFRESH_SCHEDULER_ENABLED',
         env.REFRESH_SCHEDULER_ENABLED,
-    ),
-    dispatchEnabled: parseBoolean(
-        'REFRESH_DISPATCH_ENABLED',
-        env.REFRESH_DISPATCH_ENABLED,
     ),
     dueLimit: parseDueLimit(env.REFRESH_DUE_LIMIT),
 });
@@ -278,21 +272,53 @@ export const makeRefreshProcessor = (
     });
 };
 
-const orchestratorOptions = (env: Env) =>
+const alreadyExists = (error: unknown) =>
+    error instanceof Error && /already.exists/u.test(error.message);
+
+/**
+ * Starts refresh workflow instances. An existing ID means the refresh
+ * already started, which is what the caller wants.
+ */
+export const startRefreshes =
+    (workflow: Pick<Workflow<RefreshTarget>, 'create'>) =>
+    (refreshes: readonly RefreshStart[]) =>
+        Effect.forEach(
+            refreshes,
+            ({ id, target }) =>
+                Effect.tryPromise({
+                    try: async (): Promise<number> => {
+                        try {
+                            await workflow.create({
+                                id,
+                                params: target,
+                                retention: {
+                                    successRetention: '1 day',
+                                    errorRetention: '7 days',
+                                },
+                            });
+                            return 1;
+                        } catch (error) {
+                            if (alreadyExists(error)) return 0;
+                            throw error;
+                        }
+                    },
+                    catch: (cause) => new RefreshUnavailable({ cause }),
+                }),
+            { concurrency: 10 },
+        ).pipe(
+            Effect.map((created) => ({
+                started: created.reduce((sum, n) => sum + n, 0),
+            })),
+        );
+
+const refreshOptions = (env: Env) =>
     Effect.try({
         try: () => {
             const favicon = faviconRefreshEnabled(env)
                 ? makeFaviconRuntime(env).orchestrator
                 : null;
             return {
-                send: (message: RefreshQueueMessage) =>
-                    Effect.tryPromise({
-                        try: () =>
-                            env.FEED_REFRESH_QUEUE.send(message, {
-                                contentType: 'json',
-                            }),
-                        catch: (cause) => cause,
-                    }),
+                start: startRefreshes(env.FEED_REFRESH_WORKFLOW),
                 processor: makeRefreshProcessor(),
                 ...(favicon !== null && {
                     scheduleFavicon: (feedId: number) =>
@@ -306,7 +332,7 @@ const orchestratorOptions = (env: Env) =>
         catch: (cause) => new RefreshUnavailable({ cause }),
     });
 
-/** The refresh configuration and job services of `env`; needs `Database`. */
+/** The refresh configuration and service of `env`; needs `Database`. */
 export const refreshLayer = (env: Env) =>
     Layer.merge(
         Layer.effect(
@@ -316,8 +342,5 @@ export const refreshLayer = (env: Env) =>
                 catch: (cause) => new RefreshUnavailable({ cause }),
             }),
         ),
-        Layer.effect(
-            JobOrchestrator,
-            orchestratorOptions(env).pipe(Effect.flatMap(JobOrchestrator.make)),
-        ),
-    ).pipe(Layer.provide(JobRepository.layer));
+        Layer.unwrap(refreshOptions(env).pipe(Effect.map(Refresh.layer))),
+    );

@@ -41,7 +41,7 @@ export const DAY = 24 * HOUR;
 /** Fixed seed of the pseudo-random generator. */
 const SEED = 0x1a2f_eed5;
 
-// Refresh constants mirrored from src/worker/jobs/types.ts.
+// Refresh constants mirrored from src/worker/refresh/types.ts.
 const FAILED_REFRESH_BACKOFF_MS = [
     1 * HOUR,
     3 * HOUR,

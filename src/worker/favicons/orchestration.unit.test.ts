@@ -23,6 +23,7 @@ const jobs = (overrides: Partial<Jobs> = {}): Jobs => ({
     completeJob: () => Effect.void,
     recordFailure: () => Effect.succeed({ terminal: false }),
     recoverStaleJobs: () => Effect.succeed(0),
+    cleanupTerminalJobs: () => Effect.succeed(0),
     reconcileStrandedJobs: () =>
         Effect.succeed({ redriven: 0, deadLettered: 0 }),
     ...overrides,

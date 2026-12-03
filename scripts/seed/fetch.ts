@@ -2,7 +2,7 @@
  * Helpers for `db:seed:local --fetch <origin>`: after seeding, call the local
  * dev server's scheduled handler until every real seeded feed was tried once.
  *
- * The refresh cron (src/worker/jobs/repository.ts, listDueFeeds) picks feeds
+ * The refresh cron (src/worker/refresh/repository.ts, listDueFeeds) picks feeds
  * with `next_refresh_at <= now`, oldest first, at most REFRESH_DUE_LIMIT per
  * run. A finished refresh sets `last_attempt_at` and moves `next_refresh_at`
  * forward, on success and on failure. So a real feed is done once

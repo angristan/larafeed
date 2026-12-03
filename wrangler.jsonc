@@ -21,12 +21,10 @@
         "AI_MODEL": "@cf/mistralai/mistral-small-3.1-24b-instruct",
         "FULL_CONTENT_ENABLED": "true",
         "REFRESH_SCHEDULER_ENABLED": "true",
-        "REFRESH_DISPATCH_ENABLED": "true",
         "REFRESH_DUE_LIMIT": "5",
         "OPML_IMPORT_ENABLED": "true",
         "FAVICON_REFRESH_ENABLED": "false",
         "IMAGES_ENABLED": "false",
-        "FEED_REFRESH_QUEUE_NAME": "larafeed-template-feed-refresh",
         "FAVICON_REFRESH_QUEUE_NAME": "larafeed-template-favicon-refresh"
     },
     "assets": {
@@ -80,22 +78,11 @@
     "queues": {
         "producers": [
             {
-                "binding": "FEED_REFRESH_QUEUE",
-                "queue": "larafeed-template-feed-refresh"
-            },
-            {
                 "binding": "FAVICON_REFRESH_QUEUE",
                 "queue": "larafeed-template-favicon-refresh"
             }
         ],
         "consumers": [
-            {
-                "queue": "larafeed-template-feed-refresh",
-                "max_batch_size": 1,
-                "max_batch_timeout": 1,
-                "max_retries": 5,
-                "max_concurrency": 2
-            },
             {
                 "queue": "larafeed-template-favicon-refresh",
                 "max_batch_size": 1,
@@ -110,6 +97,11 @@
             "name": "larafeed-template-opml-import",
             "binding": "OPML_IMPORT_WORKFLOW",
             "class_name": "OpmlImportWorkflow"
+        },
+        {
+            "name": "larafeed-template-feed-refresh",
+            "binding": "FEED_REFRESH_WORKFLOW",
+            "class_name": "FeedRefreshWorkflow"
         }
     ],
     "triggers": { "crons": ["*/10 * * * *"] },
@@ -146,12 +138,10 @@
                 "AI_MODEL": "@cf/mistralai/mistral-small-3.1-24b-instruct",
                 "FULL_CONTENT_ENABLED": "true",
                 "REFRESH_SCHEDULER_ENABLED": "true",
-                "REFRESH_DISPATCH_ENABLED": "true",
                 "REFRESH_DUE_LIMIT": "10",
                 "OPML_IMPORT_ENABLED": "true",
                 "FAVICON_REFRESH_ENABLED": "true",
                 "IMAGES_ENABLED": "true",
-                "FEED_REFRESH_QUEUE_NAME": "larafeed-feed-refresh",
                 "FAVICON_REFRESH_QUEUE_NAME": "larafeed-favicon-refresh"
             },
             "routes": [
@@ -200,22 +190,11 @@
             "queues": {
                 "producers": [
                     {
-                        "binding": "FEED_REFRESH_QUEUE",
-                        "queue": "larafeed-feed-refresh"
-                    },
-                    {
                         "binding": "FAVICON_REFRESH_QUEUE",
                         "queue": "larafeed-favicon-refresh"
                     }
                 ],
                 "consumers": [
-                    {
-                        "queue": "larafeed-feed-refresh",
-                        "max_batch_size": 1,
-                        "max_batch_timeout": 1,
-                        "max_retries": 5,
-                        "max_concurrency": 3
-                    },
                     {
                         "queue": "larafeed-favicon-refresh",
                         "max_batch_size": 1,
@@ -230,6 +209,11 @@
                     "name": "larafeed-opml-import",
                     "binding": "OPML_IMPORT_WORKFLOW",
                     "class_name": "OpmlImportWorkflow"
+                },
+                {
+                    "name": "larafeed-feed-refresh",
+                    "binding": "FEED_REFRESH_WORKFLOW",
+                    "class_name": "FeedRefreshWorkflow"
                 }
             ],
             "triggers": { "crons": ["*/5 * * * *"] },
@@ -263,12 +247,10 @@
                 "AI_MODEL": "@cf/mistralai/mistral-small-3.1-24b-instruct",
                 "FULL_CONTENT_ENABLED": "true",
                 "REFRESH_SCHEDULER_ENABLED": "true",
-                "REFRESH_DISPATCH_ENABLED": "true",
                 "REFRESH_DUE_LIMIT": "5",
                 "OPML_IMPORT_ENABLED": "true",
                 "FAVICON_REFRESH_ENABLED": "true",
                 "IMAGES_ENABLED": "true",
-                "FEED_REFRESH_QUEUE_NAME": "larafeed-test-feed-refresh",
                 "FAVICON_REFRESH_QUEUE_NAME": "larafeed-test-favicon-refresh"
             },
             "images": { "binding": "IMAGES" },
@@ -310,22 +292,11 @@
             "queues": {
                 "producers": [
                     {
-                        "binding": "FEED_REFRESH_QUEUE",
-                        "queue": "larafeed-test-feed-refresh"
-                    },
-                    {
                         "binding": "FAVICON_REFRESH_QUEUE",
                         "queue": "larafeed-test-favicon-refresh"
                     }
                 ],
                 "consumers": [
-                    {
-                        "queue": "larafeed-test-feed-refresh",
-                        "max_batch_size": 1,
-                        "max_batch_timeout": 1,
-                        "max_retries": 5,
-                        "max_concurrency": 2
-                    },
                     {
                         "queue": "larafeed-test-favicon-refresh",
                         "max_batch_size": 1,
@@ -340,6 +311,11 @@
                     "name": "larafeed-test-opml-import",
                     "binding": "OPML_IMPORT_WORKFLOW",
                     "class_name": "OpmlImportWorkflow"
+                },
+                {
+                    "name": "larafeed-test-feed-refresh",
+                    "binding": "FEED_REFRESH_WORKFLOW",
+                    "class_name": "FeedRefreshWorkflow"
                 }
             ]
         }

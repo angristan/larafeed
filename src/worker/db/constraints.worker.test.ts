@@ -102,7 +102,7 @@ describe('D1 schema', () => {
         );
         expect(jobIndexes.results.map(({ name }) => name)).toEqual(
             expect.arrayContaining([
-                'jobs_feed_refresh_active_feed',
+                'jobs_favicon_refresh_active_feed',
                 'jobs_terminal_completed',
             ]),
         );
@@ -127,7 +127,7 @@ describe('D1 schema', () => {
             d1.all<{ detail: string }>({
                 sql: `EXPLAIN QUERY PLAN
                     SELECT id FROM jobs
-                    WHERE kind = 'feed_refresh'
+                    WHERE kind = 'favicon_refresh'
                       AND state IN ('pending', 'queued', 'running', 'failed')
                       AND CAST(json_extract(payload_json, '$.feedId') AS INTEGER) = ?
                     ORDER BY updated_at, id LIMIT 1`,
@@ -136,7 +136,7 @@ describe('D1 schema', () => {
         );
         expect(
             activePlan.results.map(({ detail }) => detail).join('\n'),
-        ).toContain('jobs_feed_refresh_active_feed');
+        ).toContain('jobs_favicon_refresh_active_feed');
 
         const retentionPlan = await Effect.runPromise(
             d1.all<{ detail: string }>({

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AuthConfig } from '../auth/config';
 import type { AuthService } from '../auth/service';
 import { Auth } from '../http/route';
-import { ManualRefreshCooldownError, RefreshAlreadyActiveError } from '../jobs';
+import { ManualRefreshCooldownError } from './errors';
 import { ManualRefresh } from './manual';
 import { registerRefreshRoutes } from './routes';
 
@@ -48,20 +48,7 @@ const session = {
     csrfTokenHash: new Uint8Array(32),
 };
 
-const command = {
-    operationId: 'feed-refresh:manual:generated',
-    created: true,
-    job: {
-        id: 3,
-        operationId: 'feed-refresh:manual:generated',
-        feedId: 4,
-        trigger: 'manual' as const,
-        state: 'pending' as const,
-        attemptCount: 0,
-        maxAttempts: 8,
-        availableAt: 1,
-    },
-};
+const command = { operationId: 'refresh-manual-4-generated' };
 
 const app = (
     request: ManualRefresh['Service']['request'],
@@ -115,9 +102,7 @@ describe('manual refresh route', () => {
         expect(response.status).toBe(202);
         expect(response.headers.get('cache-control')).toBe('no-store');
         await expect(response.json()).resolves.toEqual({
-            jobId: 3,
-            operationId: 'feed-refresh:manual:generated',
-            state: 'pending',
+            operationId: 'refresh-manual-4-generated',
         });
         expect(authenticateSession).toHaveBeenCalledWith('session');
         expect(authorizeMutation).toHaveBeenCalled();
@@ -125,12 +110,6 @@ describe('manual refresh route', () => {
     });
 
     it.each([
-        {
-            error: new RefreshAlreadyActiveError({ feedId: 4 }),
-            status: 409,
-            code: 'conflict',
-            retry: false,
-        },
         {
             error: new ManualRefreshCooldownError({
                 feedId: 4,

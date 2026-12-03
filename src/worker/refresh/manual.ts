@@ -1,11 +1,12 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { Context, Effect, Layer } from 'effect';
-
+import { generateRandomToken } from '../auth/crypto';
 import { Database } from '../db/database';
 import { feedSubscriptions } from '../db/schema';
 import { NotFound, RateLimited, ValidationError } from '../errors';
-import { JobOrchestrator } from '../jobs';
-import { RefreshConfig, RefreshUnavailable } from './runtime';
+import { ManualRefreshCooldownError } from './errors';
+import { RefreshUnavailable } from './runtime';
+import { Refresh } from './service';
 
 const sha256Hex = (text: string) =>
     Effect.tryPromise({
@@ -22,8 +23,7 @@ const sha256Hex = (text: string) =>
 
 const make = Effect.fnUntraced(function* (limiter: Pick<RateLimit, 'limit'>) {
     const { db, query } = yield* Database;
-    const jobs = yield* JobOrchestrator;
-    const config = yield* RefreshConfig;
+    const refresh = yield* Refresh;
 
     const isSubscribed = (userId: number, feedId: number) =>
         query(
@@ -49,27 +49,30 @@ const make = Effect.fnUntraced(function* (limiter: Pick<RateLimit, 'limit'>) {
             ),
         );
 
-    /** The same key for the same user and feed names the same operation. */
-    const idempotentOperation = (
+    /**
+     * The workflow instance ID. The same key from the same user for the
+     * same feed names the same instance.
+     */
+    const instanceId = Effect.fnUntraced(function* (
         userId: number,
         feedId: number,
         key: string | null,
-    ) => {
-        if (key === null) return Effect.succeed(undefined);
-        if (key.length === 0 || key.length > 128) {
-            return Effect.fail(new ValidationError());
+    ) {
+        if (key !== null && (key.length === 0 || key.length > 128)) {
+            return yield* new ValidationError();
         }
-        return sha256Hex(key).pipe(
-            Effect.map(
-                (hash) => `feed-refresh:manual:${userId}:${feedId}:${hash}`,
-            ),
-        );
-    };
+        const suffix =
+            key === null
+                ? yield* generateRandomToken().pipe(
+                      Effect.mapError(
+                          (cause) => new RefreshUnavailable({ cause }),
+                      ),
+                  )
+                : (yield* sha256Hex(`${userId}:${key}`)).slice(0, 32);
+        return `refresh-manual-${feedId}-${suffix}`;
+    });
 
-    /**
-     * Queues a refresh of a feed the user follows and, when dispatch is
-     * enabled, sends it to the queue right away.
-     */
+    /** Starts a refresh of a feed the user follows. */
     const request = Effect.fn('refresh.requestManual')(function* (
         userId: number,
         feedId: number,
@@ -79,22 +82,13 @@ const make = Effect.fnUntraced(function* (limiter: Pick<RateLimit, 'limit'>) {
             return yield* new NotFound();
         }
         yield* limit(userId);
-        const operationId = yield* idempotentOperation(
-            userId,
-            feedId,
-            idempotencyKey,
+        const id = yield* instanceId(userId, feedId, idempotencyKey);
+        return yield* refresh.requestManual(feedId, id).pipe(
+            Effect.catchIf(
+                (error) => !(error instanceof ManualRefreshCooldownError),
+                (cause) => Effect.fail(new RefreshUnavailable({ cause })),
+            ),
         );
-        const command = yield* jobs.requestManualRefresh(feedId, operationId);
-        if (config.dispatchEnabled) {
-            yield* jobs
-                .dispatchOutbox(1)
-                .pipe(
-                    Effect.mapError(
-                        (cause) => new RefreshUnavailable({ cause }),
-                    ),
-                );
-        }
-        return command;
     });
 
     return { request };

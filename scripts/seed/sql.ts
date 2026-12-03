@@ -85,8 +85,8 @@ export const resetStatements = (
         `DELETE FROM favicon_svg_assets WHERE hash IN (${list(faviconHashes)})
             AND NOT EXISTS (
                 SELECT 1 FROM feeds WHERE feeds.favicon_asset_hash = favicon_svg_assets.hash)`,
-        // Refresh and favicon jobs of deleted feeds; outbox rows cascade.
-        `DELETE FROM jobs WHERE kind IN ('feed_refresh', 'favicon_refresh')
+        // Favicon jobs of deleted feeds; outbox rows cascade.
+        `DELETE FROM jobs WHERE kind = 'favicon_refresh'
             AND NOT EXISTS (
                 SELECT 1 FROM feeds
                 WHERE feeds.id = CAST(json_extract(jobs.payload_json, '$.feedId') AS INTEGER))`,

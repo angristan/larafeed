@@ -2,7 +2,7 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { InvariantError, NotFound } from '../errors';
-import type { ProcessedRefreshEntry } from '../jobs';
+import type { ProcessedRefreshEntry } from '../refresh/types';
 import { d1 } from '../test/d1';
 import { atTime, buildService } from '../test/services';
 import { SubscriptionConflict } from './errors';

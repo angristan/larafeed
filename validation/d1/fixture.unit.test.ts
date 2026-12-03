@@ -15,10 +15,10 @@ describe('representative D1 fixture generator', () => {
 
         expect(first).toEqual(second);
         expect(first.expectedCounts.jobs).toBe(
-            config.feeds + config.historicalRefreshJobs,
+            config.feeds + config.historicalJobs,
         );
         expect(first.expectedCounts.outbox_messages).toBe(
-            config.feeds + config.historicalRefreshJobs,
+            config.feeds + config.historicalJobs,
         );
     });
 

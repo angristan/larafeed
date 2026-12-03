@@ -2,12 +2,13 @@ import { Effect } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'vitest';
 
-import type { FeedRefreshInput } from '../jobs';
 import {
     makeRefreshProcessor,
     parseRefreshRuntimeConfig,
     resolveFeedFaviconUrl,
+    startRefreshes,
 } from './runtime';
+import type { FeedRefreshInput } from './types';
 
 /** Runs the processor as a Promise, with Effect's clock stopped. */
 const processorWith = (options: { readonly fetch: typeof fetch }) => {
@@ -22,14 +23,8 @@ const processorWith = (options: { readonly fetch: typeof fetch }) => {
 };
 
 const input = {
-    jobId: 1,
-    operationId: 'refresh-operation',
     feedId: 2,
-    trigger: 'scheduled' as const,
-    attemptCount: 1,
-    maxAttempts: 8,
-    leaseOwner: 'worker',
-    leaseExpiresAt: 2_000_000,
+    slot: 1_800_000_000_000,
     feedUrl: 'https://feeds.example.test/rss.xml',
     siteUrl: 'https://stored.example.test/path',
     etag: null,
@@ -293,13 +288,11 @@ describe('refresh runtime adapter', () => {
     it('parses strict rollout controls', () => {
         const env = {
             REFRESH_SCHEDULER_ENABLED: 'false',
-            REFRESH_DISPATCH_ENABLED: 'true',
             REFRESH_DUE_LIMIT: '12',
         } as unknown as Env;
 
         expect(parseRefreshRuntimeConfig(env)).toEqual({
             schedulerEnabled: false,
-            dispatchEnabled: true,
             dueLimit: 12,
         });
         expect(() =>
@@ -308,5 +301,38 @@ describe('refresh runtime adapter', () => {
                 REFRESH_DUE_LIMIT: '101',
             }),
         ).toThrow('REFRESH_DUE_LIMIT');
+    });
+
+    it('counts an instance ID that already exists as started, and fails on other errors', async () => {
+        const created: string[] = [];
+        const workflow = {
+            create: async (options?: { id?: string }) => {
+                const id = options?.id ?? '';
+                if (id === 'refresh-existing') {
+                    // The message production Workflows throw.
+                    throw new Error(
+                        'Instance with id refresh-existing already exists (instance.already_exists)',
+                    );
+                }
+                if (id === 'refresh-broken') throw new Error('internal error');
+                created.push(id);
+                return {} as WorkflowInstance;
+            },
+        };
+        const start = startRefreshes(workflow);
+        const target = { feedId: 1, slot: 1 };
+
+        await expect(
+            Effect.runPromise(
+                start([
+                    { id: 'refresh-new', target },
+                    { id: 'refresh-existing', target },
+                ]),
+            ),
+        ).resolves.toEqual({ started: 1 });
+        expect(created).toEqual(['refresh-new']);
+        await expect(
+            Effect.runPromise(start([{ id: 'refresh-broken', target }])),
+        ).rejects.toMatchObject({ _tag: 'RefreshUnavailable' });
     });
 });

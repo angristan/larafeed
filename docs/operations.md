@@ -1,6 +1,6 @@
 # Operations
 
-D1 is authoritative for users, reader data, sessions, imports, summaries, durable jobs, and outbox messages. Queue messages contain only stable operation IDs. Cloudflare Queues provide delivery, not durable job history.
+D1 is authoritative for users, reader data, sessions, imports, summaries, feed schedules, favicon jobs, and outbox messages. Workflow instances and Queue messages carry only IDs. They provide execution and delivery, not durable history.
 
 ## Routine commands
 
@@ -47,21 +47,32 @@ D1 migrations are forward-only. Apply a corrective migration instead of editing 
 
 | Variable | Effect when disabled |
 | --- | --- |
-| `REFRESH_SCHEDULER_ENABLED` | Stops creation of scheduled refresh jobs. |
-| `REFRESH_DISPATCH_ENABLED` | Keeps commands in D1 but stops new Queue sends. |
+| `REFRESH_SCHEDULER_ENABLED` | Stops the Cron from starting scheduled refreshes. Manual refreshes still start. |
 | `OPML_IMPORT_ENABLED` | Rejects new imports. Existing imports remain durable. |
 | `FAVICON_REFRESH_ENABLED` | Stops new favicon work and asset cleanup. |
 | `IMAGES_ENABLED` | Rejects article and favicon transformations. |
 | `AI_SUMMARY_ENABLED` | Stops provider calls. Cached summaries remain readable. |
 
-`REFRESH_DUE_LIMIT` controls how many due feeds each Cron run reserves and must stay between 1 and 100. Pausing a Queue consumer is separate from disabling its producer.
+`REFRESH_DUE_LIMIT` controls how many due feeds each Cron run starts and must stay between 1 and 100. Pausing a Queue consumer is separate from disabling its producer.
 
 ## Background jobs
 
-Feed refresh and favicon refresh each use a dedicated Queue. Every message contains one operation ID, and every consumer batch contains one message.
+Feed refreshes run as a Workflow, one instance per refresh. Each Cron run starts an instance for every due feed, with the ID `refresh-<feedId>-<nextRefreshAt>-<hour>`: the same due feed gets the same ID until it has been due for another hour, so a failed instance is tried again an hour later. A manual refresh starts `refresh-manual-<feedId>-<key>`. Starting an ID that already exists does nothing.
 
 ```text
-request or Cron
+Cron or request
+  -> Workflow instance { feedId, slot = next_refresh_at }
+  -> step "refresh feed": fetch, then one D1 batch
+     that applies only while next_refresh_at = slot
+  -> step "schedule favicon"
+```
+
+The D1 batch moves `next_refresh_at` last, so a refresh that runs twice, or races another instance for the same slot, stores its result once. The step retries D1 and runtime errors 3 times with exponential backoff from 30 seconds. A failed fetch is not retried: it is stored with the feed's backoff. Inspect a refresh with `wrangler workflows instances describe larafeed-feed-refresh <instanceId>`.
+
+Favicon refresh uses a dedicated Queue. Every message contains one operation ID, and every consumer batch contains one message.
+
+```text
+refresh or Cron
   -> D1 job + outbox row
   -> Queue { operationId }
   -> consumer claims D1 lease
@@ -83,13 +94,13 @@ These are application bounds, not Cloudflare platform limits.
 
 | Area | Important bounds |
 | --- | --- |
-| Feed refresh | 15-second deadline, 5 redirects, 10 MiB response, newest 20 valid entries, 15-minute to 24-hour adaptive interval, 8 processing attempts for infrastructure errors, 10 outbox attempts, 5-minute manual cooldown. A failed refresh is not retried in the same job; the feed waits 1, 3, 6 and 12 hours after successive failures, then retries once a day, or later when `Retry-After` asks. No error stops refreshes. Ten 404 or 410 responses in a row (about a week) only label the feed as gone. After a 404, a 410, or a web page instead of a feed, refresh looks for another feed on the site and offers subscribers a switch that keeps read and starred state. The 20-entry window keeps the worst-case D1 commit below the 50-query Free-plan invocation limit. |
+| Feed refresh | 15-second deadline, 5 redirects, 10 MiB response, newest 20 valid entries, 15-minute to 24-hour adaptive interval, 4 attempts for D1 and runtime errors, 5-minute manual cooldown. A failed fetch is not retried in the same instance; the feed waits 1, 3, 6 and 12 hours after successive failures, then retries once a day, or later when `Retry-After` asks. No error stops refreshes. Ten 404 or 410 responses in a row (about a week) only label the feed as gone. After a 404, a 410, or a web page instead of a feed, refresh looks for another feed on the site and offers subscribers a switch that keeps read and starred state. The 20-entry window keeps the worst-case D1 commit below the 50-query Free-plan invocation limit. |
 | OPML | 2 MB, 500 unique feeds, 50 outline levels, 4 feeds discovered at a time per import, 5 attempts per feed. |
 | Favicons | 1 MiB site HTML head, 256 KiB manifest or inline image, 2 MiB remote image, 3 redirects, bounded ICO decoding, fixed 32×32 PNG or strictly sanitized SVG, 64 KiB stored output, 30-day refresh interval. |
 | Article images | At most 100 sources per entry, 2 MiB source, fixed 1600 px scale-down, ownership required. |
 | AI summaries | 50 KiB input, 15-second deadline, one retry, 512 output tokens, 32 KiB stored HTML. |
 
-Feed refresh details are retained for 90 days. Daily chart aggregates are retained for 365 days. Terminal jobs and outbox rows are retained for 7 days. Authentication cleanup is bounded and preserves live sessions, credentials, links, and challenges.
+Feed refresh details are retained for 90 days. Daily chart aggregates are retained for 365 days. Finished favicon jobs and their outbox rows are retained for 7 days. Refresh Workflow instances are retained for 1 day, or 7 days when they errored. Authentication cleanup is bounded and preserves live sessions, credentials, links, and challenges.
 
 ## Security rules
 
@@ -111,6 +122,7 @@ Watch these signals separately for each environment:
 - Authentication failures and security events.
 - D1 size, latency, rows read and written, errors, overload, and primary-versus-replica traffic by region.
 - Queue backlog, oldest message age, retries, and consumer errors.
+- Errored refresh Workflow instances.
 - D1 outbox age, stale leases, terminal jobs, and oldest due feed.
 - Stalled OPML imports and external fetch failure classes.
 - Images transformations and AI Gateway usage, errors, and cost.
@@ -167,7 +179,7 @@ After restore:
 1. Reapply migrations newer than the restored point.
 2. Deploy schema-compatible Worker code.
 3. Verify health, foreign keys, administrator access, and sampled reader data.
-4. Reconcile D1 jobs and outbox rows with the Queue backlog.
+4. Reconcile D1 favicon jobs and outbox rows with the Queue backlog. Refresh instances that started before the restore point are harmless: their D1 batch applies only while the feed is still at their slot.
 5. Resume consumers and dispatch at low concurrency before scheduling.
 
 ## Search index

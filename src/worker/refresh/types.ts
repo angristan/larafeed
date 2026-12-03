@@ -1,17 +1,10 @@
 import type { SubscriptionFilterRules } from '@shared/schemas/subscriptions';
 import type { Effect } from 'effect';
 
-export const FEED_REFRESH_JOB_KIND = 'feed_refresh';
-export const FEED_REFRESH_TOPIC = 'feed-refresh';
 export const MAX_CONTENT_BYTES = 1_800_000;
 export const MAX_DUE_FEEDS = 100;
-export const MAX_OUTBOX_MESSAGES = 100;
-export const MAX_OUTBOX_ATTEMPTS = 10;
 export const MAX_ERROR_CLASS_LENGTH = 64;
 export const MAX_ERROR_MESSAGE_LENGTH = 512;
-export const DEFAULT_MAX_ATTEMPTS = 8;
-export const DEFAULT_JOB_LEASE_MS = 5 * 60_000;
-export const DEFAULT_OUTBOX_LEASE_MS = 60_000;
 export const DEFAULT_REFRESH_INTERVAL_MS = 15 * 60_000;
 export const UNCHANGED_REFRESH_INTERVALS_MS = [
     30 * 60_000,
@@ -20,9 +13,7 @@ export const UNCHANGED_REFRESH_INTERVALS_MS = [
     6 * 60 * 60_000,
     24 * 60 * 60_000,
 ] as const;
-export const DEFAULT_REFRESH_REDRIVE_AGE_MS = 15 * 60_000;
 export const MANUAL_REFRESH_COOLDOWN_MS = 5 * 60_000;
-export const MAX_BACKOFF_MS = 6 * 60 * 60_000;
 // Wait after the 1st, 2nd, ... failed refresh in a row. A failing feed is
 // never dropped: after the last step it is retried once a day.
 export const FAILED_REFRESH_BACKOFF_MS = [
@@ -37,68 +28,19 @@ export const MAX_FAILED_REFRESH_BACKOFF_MS = 24 * 60 * 60_000;
 // labels the feed; it is still refreshed once a day.
 export const GONE_AFTER_NOT_FOUND_REFRESHES = 10;
 export const FEED_REFRESH_RETENTION_MS = 90 * 24 * 60 * 60_000;
-export const TERMINAL_JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;
 export const MAX_HISTORY_CLEANUP = 500;
-export const MAX_TERMINAL_JOB_CLEANUP = 500;
 
-export interface RefreshQueueMessage {
-    readonly operationId: string;
-}
-
-export type RefreshTrigger = 'manual' | 'scheduled';
-
-export type JobState =
-    | 'pending'
-    | 'queued'
-    | 'running'
-    | 'succeeded'
-    | 'failed'
-    | 'dead_lettered'
-    | 'canceled';
-
-export interface RefreshJob {
-    readonly id: number;
-    readonly operationId: string;
+/**
+ * A refresh of one feed at one point of its schedule. `slot` is the
+ * feed's `next_refresh_at` when the refresh was planned; the refresh
+ * stores its result only while the feed is still there.
+ */
+export interface RefreshTarget {
     readonly feedId: number;
-    readonly trigger: RefreshTrigger;
-    readonly state: JobState;
-    readonly attemptCount: number;
-    readonly maxAttempts: number;
-    readonly availableAt: number;
+    readonly slot: number;
 }
 
-export interface CreateRefreshJobInput {
-    readonly jobId: number;
-    readonly outboxId: number;
-    readonly operationId: string;
-    readonly feedId: number;
-    readonly trigger: RefreshTrigger;
-    readonly maxAttempts: number;
-    readonly now: number;
-    readonly manualCooldownMs?: number;
-}
-
-export interface LeasedOutboxMessage {
-    readonly id: number;
-    readonly jobId: number;
-    readonly operationId: string;
-    readonly attemptCount: number;
-    readonly leaseOwner: string;
-    readonly leaseExpiresAt: number;
-}
-
-export interface RefreshJobClaim {
-    readonly jobId: number;
-    readonly operationId: string;
-    readonly feedId: number;
-    readonly trigger: RefreshTrigger;
-    readonly attemptCount: number;
-    readonly maxAttempts: number;
-    readonly leaseOwner: string;
-    readonly leaseExpiresAt: number;
-}
-
-export interface FeedRefreshInput extends RefreshJobClaim {
+export interface FeedRefreshInput extends RefreshTarget {
     readonly feedUrl: string;
     readonly siteUrl: string | null;
     readonly etag: string | null;
@@ -190,7 +132,7 @@ export type RefreshProcessor = (
 ) => Effect.Effect<RefreshProcessorResult>;
 
 export interface CommitRefreshInput {
-    readonly claim: RefreshJobClaim;
+    readonly target: RefreshTarget;
     /** The filters the processor applied; the commit checks they are current. */
     readonly subscriptionFilterRevisions: readonly {
         readonly userId: number;
@@ -215,7 +157,7 @@ export interface CommitRefreshInput {
 }
 
 export interface RecordRefreshFailureInput {
-    readonly claim: RefreshJobClaim;
+    readonly target: RefreshTarget;
     readonly historyId: number;
     readonly failedAt: number;
     readonly markGone?: boolean;
@@ -228,12 +170,3 @@ export interface RecordRefreshFailureInput {
     /** Earliest next attempt the publisher asked for with Retry-After. */
     readonly retryAfterAt: number | null;
 }
-
-export type QueueDecision =
-    | { readonly action: 'ack'; readonly reason: string }
-    | {
-          readonly action: 'retry';
-          readonly reason: string;
-          readonly retryDelaySeconds: number;
-      }
-    | { readonly action: 'dead'; readonly reason: string };

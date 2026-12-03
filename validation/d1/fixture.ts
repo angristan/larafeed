@@ -6,7 +6,7 @@ export interface FixtureConfig {
     readonly feeds: number;
     readonly entriesPerFeed: number;
     readonly normalContentBytes: number;
-    readonly historicalRefreshJobs: number;
+    readonly historicalJobs: number;
 }
 
 export type FixtureValue = null | string | number | Uint8Array;
@@ -52,7 +52,7 @@ export const FIXTURE_PROFILES: Readonly<
         feeds: 8,
         entriesPerFeed: 32,
         normalContentBytes: 2_048,
-        historicalRefreshJobs: 256,
+        historicalJobs: 256,
     },
     large: {
         profile: 'large',
@@ -60,7 +60,7 @@ export const FIXTURE_PROFILES: Readonly<
         feeds: 60,
         entriesPerFeed: 200,
         normalContentBytes: 8_192,
-        historicalRefreshJobs: 16_000,
+        historicalJobs: 16_000,
     },
 };
 
@@ -286,9 +286,9 @@ export const resolveFixtureConfig = (
             overrides.normalContentBytes ?? base.normalContentBytes,
             256,
         ),
-        historicalRefreshJobs: integer(
-            'historicalRefreshJobs',
-            overrides.historicalRefreshJobs ?? base.historicalRefreshJobs,
+        historicalJobs: integer(
+            'historicalJobs',
+            overrides.historicalJobs ?? base.historicalJobs,
             0,
         ),
     };
@@ -415,7 +415,7 @@ export const generateRepresentativeFixture = async (
         }
 
         const jobId = 2_000_000 + feedIndex;
-        const operationId = `refresh:fixture:${id}`;
+        const operationId = `favicon:fixture:${id}`;
         const stateIndex = feedIndex % 4;
         const jobState = ['pending', 'pending', 'queued', 'dead_lettered'][
             stateIndex
@@ -424,9 +424,9 @@ export const generateRepresentativeFixture = async (
         rows.jobs.push([
             jobId,
             operationId,
-            'feed_refresh',
+            'favicon_refresh',
             jobState,
-            JSON.stringify({ feedId: id, trigger: 'scheduled' }),
+            JSON.stringify({ feedId: id }),
             stateIndex === 3 ? 5 : 0,
             5,
             FIXTURE_NOW - 60_000,
@@ -443,7 +443,7 @@ export const generateRepresentativeFixture = async (
         rows.outbox_messages.push([
             3_000_000 + feedIndex,
             jobId,
-            'feed-refresh',
+            'favicon-refresh',
             JSON.stringify({ operationId }),
             outboxState,
             stateIndex === 3 ? 5 : 0,
@@ -461,7 +461,7 @@ export const generateRepresentativeFixture = async (
             rows.feed_refreshes.push([
                 4_000_000 + feedIndex * 3 + historyIndex,
                 id,
-                historyIndex === 2 ? jobId : null,
+                null,
                 refreshedAt,
                 historyIndex === 1 ? 0 : 1,
                 historyIndex === 0 ? 1 : 0,
@@ -477,22 +477,19 @@ export const generateRepresentativeFixture = async (
 
     for (
         let historyIndex = 0;
-        historyIndex < checked.historicalRefreshJobs;
+        historyIndex < checked.historicalJobs;
         historyIndex += 1
     ) {
         const jobId = 20_000_000 + historyIndex;
         const outboxId = 30_000_000 + historyIndex;
-        const operationId = `refresh:fixture:historical:${historyIndex}`;
+        const operationId = `favicon:fixture:historical:${historyIndex}`;
         const completedAt = FIXTURE_NOW - (historyIndex + 1) * 1_000;
         rows.jobs.push([
             jobId,
             operationId,
-            'feed_refresh',
+            'favicon_refresh',
             'succeeded',
-            JSON.stringify({
-                feedId: feedId(historyIndex % checked.feeds),
-                trigger: 'scheduled',
-            }),
+            JSON.stringify({ feedId: feedId(historyIndex % checked.feeds) }),
             1,
             5,
             completedAt,
@@ -506,7 +503,7 @@ export const generateRepresentativeFixture = async (
         rows.outbox_messages.push([
             outboxId,
             jobId,
-            'feed-refresh',
+            'favicon-refresh',
             JSON.stringify({ operationId }),
             'sent',
             0,
