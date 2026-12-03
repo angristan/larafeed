@@ -165,6 +165,25 @@ const foldCase = (value: string): string => value.toLowerCase();
 
 class PatternSyntaxError extends Error {}
 
+interface Quantifier {
+    readonly minimum: number;
+    readonly maximum: number | null;
+}
+
+const QUANTIFIERS: ReadonlyMap<string, Quantifier> = new Map([
+    ['?', { minimum: 0, maximum: 1 }],
+    ['*', { minimum: 0, maximum: null }],
+    ['+', { minimum: 1, maximum: null }],
+]);
+
+const ESCAPED_CHARACTERS: ReadonlyMap<string, string> = new Map([
+    ['n', '\n'],
+    ['r', '\r'],
+    ['t', '\t'],
+    ['f', '\f'],
+    ['v', '\v'],
+]);
+
 class PatternParser {
     private readonly characters: readonly string[];
     private index = 0;
@@ -205,28 +224,17 @@ class PatternParser {
 
     private parseRepeatedAtom(): AstNode {
         const { node, quantifiable } = this.parseAtom();
-        const character = this.current();
-        let minimum: number | null = null;
-        let maximum: number | null = null;
-
-        if (character === '?') {
-            minimum = 0;
-            maximum = 1;
-            this.index += 1;
-        } else if (character === '*') {
-            minimum = 0;
-            maximum = null;
-            this.index += 1;
-        } else if (character === '+') {
-            minimum = 1;
-            maximum = null;
+        const character = this.current() ?? '';
+        let quantifier = QUANTIFIERS.get(character);
+        if (quantifier !== undefined) {
             this.index += 1;
         } else if (character === '{') {
-            ({ minimum, maximum } = this.parseBoundedQuantifier());
+            quantifier = this.parseBoundedQuantifier();
         }
 
-        if (minimum === null) return node;
+        if (quantifier === undefined) return node;
         if (!quantifiable) throw new PatternSyntaxError();
+        const { minimum, maximum } = quantifier;
         if (this.current() === '?') this.index += 1; // Greediness does not affect existence.
         if (
             minimum > MAX_REPEAT_COUNT ||
@@ -306,10 +314,7 @@ class PatternParser {
         };
     }
 
-    private parseBoundedQuantifier(): {
-        readonly minimum: number;
-        readonly maximum: number | null;
-    } {
+    private parseBoundedQuantifier(): Quantifier {
         this.index += 1;
         const minimum = this.parseDecimal();
         if (minimum === null) throw new PatternSyntaxError();
@@ -413,14 +418,7 @@ class PatternParser {
             return { kind: 'space', negated: character === 'S' };
         }
 
-        const escapedCharacters: Readonly<Record<string, string>> = {
-            n: '\n',
-            r: '\r',
-            t: '\t',
-            f: '\f',
-            v: '\v',
-        };
-        const escapedCharacter = escapedCharacters[character];
+        const escapedCharacter = ESCAPED_CHARACTERS.get(character);
         if (escapedCharacter !== undefined) {
             return { kind: 'literal', value: escapedCharacter };
         }
@@ -742,8 +740,6 @@ const assertionMatches = (
     return assertion === 'word-boundary' ? boundary : !boundary;
 };
 
-// Thompson-NFA simulation visits each compiled state at most once per input
-// position. Ambiguous alternatives never cause recursive backtracking.
 interface PatternInput {
     readonly characters: readonly string[];
     readonly foldedCharacters: readonly string[];
@@ -754,6 +750,8 @@ const patternInput = (value: string): PatternInput => {
     return { characters, foldedCharacters: characters.map(foldCase) };
 };
 
+// Thompson-NFA simulation visits each compiled state at most once per input
+// position. Ambiguous alternatives never cause recursive backtracking.
 const matchesSafePattern = (
     pattern: SafePattern,
     { characters, foldedCharacters }: PatternInput,
