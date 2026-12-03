@@ -167,6 +167,12 @@ export const parseId = (value: string | undefined) => {
 };
 
 /**
+ * The body of a route that takes no input: exactly `{}`. Schema.Struct({})
+ * would also accept arrays, objects with keys, and primitives.
+ */
+export const EmptyJsonObject = Schema.Record(Schema.String, Schema.Never);
+
+/**
  * Reads and decodes a JSON body. A body that does not match `schema` fails
  * with `invalid(body)`, a ValidationError by default.
  */

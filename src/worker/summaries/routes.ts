@@ -1,16 +1,15 @@
 import { EntrySummaryResponse } from '@shared/http';
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer } from 'effect';
 import type { Hono } from 'hono';
 
 import {
     type ApiFailure,
     type Auth,
     apiRoutes,
+    EmptyJsonObject,
     requestLayer,
 } from '../http/route';
 import { Summaries, summaryOptions } from './service';
-
-const EmptyJsonObject = Schema.Struct({});
 
 export interface SummaryRouteDependencies {
     readonly services?: (env: Env) => Layer.Layer<Summaries | Auth, unknown>;

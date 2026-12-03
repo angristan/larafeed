@@ -32,6 +32,7 @@ import {
     apiFailure,
     apiRoutes,
     decodeJsonBody,
+    EmptyJsonObject,
     jsonResponse,
     requestLayer,
     runRequest,
@@ -50,7 +51,6 @@ export type { AuthRuntime } from './service';
 
 const MAX_JSON_BODY_BYTES = 64 * 1_024;
 
-const EmptyJsonObject = Schema.Struct({});
 const OperatorAccessRequest = Schema.Union([
     Schema.Struct({
         mode: Schema.Literal('initial-admin'),

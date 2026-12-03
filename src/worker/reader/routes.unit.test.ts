@@ -403,6 +403,27 @@ describe('reader routes', () => {
         expect(advanceReadThroughScope).toHaveBeenCalledTimes(2);
     });
 
+    it('accepts only {} as an empty JSON body', async () => {
+        const advanceReadThroughScope = vi.fn(() => Effect.succeed([]));
+        const app = makeApp(makeReaderService({ advanceReadThroughScope }));
+        const send = (body: string) =>
+            app.request('/api/subscriptions/read-through', {
+                ...put({}),
+                body,
+            });
+
+        for (const body of ['[]', '{"a":1}', '"x"', '1', 'null', '{']) {
+            const response = await send(body);
+            expect(response.status, body).toBe(400);
+            expectNoStore(response);
+            await expect(response.json(), body).resolves.toEqual({
+                error: { code: 'validation_error', message: 'Invalid request' },
+            });
+        }
+        expect(advanceReadThroughScope).not.toHaveBeenCalled();
+        expect((await send('{}')).status).toBe(200);
+    });
+
     it('rejects missing authentication, CSRF failures, and excess JSON fields safely', async () => {
         const unauthenticated = makeApp(
             makeReaderService(),

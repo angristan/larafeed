@@ -11,18 +11,22 @@ import {
     ReaderReadThroughResponse,
     ReaderSubscriptionListResponse,
 } from '@shared/http';
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer } from 'effect';
 import type { Hono } from 'hono';
 
 import { ValidationError } from '../errors';
-import { type Auth, apiRoutes, requestLayer } from '../http/route';
+import {
+    type Auth,
+    apiRoutes,
+    EmptyJsonObject,
+    requestLayer,
+} from '../http/route';
 import {
     Reader,
     type ReaderEntryQuery,
     type ReaderEntryScope,
 } from './service';
 
-const EmptyJsonObject = Schema.Struct({});
 const DEFAULT_PAGE_SIZE = 20;
 const CURSOR_PATTERN = /^(\d{1,15}):(\d{1,15})$/u;
 const allowedQueryKeys = new Set([

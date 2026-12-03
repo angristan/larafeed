@@ -1,5 +1,5 @@
 import { RefreshCommandResponse } from '@shared/http';
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer } from 'effect';
 import type { Hono } from 'hono';
 
 import { RateLimited } from '../errors';
@@ -7,6 +7,7 @@ import {
     type ApiFailure,
     type Auth,
     apiRoutes,
+    EmptyJsonObject,
     parseId,
     requestLayer,
 } from '../http/route';
@@ -15,7 +16,6 @@ import { ManualRefresh } from './manual';
 import { RefreshUnavailable, refreshLayer } from './runtime';
 
 /** `{}` and nothing else: no keys, no array. */
-const EmptyJsonObject = Schema.Record(Schema.String, Schema.Never);
 
 export interface RefreshRouteDependencies {
     readonly services?: (

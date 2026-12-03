@@ -1,11 +1,12 @@
 import { EntryFullContentResponse } from '@shared/http';
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer } from 'effect';
 import type { Hono } from 'hono';
 
 import {
     type ApiFailure,
     type Auth,
     apiRoutes,
+    EmptyJsonObject,
     type RouteInput,
     requestLayer,
 } from '../http/route';
@@ -15,8 +16,6 @@ import {
     type FullContentService,
     fullContentOptions,
 } from './service';
-
-const EmptyJsonObject = Schema.Struct({});
 
 export interface FullContentRouteDependencies {
     readonly services?: (env: Env) => Layer.Layer<FullContent | Auth, unknown>;
