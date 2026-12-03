@@ -1,6 +1,6 @@
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { McpSettingsResponse, UpdateMcpSettingsRequest } from '@shared/http';
-import { Effect, Layer } from 'effect';
+import { Cause, Effect, Layer } from 'effect';
 import type { Context, Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 
@@ -33,21 +33,29 @@ import { McpRepository } from './repository';
 import { type McpToolServices, McpTools, makeMcpServer } from './server';
 
 type McpContext = Context<{ Bindings: Env }>;
-type McpServices = Auth | McpRepository | McpTools;
+type McpServices = Auth | McpRepository;
 
 export interface McpRouteDependencies {
     readonly services?: (env: Env) => Layer.Layer<McpServices, unknown>;
+    /** The services of the MCP tools, built only to serve /mcp. */
+    readonly tools?: (env: Env) => Layer.Layer<McpTools, unknown>;
 }
 
-/** The MCP services on top of the Database and Auth of `base`. */
+/** The services of the OAuth and settings routes. */
 export const mcpServices = (
     env: Env,
     base: Layer.Layer<Database | Auth, unknown> = requestLayer(env),
-) =>
-    McpTools.layer(env).pipe(
-        Layer.provideMerge(McpRepository.layer),
-        Layer.provideMerge(base),
-    );
+) => McpRepository.layer.pipe(Layer.provideMerge(base));
+
+/**
+ * The MCP tools. They need the reader, subscription and full-content
+ * configuration, so a broken one must only take /mcp down, not OAuth
+ * discovery, consent or the settings page.
+ */
+export const mcpToolServices = (
+    env: Env,
+    base: Layer.Layer<Database | Auth, unknown> = requestLayer(env),
+) => McpTools.layer(env).pipe(Layer.provide(mcpServices(env, base)));
 
 const NO_STORE_HEADERS = {
     'cache-control': 'no-store',
@@ -125,8 +133,27 @@ export const registerMcpRoutes = (
 ): Hono<{ Bindings: Env }> => {
     const services = dependencies.services ?? mcpServices;
     const provide = servicesPerEnv(services);
+    const provideTools = servicesPerEnv(dependencies.tools ?? mcpToolServices);
     const run = <A>(env: Env, effect: Effect.Effect<A, unknown, McpServices>) =>
         Effect.runPromise(effect.pipe(provide(env)));
+    /**
+     * Null when the env's services cannot be built. A failed build can be
+     * a defect, such as a configuration check that throws.
+     */
+    const orNull = <A>(effect: Effect.Effect<A, unknown>) =>
+        Effect.runPromise(
+            effect.pipe(
+                Effect.catchCause((cause) =>
+                    Effect.sync(() => {
+                        console.error({
+                            event: 'mcp.runtime.unavailable',
+                            errorClass: safeErrorClass(Cause.squash(cause)),
+                        });
+                        return null;
+                    }),
+                ),
+            ),
+        );
 
     // The OAuth servers are pure configuration, so build them once per
     // origin instead of on every request.
@@ -146,8 +173,14 @@ export const registerMcpRoutes = (
                             ),
                         ),
                     ),
-                handleMcp: async (request, env, ctx) =>
-                    serveMcp(await run(env, McpTools), request, ctx),
+                handleMcp: async (request, env, ctx) => {
+                    const tools = await orNull(
+                        McpTools.pipe(provideTools(env)),
+                    );
+                    return tools === null
+                        ? serviceUnavailable()
+                        : serveMcp(tools, request, ctx);
+                },
             });
             oauthByOrigin.set(origin, oauth);
         }
@@ -156,22 +189,7 @@ export const registerMcpRoutes = (
     const currentOAuth = Effect.map(Auth, (auth) =>
         oauthFor(auth.config.origin),
     );
-    /** Null when the env's services cannot be built. */
-    const oauthOrNull = (env: Env) =>
-        Effect.runPromise(
-            currentOAuth.pipe(
-                provide(env),
-                Effect.tapError((error) =>
-                    Effect.sync(() =>
-                        console.error({
-                            event: 'mcp.runtime.unavailable',
-                            errorClass: safeErrorClass(error),
-                        }),
-                    ),
-                ),
-                Effect.orElseSucceed(() => null),
-            ),
-        );
+    const oauthOrNull = (env: Env) => orNull(currentOAuth.pipe(provide(env)));
 
     // Protocol endpoints owned by the OAuth library: discovery metadata, the
     // MCP resource itself, token exchange, and dynamic client registration.

@@ -17,7 +17,7 @@ import { runSearchIndexer } from '../search/indexer';
 import { d1 } from '../test/d1';
 import { buildService } from '../test/services';
 import { McpRepository } from './repository';
-import { mcpServices, registerMcpRoutes } from './routes';
+import { mcpServices, mcpToolServices, registerMcpRoutes } from './routes';
 import { McpTools } from './server';
 
 /*
@@ -100,18 +100,14 @@ const fakeArticles = Layer.effect(
     })),
 );
 
+const base = (workerEnv: Env) =>
+    Layer.merge(Database.layer(workerEnv.DB), Layer.succeed(Auth, authRuntime));
+const services = (workerEnv: Env) => mcpServices(workerEnv, base(workerEnv));
 const app = registerMcpRoutes(new Hono<{ Bindings: Env }>(), {
-    services: (workerEnv) =>
+    services,
+    tools: (workerEnv) =>
         fakeArticles.pipe(
-            Layer.provideMerge(
-                mcpServices(
-                    workerEnv,
-                    Layer.merge(
-                        Database.layer(workerEnv.DB),
-                        Layer.succeed(Auth, authRuntime),
-                    ),
-                ),
-            ),
+            Layer.provide(mcpToolServices(workerEnv, base(workerEnv))),
         ),
 });
 
@@ -1044,5 +1040,73 @@ describe('MCP over OAuth with Workerd KV and D1', () => {
         expect(events.results.map((event) => event.kind)).toContain(
             'mcp.disabled',
         );
+    });
+
+    it('keeps OAuth and settings up when the MCP tools cannot be built', async () => {
+        await setEnabled(OWNER, true);
+        const { access_token: token } = await connectClient(OWNER, {
+            allowWrite: false,
+        });
+        // As when a configuration check throws while the subscription
+        // service is built: a defect, not a typed failure.
+        const broken = registerMcpRoutes(new Hono<{ Bindings: Env }>(), {
+            services,
+            tools: () =>
+                Layer.effect(
+                    McpTools,
+                    Effect.die(new Error('Invalid favicon configuration')),
+                ),
+        });
+        const brokenRequest = (path: string, init: RequestInit = {}) =>
+            broken.request(`${ORIGIN}${path}`, init, env);
+
+        const discovery = await brokenRequest(
+            '/.well-known/oauth-authorization-server',
+        );
+        expect(discovery.status).toBe(200);
+        const settings = await brokenRequest('/api/mcp', {
+            headers: { cookie: `session=valid-${OWNER}` },
+        });
+        expect(settings.status).toBe(200);
+        expect(await settings.json()).toMatchObject({ enabled: true });
+
+        const tools = await brokenRequest('/mcp', {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${token}`,
+                accept: 'application/json, text/event-stream',
+                'content-type': 'application/json',
+                'mcp-protocol-version': '2025-06-18',
+            },
+            body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: ++rpcId,
+                method: 'tools/list',
+                params: {},
+            }),
+        });
+        expect(tools.status).toBe(503);
+        expect(await tools.json()).toEqual({
+            error: 'temporarily_unavailable',
+            error_description: 'Service unavailable',
+        });
+        // The same token works where the tools build.
+        expect((await rpc(token, 'tools/list')).status).toBe(200);
+    });
+
+    it('answers 503 when the OAuth services cannot be built', async () => {
+        const broken = registerMcpRoutes(new Hono<{ Bindings: Env }>(), {
+            services: () =>
+                Layer.effect(
+                    McpRepository,
+                    Effect.die(new Error('Invalid configuration')),
+                ).pipe(Layer.merge(Layer.succeed(Auth, authRuntime))),
+        });
+        const discovery = await broken.request(
+            `${ORIGIN}/.well-known/oauth-authorization-server`,
+            {},
+            env,
+        );
+        expect(discovery.status).toBe(503);
     });
 });
