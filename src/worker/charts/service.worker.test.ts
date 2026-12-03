@@ -78,16 +78,14 @@ describe('chart D1 queries', () => {
                 },
                 {
                     sql: `INSERT INTO feed_subscriptions (
-                            user_id, feed_id, category_id,
-                            read_through_entry_id, created_at, updated_at
-                        ) VALUES (?, ?, ?, NULL, ?, ?)`,
+                            user_id, feed_id, category_id, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?)`,
                     bindings: [userId, feedId, categoryId, start, start],
                 },
                 {
                     sql: `INSERT INTO feed_subscriptions (
-                            user_id, feed_id, category_id,
-                            read_through_entry_id, created_at, updated_at
-                        ) VALUES (?, ?, ?, NULL, ?, ?)`,
+                            user_id, feed_id, category_id, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?)`,
                     bindings: [otherUserId, feedId, 911_002, start, start],
                 },
             ]),
@@ -130,20 +128,15 @@ describe('chart D1 queries', () => {
                     ],
                 },
                 {
-                    sql: `UPDATE feed_subscriptions
-                        SET read_through_entry_id = ?
-                        WHERE user_id = ? AND feed_id = ?`,
-                    bindings: [913_001, userId, feedId],
-                },
-                {
                     sql: `INSERT INTO entry_interactions (
-                            user_id, feed_id, entry_id, starred_at,
+                            user_id, feed_id, entry_id, read_at, starred_at,
                             created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?)`,
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
                     bindings: [
                         userId,
                         feedId,
                         913_001,
+                        start + 1,
                         start + 1,
                         start,
                         start + 1,

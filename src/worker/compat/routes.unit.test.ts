@@ -133,10 +133,7 @@ const makeHarness = (overrides: {
                 archived: false,
                 archivedAt: null,
             }),
-        setReadMany: (_userId: number, entryIds: readonly number[]) =>
-            Effect.succeed(entryIds.length),
-        setStarredMany: (_userId: number, entryIds: readonly number[]) =>
-            Effect.succeed(entryIds.length),
+        changeEntries: () => Effect.void,
         ...overrides.reader,
     } as ReaderService;
     const auth = {
@@ -582,16 +579,8 @@ describe('compatibility protocol routes', () => {
     });
 
     it('edit-tag applies every add and remove tag to every item', async () => {
-        const setReadMany = vi.fn((_userId: number, ids: readonly number[]) =>
-            Effect.succeed(ids.length),
-        );
-        const setStarredMany = vi.fn(
-            (_userId: number, ids: readonly number[]) =>
-                Effect.succeed(ids.length),
-        );
-        const harness = makeHarness({
-            reader: { setReadMany, setStarredMany },
-        });
+        const changeEntries = vi.fn(() => Effect.void);
+        const harness = makeHarness({ reader: { changeEntries } });
         const edit = (body: URLSearchParams) =>
             harness.app.request(
                 '/api/reader/reader/api/0/edit-tag',
@@ -614,16 +603,10 @@ describe('compatibility protocol routes', () => {
         const response = await edit(body);
 
         expect(response.status).toBe(200);
-        expect(setReadMany).toHaveBeenCalledExactlyOnceWith(
-            72,
-            [4_660, 4_661],
-            true,
-        );
-        expect(setStarredMany).toHaveBeenCalledExactlyOnceWith(
-            72,
-            [4_660, 4_661],
-            false,
-        );
+        expect(changeEntries.mock.calls).toEqual([
+            [72, [4_660, 4_661], { read: true }],
+            [72, [4_660, 4_661], { starred: false }],
+        ]);
 
         const tooMany = new URLSearchParams(
             Array.from({ length: 1_001 }, (_, index) => [
@@ -639,7 +622,7 @@ describe('compatibility protocol routes', () => {
             ['a', 'user/-/state/com.google/read'],
         ]);
         expect((await edit(invalid)).status).toBe(400);
-        expect(setReadMany).toHaveBeenCalledOnce();
+        expect(changeEntries).toHaveBeenCalledTimes(2);
     });
 
     it('supports Fever v3 shapes, cursor conventions, and sparse marks', async () => {

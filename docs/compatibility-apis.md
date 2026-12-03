@@ -63,15 +63,7 @@ Supported Fever v3 data includes groups, feeds, feed-group mappings, recent or c
 
 ## Reader state
 
-Both protocols use the same effective state as the web reader:
-
-```text
-explicit read or unread override
-  else subscription read watermark
-  else unread
-```
-
-Filtered entries are excluded. Every read or saved mutation is ownership-scoped.
+Both protocols use the same state as the web reader: an entry is read when it has a read time (`entry_interactions.read_at`), and unread otherwise. Filtered entries are excluded. Every read or saved mutation is ownership-scoped.
 
 ## Limits
 

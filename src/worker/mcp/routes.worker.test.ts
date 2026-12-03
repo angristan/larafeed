@@ -850,7 +850,7 @@ describe('MCP over OAuth with Workerd KV and D1', () => {
         const text = await response.text();
         expect(text).toMatch(/"isError":true|"error"/u);
         const interactions = await env.DB.prepare(
-            'SELECT count(*) AS count FROM entry_interactions WHERE read_changed_at IS NOT NULL AND entry_id <= 51',
+            'SELECT count(*) AS count FROM entry_interactions WHERE read_at IS NOT NULL AND entry_id <= 51',
         ).first<{ count: number }>();
         expect(interactions?.count).toBe(0);
     });

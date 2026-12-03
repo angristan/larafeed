@@ -15,6 +15,7 @@ import {
     isNotNull,
     isNull,
     lt,
+    max,
     or,
     type SQL,
     sql,
@@ -23,8 +24,16 @@ import type { SelectResultFields } from 'drizzle-orm/query-builders/select.types
 import { alias } from 'drizzle-orm/sqlite-core';
 import { Clock, Context, Effect, Layer } from 'effect';
 
-import { Database, type Db, inIds } from '../db/database';
 import {
+    Database,
+    type Db,
+    inIds,
+    insertRow,
+    NULL,
+    value,
+} from '../db/database';
+import {
+    chartDailyActivity,
     entries,
     entryContents,
     entryInteractions,
@@ -35,7 +44,6 @@ import {
 import { InvariantError, NotFound } from '../errors';
 import { feedFaviconUrl } from '../favicons/assets';
 import { rewriteArticleImageUrls } from '../images/article';
-import { makeLegacyWrites } from './legacy-writes';
 
 export type ReaderEntryScope =
     | { readonly type: 'all' }
@@ -83,31 +91,14 @@ const pei = alias(entryInteractions, 'pei');
 type EntryTable = typeof e | typeof pe;
 type InteractionTable = typeof ei | typeof pei;
 
-const effectiveReadOf = (
-    entry: EntryTable,
-    interaction: InteractionTable,
-) => sql<number>`CASE
-    WHEN ${interaction.readOverride} IS NOT NULL THEN ${interaction.readOverride}
-    WHEN ${fs.readThroughEntryId} IS NOT NULL AND ${entry.id} <= ${fs.readThroughEntryId} THEN 1
-    ELSE 0 END`;
-export const effectiveRead = effectiveReadOf(e, ei);
-
 /**
- * A subscription's visible and unread entry counts, without reading the
- * feed's entries: feeds.entry_count and feed_subscriptions.read_through_count
- * corrected by the subscription's sparse entry_interactions rows.
+ * A subscription's visible and unread entry counts: the feed's stored
+ * entry count minus the subscription's filtered, or read, interaction rows.
  */
 const ci = alias(entryInteractions, 'ci');
-const watermark = sql`COALESCE(${fs.readThroughEntryId}, 0)`;
-export const subscriptionTotalCount = sql<number>`${f.entryCount} - COALESCE(SUM(
-    CASE WHEN ${ci.filteredAt} IS NOT NULL THEN 1 ELSE 0 END), 0)`;
-export const subscriptionUnreadCount = sql<number>`${f.entryCount} - ${fs.readThroughCount}
-    + COALESCE(SUM(CASE WHEN ${ci.entryId} IS NULL THEN 0 ELSE
-        (CASE WHEN ${ci.filteredAt} IS NULL
-            AND COALESCE(${ci.readOverride}, ${ci.entryId} <= ${watermark}) = 0
-            THEN 1 ELSE 0 END)
-        - (CASE WHEN ${ci.entryId} > ${watermark} THEN 1 ELSE 0 END)
-    END), 0)`;
+export const subscriptionTotalCount = sql<number>`${f.entryCount} - COUNT(${ci.filteredAt})`;
+export const subscriptionUnreadCount = sql<number>`${f.entryCount}
+    - COUNT(COALESCE(${ci.readAt}, ${ci.filteredAt}))`;
 /** The join that subscriptionTotalCount and subscriptionUnreadCount read. */
 export const countedInteractions = {
     table: ci,
@@ -123,10 +114,14 @@ export const subscriptionCounts = (db: Db, where: SQL | undefined) =>
         })
         .from(fs)
         .innerJoin(f, eq(f.id, fs.feedId))
-        .leftJoin(ci, and(eq(ci.userId, fs.userId), eq(ci.feedId, fs.feedId)))
+        .leftJoin(ci, countedInteractions.on)
         .where(where)
         .groupBy(fs.userId, fs.feedId)
         .as('counts');
+
+const subscribed = (userId: number) =>
+    and(eq(fs.feedId, e.feedId), eq(fs.userId, userId));
+const ownInteraction = and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id));
 
 const bool = (value: SQL) => value.mapWith((raw) => raw === 1);
 const entryFields = {
@@ -142,7 +137,7 @@ const entryFields = {
     faviconUrl: f.faviconUrl,
     faviconAssetHash: f.faviconAssetHash,
     faviconIsDark: f.faviconIsDark,
-    read: bool(sql`${effectiveRead}`),
+    read: bool(sql`${ei.readAt} IS NOT NULL`),
     starred: bool(sql`${ei.starredAt} IS NOT NULL`),
     archived: bool(sql`${ei.archivedAt} IS NOT NULL`),
 };
@@ -178,14 +173,13 @@ export const subscriptionScopeWhere = (
 
 const filterWhere = (
     filter: ReaderFilter,
-    entry: EntryTable = e,
     interaction: InteractionTable = ei,
 ): SQL | undefined => {
     switch (filter) {
         case 'unread':
-            return sql`${effectiveReadOf(entry, interaction)} = 0`;
+            return isNull(interaction.readAt);
         case 'read':
-            return sql`${effectiveReadOf(entry, interaction)} = 1`;
+            return isNotNull(interaction.readAt);
         case 'favorites':
             return isNotNull(interaction.starredAt);
         case 'all':
@@ -239,6 +233,7 @@ type EntryListPlan = 'feed' | 'starred' | 'global' | 'perFeed';
 const PER_FEED_PLAN_MAX_FEEDS = 16;
 // Entry IDs per statement for bulk changes, which D1 bounds in size.
 const BULK_ENTRIES_PER_BATCH = 500;
+const UTC_DAY_MS = 24 * 60 * 60_000;
 
 const chunks = <A>(values: readonly A[], size: number): A[][] => {
     const result: A[][] = [];
@@ -255,8 +250,7 @@ interface ReaderOptions {
 
 const make = ({ proxyImages }: ReaderOptions) =>
     Effect.gen(function* () {
-        const { db, d1, query, batch } = yield* Database;
-        const legacy = makeLegacyWrites(d1);
+        const { db, query, batch } = yield* Database;
 
         const entryListPlan = (userId: number, entryQuery: ReaderEntryQuery) =>
             Effect.gen(function* () {
@@ -298,10 +292,6 @@ const make = ({ proxyImages }: ReaderOptions) =>
                 cursorWhere(entryQuery),
             );
             const scope = scopeWhere(entryQuery.scope, userId);
-            const interaction = and(
-                eq(ei.userId, fs.userId),
-                eq(ei.entryId, e.id),
-            );
             const order = orderOf(entryQuery.orderBy);
             switch (plan) {
                 case 'feed':
@@ -310,7 +300,7 @@ const make = ({ proxyImages }: ReaderOptions) =>
                         .from(e)
                         .innerJoin(fs, eq(fs.feedId, e.feedId))
                         .innerJoin(f, eq(f.id, e.feedId))
-                        .leftJoin(ei, interaction)
+                        .leftJoin(ei, ownInteraction)
                         .where(and(scope, visible))
                         .orderBy(...order)
                         .limit(limit);
@@ -322,7 +312,7 @@ const make = ({ proxyImages }: ReaderOptions) =>
                         .from(e)
                         .crossJoin(fs)
                         .innerJoin(f, eq(f.id, e.feedId))
-                        .leftJoin(ei, interaction)
+                        .leftJoin(ei, ownInteraction)
                         .where(and(eq(fs.feedId, e.feedId), scope, visible))
                         .orderBy(...order)
                         .limit(limit);
@@ -363,7 +353,7 @@ const make = ({ proxyImages }: ReaderOptions) =>
                             and(
                                 eq(pe.feedId, fs.feedId),
                                 isNull(pei.filteredAt),
-                                filterWhere(entryQuery.filter, pe, pei),
+                                filterWhere(entryQuery.filter, pei),
                                 rangeWhere(
                                     entryQuery.orderBy,
                                     entryQuery.range,
@@ -379,7 +369,7 @@ const make = ({ proxyImages }: ReaderOptions) =>
                         .from(fs)
                         .innerJoin(e, inArray(e.id, feedPage))
                         .innerJoin(f, eq(f.id, e.feedId))
-                        .leftJoin(ei, interaction)
+                        .leftJoin(ei, ownInteraction)
                         .where(scope)
                         .orderBy(...order)
                         .limit(limit);
@@ -400,10 +390,7 @@ const make = ({ proxyImages }: ReaderOptions) =>
                     .select({ total: count() })
                     .from(e)
                     .innerJoin(fs, eq(fs.feedId, e.feedId))
-                    .leftJoin(
-                        ei,
-                        and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)),
-                    )
+                    .leftJoin(ei, ownInteraction)
                     .where(
                         and(
                             scopeWhere(entryQuery.scope, userId),
@@ -483,23 +470,236 @@ const make = ({ proxyImages }: ReaderOptions) =>
                 .select({
                     entryId: e.id,
                     feedId: e.feedId,
-                    read: bool(sql`${effectiveRead}`),
-                    readChangedAt: ei.readChangedAt,
+                    read: bool(sql`${ei.readAt} IS NOT NULL`),
+                    readChangedAt: ei.readAt,
                     starred: bool(sql`${ei.starredAt} IS NOT NULL`),
                     starredAt: ei.starredAt,
                     archived: bool(sql`${ei.archivedAt} IS NOT NULL`),
                     archivedAt: ei.archivedAt,
                 })
                 .from(e)
-                .innerJoin(
-                    fs,
-                    and(eq(fs.feedId, e.feedId), eq(fs.userId, userId)),
-                )
-                .leftJoin(
-                    ei,
-                    and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)),
-                )
+                .innerJoin(fs, subscribed(userId))
+                .leftJoin(ei, ownInteraction)
                 .where(and(inIds(e.id, entryIds), isNull(ei.filteredAt)));
+
+        type Flag = 'read' | 'starred' | 'archived';
+        type Changes = { readonly [F in Flag]?: boolean };
+        const columnOf = {
+            read: 'readAt',
+            starred: 'starredAt',
+            archived: 'archivedAt',
+        } as const;
+        type Activity = 'markedRead' | 'markedUnread' | 'saved' | 'unsaved';
+        const activityOf = (flag: Flag, desired: boolean): Activity | null => {
+            if (flag === 'read') return desired ? 'markedRead' : 'markedUnread';
+            if (flag === 'starred') return desired ? 'saved' : 'unsaved';
+            return null;
+        };
+
+        /** Adds the entries matching `where` to today's chart activity. */
+        const recordActivity = (
+            userId: number,
+            now: number,
+            activity: Activity,
+            where: SQL | undefined,
+        ) => {
+            const a = chartDailyActivity;
+            const counted = (name: Activity) =>
+                name === activity ? sql<number>`COUNT(*)` : value(0);
+            return db
+                .insert(a)
+                .select(
+                    db
+                        .select(
+                            insertRow({
+                                userId: value(userId),
+                                feedId: e.feedId,
+                                dayStart: value(now - (now % UTC_DAY_MS)),
+                                markedReadCount: counted('markedRead'),
+                                markedUnreadCount: counted('markedUnread'),
+                                savedCount: counted('saved'),
+                                unsavedCount: counted('unsaved'),
+                                createdAt: value(now),
+                                updatedAt: value(now),
+                            }),
+                        )
+                        .from(e)
+                        .innerJoin(fs, subscribed(userId))
+                        .leftJoin(ei, ownInteraction)
+                        .where(and(where, isNull(ei.filteredAt)))
+                        .groupBy(e.feedId),
+                )
+                .onConflictDoUpdate({
+                    target: [a.userId, a.feedId, a.dayStart],
+                    set: {
+                        markedReadCount: sql`${a.markedReadCount} + excluded.marked_read_count`,
+                        markedUnreadCount: sql`${a.markedUnreadCount} + excluded.marked_unread_count`,
+                        savedCount: sql`${a.savedCount} + excluded.saved_count`,
+                        unsavedCount: sql`${a.unsavedCount} + excluded.unsaved_count`,
+                        updatedAt: sql`excluded.updated_at`,
+                    },
+                });
+        };
+
+        /** Sets `flag` on the visible entries matching `where`. */
+        const setFlag = (
+            userId: number,
+            now: number,
+            flag: Flag,
+            where: SQL | undefined,
+        ) => {
+            const column = columnOf[flag];
+            const stamp = (name: typeof column) =>
+                name === column ? value(now) : NULL;
+            return db
+                .insert(ei)
+                .select(
+                    db
+                        .select(
+                            insertRow({
+                                userId: value(userId),
+                                feedId: e.feedId,
+                                entryId: e.id,
+                                readAt: stamp('readAt'),
+                                starredAt: stamp('starredAt'),
+                                archivedAt: stamp('archivedAt'),
+                                filteredAt: NULL,
+                                createdAt: value(now),
+                                updatedAt: value(now),
+                            }),
+                        )
+                        .from(e)
+                        .innerJoin(fs, subscribed(userId))
+                        .leftJoin(ei, ownInteraction)
+                        .where(and(where, isNull(ei.filteredAt))),
+                )
+                .onConflictDoUpdate({
+                    target: [ei.userId, ei.entryId],
+                    set: { [column]: now, updatedAt: now },
+                });
+        };
+
+        /**
+         * The statements that set or clear `flag` on `entryIds`: the chart
+         * activity, counted before the change, then the change.
+         */
+        const change = (
+            userId: number,
+            now: number,
+            entryIds: readonly number[],
+            flag: Flag,
+            desired: boolean,
+        ) => {
+            const column = columnOf[flag];
+            const changed = and(
+                inIds(e.id, entryIds),
+                desired ? isNull(ei[column]) : isNotNull(ei[column]),
+            );
+            const activity = activityOf(flag, desired);
+            return {
+                activity:
+                    activity === null
+                        ? null
+                        : recordActivity(userId, now, activity, changed),
+                write: desired
+                    ? setFlag(userId, now, flag, changed)
+                    : db
+                          .update(ei)
+                          .set({ [column]: null, updatedAt: now })
+                          .where(
+                              and(
+                                  eq(ei.userId, userId),
+                                  inIds(ei.entryId, entryIds),
+                                  isNotNull(ei[column]),
+                                  isNull(ei.filteredAt),
+                              ),
+                          ),
+            };
+        };
+
+        const setOne =
+            (flag: Flag) =>
+            (userId: number, entryId: number, desired: boolean) =>
+                Effect.gen(function* () {
+                    const now = yield* Clock.currentTimeMillis;
+                    const { activity, write } = change(
+                        userId,
+                        now,
+                        [entryId],
+                        flag,
+                        desired,
+                    );
+                    const read = listInteractions(userId, [entryId]);
+                    const [row] =
+                        activity === null
+                            ? (yield* batch([write, read]))[1]
+                            : (yield* batch([activity, write, read]))[2];
+                    if (row === undefined) return yield* new NotFound();
+                    return row;
+                });
+
+        /**
+         * Applies read, star, and archive changes to the visible entries
+         * among `entryIds`, one D1 batch per chunk of IDs.
+         */
+        const changeEntries = Effect.fn('reader.entries.change')(function* (
+            userId: number,
+            entryIds: readonly number[],
+            changes: Changes,
+        ) {
+            const now = yield* Clock.currentTimeMillis;
+            const flags = (Object.keys(columnOf) as Flag[]).flatMap((flag) => {
+                const desired = changes[flag];
+                return desired === undefined ? [] : [{ flag, desired }];
+            });
+            for (const ids of chunks(
+                [...new Set(entryIds)],
+                BULK_ENTRIES_PER_BATCH,
+            )) {
+                const [first, ...rest] = flags.flatMap(({ flag, desired }) => {
+                    const { activity, write } = change(
+                        userId,
+                        now,
+                        ids,
+                        flag,
+                        desired,
+                    );
+                    return activity === null ? [write] : [activity, write];
+                });
+                if (first !== undefined) yield* batch([first, ...rest]);
+            }
+        });
+
+        /**
+         * Marks every visible unread entry of the scope as read, and returns
+         * each subscription's newest entry ID, the read-through point.
+         */
+        const markScopeRead = Effect.fn('reader.subscriptions.markRead')(
+            function* (userId: number, scope: ReaderEntryScope) {
+                const now = yield* Clock.currentTimeMillis;
+                const unread = and(
+                    scopeWhere(scope, userId),
+                    isNull(ei.readAt),
+                );
+                const newest = db
+                    .select({ id: max(e.id) })
+                    .from(e)
+                    .where(eq(e.feedId, fs.feedId));
+                const [, , subscriptions] = yield* batch([
+                    recordActivity(userId, now, 'markedRead', unread),
+                    setFlag(userId, now, 'read', unread),
+                    db
+                        .select({
+                            feedId: fs.feedId,
+                            readThroughEntryId: sql<number | null>`(${newest})`,
+                        })
+                        .from(fs)
+                        .where(subscriptionScopeWhere(scope, userId))
+                        .orderBy(fs.feedId),
+                ]);
+                return subscriptions;
+            },
+        );
 
         return {
             listCategories: Effect.fn('reader.categories.list')(function* (
@@ -630,10 +830,7 @@ const make = ({ proxyImages }: ReaderOptions) =>
                         .innerJoin(e, sql`${e.id} = entry_search.rowid`)
                         .innerJoin(fs, eq(fs.feedId, e.feedId))
                         .innerJoin(f, eq(f.id, e.feedId))
-                        .leftJoin(
-                            ei,
-                            and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)),
-                        )
+                        .leftJoin(ei, ownInteraction)
                         .where(
                             and(
                                 sql`entry_search MATCH ${search.match}`,
@@ -676,15 +873,9 @@ const make = ({ proxyImages }: ReaderOptions) =>
                     db
                         .select(entryFields)
                         .from(e)
-                        .innerJoin(
-                            fs,
-                            and(eq(fs.feedId, e.feedId), eq(fs.userId, userId)),
-                        )
+                        .innerJoin(fs, subscribed(userId))
                         .innerJoin(f, eq(f.id, e.feedId))
-                        .leftJoin(
-                            ei,
-                            and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)),
-                        )
+                        .leftJoin(ei, ownInteraction)
                         .where(and(inIds(e.id, unique), isNull(ei.filteredAt))),
                 );
                 const byId = new Map(rows.map((row) => [row.id, toEntry(row)]));
@@ -700,20 +891,14 @@ const make = ({ proxyImages }: ReaderOptions) =>
                         .select({
                             ...entryFields,
                             contentHtml: entryContents.contentHtml,
-                            readChangedAt: ei.readChangedAt,
+                            readChangedAt: ei.readAt,
                             starredAt: ei.starredAt,
                             archivedAt: ei.archivedAt,
                         })
                         .from(e)
-                        .innerJoin(
-                            fs,
-                            and(eq(fs.feedId, e.feedId), eq(fs.userId, userId)),
-                        )
+                        .innerJoin(fs, subscribed(userId))
                         .innerJoin(f, eq(f.id, e.feedId))
-                        .leftJoin(
-                            ei,
-                            and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)),
-                        )
+                        .leftJoin(ei, ownInteraction)
                         .leftJoin(
                             entryContents,
                             eq(entryContents.entryId, e.id),
@@ -746,110 +931,35 @@ const make = ({ proxyImages }: ReaderOptions) =>
                 });
             }),
 
-            setRead: (userId: number, entryId: number, desired: boolean) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.setRead(userId, entryId, desired, now),
-                    ),
-                ),
-            setStarred: (userId: number, entryId: number, desired: boolean) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.setStarred(userId, entryId, desired, now),
-                    ),
-                ),
-            setArchived: (userId: number, entryId: number, desired: boolean) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.setArchived(userId, entryId, desired, now),
-                    ),
-                ),
-            setReadMany: (
-                userId: number,
-                entryIds: readonly number[],
-                desired: boolean,
-            ) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.setReadMany(userId, entryIds, desired, now),
-                    ),
-                ),
-            setStarredMany: (
-                userId: number,
-                entryIds: readonly number[],
-                desired: boolean,
-            ) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.setStarredMany(userId, entryIds, desired, now),
-                    ),
-                ),
-            setArchivedMany: (
-                userId: number,
-                entryIds: readonly number[],
-                desired: boolean,
-            ) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.setArchivedMany(userId, entryIds, desired, now),
-                    ),
-                ),
-            advanceReadThrough: (userId: number, feedId: number) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.advanceReadThrough(userId, feedId, now),
-                    ),
-                ),
+            setRead: setOne('read'),
+            setStarred: setOne('starred'),
+            setArchived: setOne('archived'),
+            changeEntries,
+
+            advanceReadThrough: Effect.fn('reader.subscription.markRead')(
+                function* (userId: number, feedId: number) {
+                    const [row] = yield* markScopeRead(userId, {
+                        type: 'feed',
+                        id: feedId,
+                    });
+                    if (row === undefined) return yield* new NotFound();
+                    return row;
+                },
+            ),
             /** Marks a category, or the whole library, as read in one batch. */
-            advanceReadThroughScope: (
-                userId: number,
-                scope: ReaderEntryScope,
-            ) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.advanceReadThroughScope(userId, scope, now),
-                    ),
-                ),
+            advanceReadThroughScope: markScopeRead,
 
             /**
-             * Applies read, star, and archive changes to many entries with a
-             * few set-based statements, then returns the visible entries'
-             * resulting state in the order of `entryIds`.
+             * Applies read, star, and archive changes to many entries, then
+             * returns the visible entries' resulting state in the order of
+             * `entryIds`.
              */
             updateEntries: Effect.fn('reader.entries.update')(function* (
                 userId: number,
                 entryIds: readonly number[],
-                changes: {
-                    readonly read?: boolean;
-                    readonly starred?: boolean;
-                    readonly archived?: boolean;
-                },
+                changes: Changes,
             ) {
-                const now = yield* Clock.currentTimeMillis;
-                if (changes.read !== undefined) {
-                    yield* legacy.setReadMany(
-                        userId,
-                        entryIds,
-                        changes.read,
-                        now,
-                    );
-                }
-                if (changes.starred !== undefined) {
-                    yield* legacy.setStarredMany(
-                        userId,
-                        entryIds,
-                        changes.starred,
-                        now,
-                    );
-                }
-                if (changes.archived !== undefined) {
-                    yield* legacy.setArchivedMany(
-                        userId,
-                        entryIds,
-                        changes.archived,
-                        now,
-                    );
-                }
+                yield* changeEntries(userId, entryIds, changes);
                 const unique = [...new Set(entryIds)];
                 const found = new Map(
                     (yield* Effect.forEach(

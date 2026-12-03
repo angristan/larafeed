@@ -1,11 +1,10 @@
 import { env } from 'cloudflare:workers';
 
 /**
- * A small reader library with every kind of entry state: read-through
- * watermarks set directly and by later inserts, explicit read and unread
- * overrides on both sides of a watermark, filtered entries with and
- * without overrides, stars, archives, a second user sharing some feeds,
- * and equal timestamps that only the entry ID orders.
+ * A small reader library with every kind of entry state: read and unread
+ * entries, entries that arrive after the reads, filtered entries that are
+ * read or not, stars, archives, a second user sharing some feeds, and
+ * equal timestamps that only the entry ID orders.
  *
  * User 1 follows feeds 1-20: 1-18 in category 10, 19-20 in category 11.
  * User 2 follows feeds 1-5 in category 20.
@@ -132,34 +131,27 @@ export const seedReaderFixture = async (): Promise<void> => {
     );
     const nextId = await insertFixtureEntries(feedIds, 1_000);
 
-    // Watermarks in the middle of every third feed, written directly.
-    await run(
-        `UPDATE feed_subscriptions SET read_through_entry_id = (
-            SELECT id FROM entries e WHERE e.feed_id = feed_subscriptions.feed_id
-            ORDER BY id LIMIT 1 OFFSET 2)
-         WHERE user_id = 1 AND feed_id % 3 = 0`,
-    );
-    await run(
-        `UPDATE feed_subscriptions SET read_through_entry_id = (
-            SELECT MAX(id) FROM entries e WHERE e.feed_id = feed_subscriptions.feed_id)
-         WHERE user_id = 2 AND feed_id = 1`,
-    );
-
-    // One sparse row per entry, combining states by ID.
+    // One sparse row per entry, combining states by ID. User 1 has read
+    // the first three entries of every third feed, and user 2 all of feed 1.
     const interactions: unknown[][] = [];
     const { results } = await env.DB.prepare(
-        `SELECT fs.user_id, e.feed_id, e.id
+        `SELECT fs.user_id, e.feed_id, e.id, ROW_NUMBER() OVER (
+            PARTITION BY fs.user_id, e.feed_id ORDER BY e.id) AS position
          FROM entries e JOIN feed_subscriptions fs ON fs.feed_id = e.feed_id
          ORDER BY fs.user_id, e.id`,
-    ).all<{ user_id: number; feed_id: number; id: number }>();
-    for (const { user_id: userId, feed_id: feedId, id } of results) {
+    ).all<{ user_id: number; feed_id: number; id: number; position: number }>();
+    for (const { user_id: userId, feed_id: feedId, id, position } of results) {
         const salt = id + userId * 3;
-        const readOverride = salt % 5 === 0 ? 1 : salt % 7 === 0 ? 0 : null;
+        const readEarlier =
+            (userId === 1 && feedId % 3 === 0 && position <= 3) ||
+            (userId === 2 && feedId === 1);
+        const read = salt % 5 === 0 || (readEarlier && salt % 7 !== 0);
+        const readAt = read ? now : null;
         const filteredAt = salt % 11 === 0 ? now : null;
         const starredAt = salt % 4 === 0 ? now - id : null;
         const archivedAt = salt % 13 === 0 ? now : null;
         if (
-            readOverride === null &&
+            readAt === null &&
             filteredAt === null &&
             starredAt === null &&
             archivedAt === null
@@ -170,8 +162,7 @@ export const seedReaderFixture = async (): Promise<void> => {
             userId,
             feedId,
             id,
-            readOverride,
-            readOverride === null ? null : now,
+            readAt,
             starredAt,
             archivedAt,
             filteredAt,
@@ -181,20 +172,15 @@ export const seedReaderFixture = async (): Promise<void> => {
     }
     await batch(
         `INSERT INTO entry_interactions (
-            user_id, feed_id, entry_id, read_override, read_changed_at,
+            user_id, feed_id, entry_id, read_at,
             starred_at, archived_at, filtered_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         interactions,
     );
 
-    // Entries that arrive after the watermarks were set.
+    // Entries that arrive after the reads.
     await insertFixtureEntries([3, 6, 19], nextId);
 };
-
-const effectiveRead = `CASE
-    WHEN ei.read_override IS NOT NULL THEN ei.read_override
-    WHEN fs.read_through_entry_id IS NOT NULL AND e.id <= fs.read_through_entry_id THEN 1
-    ELSE 0 END`;
 
 /** Per-subscription counts computed the slow way, from every entry. */
 export const referenceSubscriptionCounts = async (userId: number) => {
@@ -203,7 +189,7 @@ export const referenceSubscriptionCounts = async (userId: number) => {
             COALESCE(SUM(CASE WHEN e.id IS NOT NULL AND ei.filtered_at IS NULL
                 THEN 1 ELSE 0 END), 0) AS total,
             COALESCE(SUM(CASE WHEN e.id IS NOT NULL AND ei.filtered_at IS NULL
-                AND ${effectiveRead} = 0 THEN 1 ELSE 0 END), 0) AS unread,
+                AND ei.read_at IS NULL THEN 1 ELSE 0 END), 0) AS unread,
             COALESCE(SUM(CASE WHEN ei.filtered_at IS NULL
                 AND ei.starred_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS starred
          FROM feed_subscriptions fs
@@ -236,9 +222,9 @@ export const referenceEntryIds = async (
 ): Promise<number[]> => {
     const filterSql =
         filter === 'unread'
-            ? `${effectiveRead} = 0`
+            ? 'ei.read_at IS NULL'
             : filter === 'read'
-              ? `${effectiveRead} = 1`
+              ? 'ei.read_at IS NOT NULL'
               : filter === 'favorites'
                 ? 'ei.starred_at IS NOT NULL'
                 : '1 = 1';

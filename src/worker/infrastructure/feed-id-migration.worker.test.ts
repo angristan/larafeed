@@ -31,9 +31,8 @@ describe('monotonic feed ID migration', () => {
                     100, 7000, zeroblob(32), 'Entry', 1, 'empty', 1, 1
                 )`),
             env.DB.prepare(`INSERT INTO feed_subscriptions (
-                    user_id, feed_id, category_id, read_through_entry_id,
-                    created_at, updated_at
-                ) VALUES (1, 7000, 10, 100, 1, 1)`),
+                    user_id, feed_id, category_id, created_at, updated_at
+                ) VALUES (1, 7000, 10, 1, 1)`),
             env.DB.prepare(`INSERT INTO entry_interactions (
                     user_id, feed_id, entry_id, starred_at,
                     created_at, updated_at

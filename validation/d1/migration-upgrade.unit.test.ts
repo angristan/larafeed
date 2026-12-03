@@ -146,7 +146,9 @@ describe('D1 migration upgrades', () => {
             `);
 
             for (const migration of migrations.filter(
-                (name) => name >= '0029_entry_counters.sql',
+                (name) =>
+                    name >= '0029_entry_counters.sql' &&
+                    name < '0032_entry_read_at.sql',
             )) {
                 await apply(migration);
             }
@@ -177,6 +179,141 @@ describe('D1 migration upgrades', () => {
                 [1, 2],
                 [2, 0],
             ]);
+        } finally {
+            database.close();
+        }
+    });
+    it('converts watermarks and read overrides to read_at', async () => {
+        const database = new DatabaseSync(':memory:');
+        try {
+            database.exec('PRAGMA foreign_keys = ON');
+            const migrations = (await readdir(migrationsDirectory))
+                .filter((name) => /^\d{4}_.+\.sql$/u.test(name))
+                .toSorted();
+            const apply = async (name: string) =>
+                database.exec(
+                    await readFile(
+                        new URL(`../../migrations/${name}`, import.meta.url),
+                        'utf8',
+                    ),
+                );
+            for (const migration of migrations.filter(
+                (name) => name < '0032_entry_read_at.sql',
+            )) {
+                await apply(migration);
+            }
+
+            // User 1 read feed 1 through entry 12 at some point before 1000.
+            database.exec(`
+                INSERT INTO users (
+                    id, webauthn_user_handle, username, email, display_name,
+                    created_at, updated_at
+                ) VALUES
+                    (1, randomblob(32), 'u', 'u@example.test', 'U', 0, 0),
+                    (2, randomblob(32), 'v', 'v@example.test', 'V', 0, 0);
+                INSERT INTO subscription_categories (id, user_id, name, created_at, updated_at)
+                VALUES (1, 1, 'News', 0, 0), (2, 2, 'News', 0, 0);
+                INSERT INTO feeds (id, name, feed_url, next_refresh_at, created_at, updated_at)
+                VALUES (1, 'One', 'https://one.example.test/', 0, 0, 0),
+                       (2, 'Two', 'https://two.example.test/', 0, 0, 0);
+                INSERT INTO entries (
+                    id, feed_id, deduplication_key, title, published_at,
+                    content_status, created_at, updated_at
+                ) VALUES
+                    (10, 1, randomblob(32), 'a', 0, 'empty', 100, 100),
+                    (11, 1, randomblob(32), 'b', 0, 'empty', 200, 200),
+                    (12, 1, randomblob(32), 'c', 0, 'empty', 300, 300),
+                    (13, 1, randomblob(32), 'd', 0, 'empty', 400, 400),
+                    (20, 2, randomblob(32), 'e', 0, 'empty', 100, 100);
+                INSERT INTO feed_subscriptions (
+                    user_id, feed_id, category_id, read_through_entry_id,
+                    created_at, updated_at
+                ) VALUES
+                    (1, 1, 1, 12, 0, 1000),
+                    (1, 2, 1, NULL, 0, 1000),
+                    (2, 1, 2, NULL, 0, 500);
+                INSERT INTO entry_interactions (
+                    user_id, feed_id, entry_id, read_override, read_changed_at,
+                    starred_at, created_at, updated_at
+                ) VALUES
+                    -- Unread below the watermark, and starred.
+                    (1, 1, 10, 0, 900, 50, 0, 900),
+                    -- Read below the watermark.
+                    (1, 1, 11, 1, 800, NULL, 0, 800),
+                    -- Read above the watermark.
+                    (1, 1, 13, 1, 950, NULL, 0, 950),
+                    -- Starred, never read.
+                    (1, 2, 20, NULL, NULL, 70, 0, 70),
+                    -- Only "unread", which is the default now.
+                    (2, 1, 11, 0, 600, NULL, 0, 600);
+                INSERT INTO chart_daily_activity (
+                    user_id, feed_id, day_start, marked_read_count,
+                    created_at, updated_at
+                ) VALUES (1, 1, 0, 3, 0, 0);
+            `);
+
+            await apply('0032_entry_read_at.sql');
+
+            expect(
+                database
+                    .prepare(
+                        `SELECT user_id, entry_id, read_at, starred_at
+                         FROM entry_interactions ORDER BY user_id, entry_id`,
+                    )
+                    .all()
+                    .map((row) => [
+                        field(row, 'user_id'),
+                        field(row, 'entry_id'),
+                        field(row, 'read_at'),
+                        field(row, 'starred_at'),
+                    ]),
+            ).toEqual([
+                [1, 10, null, 50],
+                [1, 11, 800, null],
+                // Read by the watermark: the subscription's updated_at.
+                [1, 12, 1000, null],
+                [1, 13, 950, null],
+                [1, 20, null, 70],
+            ]);
+            expect(
+                database
+                    .prepare('SELECT * FROM chart_daily_activity')
+                    .all()
+                    .map((row) => field(row, 'marked_read_count')),
+            ).toEqual([3]);
+            expect(
+                database
+                    .prepare('PRAGMA table_info(feed_subscriptions)')
+                    .all()
+                    .map((row) => field(row, 'name')),
+            ).not.toContain('read_through_entry_id');
+            expect(
+                database
+                    .prepare(
+                        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE '%count%' ORDER BY name",
+                    )
+                    .all()
+                    .map((row) => field(row, 'name')),
+            ).toEqual(['entries_count_delete', 'entries_count_insert']);
+
+            // The entry counter still follows inserts.
+            database.exec(`
+                INSERT INTO entries (
+                    id, feed_id, deduplication_key, title, published_at,
+                    content_status, created_at, updated_at
+                ) VALUES (14, 1, randomblob(32), 'f', 0, 'empty', 500, 500)
+            `);
+            expect(
+                field(
+                    database
+                        .prepare('SELECT entry_count FROM feeds WHERE id = 1')
+                        .get(),
+                    'entry_count',
+                ),
+            ).toBe(5);
+            expect(database.prepare('PRAGMA foreign_key_check').all()).toEqual(
+                [],
+            );
         } finally {
             database.close();
         }

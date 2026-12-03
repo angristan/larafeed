@@ -716,9 +716,13 @@ export const registerCompatibilityRoutes = (
                 const userId = authentication.user.id;
                 for (const { tag, desired } of changes) {
                     if (tag.endsWith('/read')) {
-                        yield* reader.setReadMany(userId, ids, desired);
+                        yield* reader.changeEntries(userId, ids, {
+                            read: desired,
+                        });
                     } else if (tag.endsWith('/starred')) {
-                        yield* reader.setStarredMany(userId, ids, desired);
+                        yield* reader.changeEntries(userId, ids, {
+                            starred: desired,
+                        });
                     }
                 }
                 return text('OK');

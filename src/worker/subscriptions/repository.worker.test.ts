@@ -143,26 +143,13 @@ const insertMoveFixture = async (input: {
     );
 };
 
-const subscribeTo = (
-    userId: number,
-    feedId: number,
-    categoryId: number,
-    readThroughEntryId: number | null = null,
-) =>
+const subscribeTo = (userId: number, feedId: number, categoryId: number) =>
     Effect.runPromise(
         d1.run({
             sql: `INSERT INTO feed_subscriptions (
-                user_id, feed_id, category_id, read_through_entry_id,
-                created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?)`,
-            bindings: [
-                userId,
-                feedId,
-                categoryId,
-                readThroughEntryId,
-                now,
-                now,
-            ],
+                user_id, feed_id, category_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?)`,
+            bindings: [userId, feedId, categoryId, now, now],
         }),
     );
 
@@ -171,7 +158,7 @@ const setInteraction = (
     feedId: number,
     entryId: number,
     state: {
-        readonly read?: 0 | 1;
+        readonly readAt?: number;
         readonly starredAt?: number;
         readonly archivedAt?: number;
     },
@@ -179,15 +166,14 @@ const setInteraction = (
     Effect.runPromise(
         d1.run({
             sql: `INSERT INTO entry_interactions (
-                user_id, feed_id, entry_id, read_override, read_changed_at,
-                starred_at, archived_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                user_id, feed_id, entry_id, read_at, starred_at, archived_at,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
             bindings: [
                 userId,
                 feedId,
                 entryId,
-                state.read ?? null,
-                state.read === undefined ? null : now - 1,
+                state.readAt ?? null,
                 state.starredAt ?? null,
                 state.archivedAt ?? null,
                 now,
@@ -201,11 +187,11 @@ const interactions = async (userId: number, feedId: number) =>
         await Effect.runPromise(
             d1.all<{
                 entry_id: number;
-                read_override: number | null;
+                read_at: number | null;
                 starred_at: number | null;
                 archived_at: number | null;
             }>({
-                sql: `SELECT entry_id, read_override, starred_at, archived_at
+                sql: `SELECT entry_id, read_at, starred_at, archived_at
                     FROM entry_interactions
                     WHERE user_id = ? AND feed_id = ?
                     ORDER BY entry_id`,
@@ -677,18 +663,9 @@ describe('subscription management D1 repository', () => {
             d1.batch([
                 ...[busyFeed, quietFeed, emptyFeed].map((feedId) => ({
                     sql: `INSERT INTO feed_subscriptions (
-                        user_id, feed_id, category_id, read_through_entry_id,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?)`,
-                    bindings: [
-                        userId,
-                        feedId,
-                        817_401,
-                        // The watermark marks the third busy entry read.
-                        feedId === busyFeed ? busyEntry + 2 : null,
-                        now,
-                        now,
-                    ],
+                        user_id, feed_id, category_id, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?)`,
+                    bindings: [userId, feedId, 817_401, now, now],
                 })),
                 {
                     sql: `INSERT INTO feed_subscriptions (
@@ -697,34 +674,28 @@ describe('subscription management D1 repository', () => {
                     bindings: [otherUserId, busyFeed, 817_402, now, now],
                 },
                 {
-                    // The first busy entry is explicitly unread, so only the
-                    // watermark and the second entry's override apply.
+                    // The second and third busy entries are read, and the
+                    // fourth is filtered.
                     sql: `INSERT INTO entry_interactions (
-                        user_id, feed_id, entry_id, read_override,
-                        read_changed_at, filtered_at, created_at, updated_at
+                        user_id, feed_id, entry_id, read_at, filtered_at,
+                        created_at, updated_at
                     ) VALUES
-                        (?, ?, ?, 0, ?, NULL, ?, ?),
-                        (?, ?, ?, 1, ?, NULL, ?, ?),
-                        (?, ?, ?, NULL, NULL, ?, ?, ?)`,
+                        (?, ?, ?, ?, NULL, ?, ?),
+                        (?, ?, ?, ?, NULL, ?, ?),
+                        (?, ?, ?, NULL, ?, ?, ?)`,
                     bindings: [
-                        userId,
-                        busyFeed,
-                        busyEntry,
-                        now,
-                        now,
-                        now,
-                        userId,
-                        busyFeed,
-                        busyEntry + 1,
-                        now,
-                        now,
-                        now,
-                        userId,
-                        busyFeed,
-                        busyEntry + 3,
-                        now,
-                        now,
-                        now,
+                        ...[
+                            busyEntry + 1,
+                            busyEntry + 2,
+                            busyEntry + 3,
+                        ].flatMap((entryId) => [
+                            userId,
+                            busyFeed,
+                            entryId,
+                            now,
+                            now,
+                            now,
+                        ]),
                     ],
                 },
             ]),
@@ -945,10 +916,9 @@ describe('subscription management D1 repository', () => {
             d1.batch([
                 {
                     sql: `INSERT INTO entry_interactions (
-                            user_id, feed_id, entry_id, read_override,
-                            read_changed_at, starred_at, archived_at,
-                            created_at, updated_at
-                        ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+                            user_id, feed_id, entry_id, read_at, starred_at,
+                            archived_at, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
                     bindings: [
                         owner,
                         feedId,
@@ -962,10 +932,10 @@ describe('subscription management D1 repository', () => {
                 },
                 {
                     sql: `INSERT INTO entry_interactions (
-                            user_id, feed_id, entry_id, read_override,
-                            read_changed_at, archived_at, created_at, updated_at
-                        ) VALUES (?, ?, ?, 0, ?, ?, ?, ?)`,
-                    bindings: [owner, feedId, lastEntryId, now, now, now, now],
+                            user_id, feed_id, entry_id, archived_at,
+                            created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?)`,
+                    bindings: [owner, feedId, lastEntryId, now, now, now],
                 },
             ]),
         );
@@ -996,12 +966,12 @@ describe('subscription management D1 repository', () => {
             Effect.runPromise(
                 d1.all<{
                     entry_id: number;
-                    read_override: number | null;
+                    read_at: number | null;
                     starred_at: number | null;
                     archived_at: number | null;
                     filtered_at: number | null;
                 }>({
-                    sql: `SELECT entry_id, read_override, starred_at,
+                    sql: `SELECT entry_id, read_at, starred_at,
                             archived_at, filtered_at
                         FROM entry_interactions
                         WHERE user_id = ? AND feed_id = ?
@@ -1012,14 +982,14 @@ describe('subscription management D1 repository', () => {
         ).resolves.toEqual([
             {
                 entry_id: firstEntryId,
-                read_override: 1,
+                read_at: now,
                 starred_at: now,
                 archived_at: now,
                 filtered_at: now + 1,
             },
             {
                 entry_id: lastEntryId,
-                read_override: 0,
+                read_at: null,
                 starred_at: null,
                 archived_at: now,
                 filtered_at: now + 1,
@@ -1395,18 +1365,18 @@ describe('subscription management D1 repository', () => {
                 },
             ],
         });
-        await subscribeTo(userId, oldFeed, categoryId, 870_301);
+        await subscribeTo(userId, oldFeed, categoryId);
         await subscribeTo(userId, newFeed, categoryId);
+        await setInteraction(userId, oldFeed, 870_301, { readAt: now - 4 });
         await setInteraction(userId, oldFeed, 870_302, {
-            read: 1,
+            readAt: now - 3,
             starredAt: now - 5,
         });
         await setInteraction(userId, oldFeed, 870_303, {
-            read: 0,
             archivedAt: now - 6,
         });
         // The user already marked this new entry unread; that choice wins.
-        await setInteraction(userId, newFeed, 870_401, { read: 0 });
+        await setInteraction(userId, newFeed, 870_401, {});
 
         await expect(
             Effect.runPromise(
@@ -1424,25 +1394,25 @@ describe('subscription management D1 repository', () => {
         await expect(interactions(userId, newFeed)).resolves.toEqual([
             {
                 entry_id: 870_401,
-                read_override: 0,
+                read_at: null,
                 starred_at: null,
                 archived_at: null,
             },
             {
                 entry_id: 870_402,
-                read_override: 1,
+                read_at: now - 3,
                 starred_at: now - 5,
                 archived_at: null,
             },
             {
                 entry_id: 870_403,
-                read_override: null,
+                read_at: null,
                 starred_at: null,
                 archived_at: now - 6,
             },
             {
                 entry_id: 870_405,
-                read_override: 1,
+                read_at: now + 1,
                 starred_at: null,
                 archived_at: null,
             },
@@ -1502,7 +1472,7 @@ describe('subscription management D1 repository', () => {
         await expect(interactions(userId, newFeed)).resolves.toEqual([
             {
                 entry_id: 871_401,
-                read_override: null,
+                read_at: null,
                 starred_at: now - 1,
                 archived_at: null,
             },
@@ -1531,7 +1501,8 @@ describe('subscription management D1 repository', () => {
                 },
             ],
         });
-        await subscribeTo(userId, oldFeed, categoryId, 872_301);
+        await subscribeTo(userId, oldFeed, categoryId);
+        await setInteraction(userId, oldFeed, 872_301, { readAt: now - 1 });
         await Effect.runPromise(
             d1.run({
                 sql: `UPDATE feeds SET moved_to_url = ? WHERE id = ?`,

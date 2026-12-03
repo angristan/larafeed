@@ -7,9 +7,6 @@ export interface QueryPlanSpec {
     readonly required: readonly string[];
 }
 
-const effectiveRead =
-    'COALESCE(ei.read_override, CASE WHEN fs.read_through_entry_id IS NOT NULL AND e.id <= fs.read_through_entry_id THEN 1 ELSE 0 END)';
-
 export const queryPlanSpecs = (
     fixture: RepresentativeFixture,
 ): readonly QueryPlanSpec[] => {
@@ -29,10 +26,11 @@ export const queryPlanSpecs = (
             required: ['entries_published_global'],
         },
         {
-            // Unread badges read the stored counters and sparse rows only.
+            // Unread badges subtract each subscription's read rows from the
+            // stored entry counts.
             name: 'reader.subscription_counts',
-            sql: `SELECT fs.feed_id, f.entry_count - fs.read_through_count
-                    + COALESCE(SUM(ci.read_override), 0) AS unread_count
+            sql: `SELECT fs.feed_id, f.entry_count
+                    - COUNT(COALESCE(ci.read_at, ci.filtered_at)) AS unread_count
                 FROM feed_subscriptions fs
                 JOIN feeds f ON f.id = fs.feed_id
                 LEFT JOIN entry_interactions ci
@@ -76,7 +74,7 @@ export const queryPlanSpecs = (
                 LEFT JOIN entry_interactions ei
                     ON ei.user_id = fs.user_id AND ei.entry_id = e.id
                 WHERE fs.user_id = ? AND ei.filtered_at IS NULL
-                    AND ${effectiveRead} = 0
+                    AND ei.read_at IS NULL
                 ORDER BY e.published_at DESC, e.id DESC LIMIT 20`,
             bindings: [primaryUserId],
             required: ['feed_subscriptions', 'entries_feed_published'],

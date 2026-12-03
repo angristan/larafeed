@@ -4,7 +4,6 @@ import { drizzle } from 'drizzle-orm/d1';
 import { Context, Effect, Layer } from 'effect';
 
 import { StorageError } from '../errors';
-import { makeD1 } from '../infrastructure/d1';
 
 const make = (d1: D1Database) => {
     const db = drizzle(d1, { casing: 'snake_case' });
@@ -16,9 +15,6 @@ const make = (d1: D1Database) => {
 
     return {
         db,
-        // TEMPORARY: raw D1 for the read-state writes until the read model
-        // moves to entry_interactions.read_at.
-        d1: makeD1(d1),
         /** Runs one query builder. */
         query: <A>(query: PromiseLike<A>) => attempt(() => query),
         /**
@@ -42,6 +38,10 @@ export type Db = ReturnType<typeof make>['db'];
  */
 export const inIds = (column: Column, ids: readonly number[]): SQL =>
     sql`${column} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`;
+
+/** A bound value as a select field, for `insertRow`. */
+export const value = <T>(bound: T) => sql<T>`${bound}`;
+export const NULL = sql`NULL`;
 
 /**
  * The fields of an INSERT ... SELECT, which lists every column in table

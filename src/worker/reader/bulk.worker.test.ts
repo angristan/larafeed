@@ -27,17 +27,15 @@ const copyUser = async () => {
         ),
         env.DB.prepare(
             `INSERT INTO feed_subscriptions (user_id, feed_id, category_id,
-                read_through_entry_id, created_at, updated_at)
-             SELECT 3, feed_id, category_id + 100, read_through_entry_id,
-                created_at, updated_at
+                created_at, updated_at)
+             SELECT 3, feed_id, category_id + 100, created_at, updated_at
              FROM feed_subscriptions WHERE user_id = 1`,
         ),
         env.DB.prepare(
             `INSERT INTO entry_interactions (user_id, feed_id, entry_id,
-                read_override, read_changed_at, starred_at, archived_at,
-                filtered_at, created_at, updated_at)
-             SELECT 3, feed_id, entry_id, read_override, read_changed_at,
-                starred_at, archived_at, filtered_at, created_at, updated_at
+                read_at, starred_at, archived_at, filtered_at, created_at,
+                updated_at)
+             SELECT 3, feed_id, entry_id, read_at, starred_at, archived_at, filtered_at, created_at, updated_at
              FROM entry_interactions WHERE user_id = 1`,
         ),
     ]);
@@ -46,7 +44,7 @@ const copyUser = async () => {
 const state = async (userId: number) => {
     const [interactions, activity] = await env.DB.batch([
         env.DB.prepare(
-            `SELECT entry_id, read_override, read_changed_at, starred_at,
+            `SELECT entry_id, read_at, starred_at,
                 archived_at, filtered_at, updated_at
              FROM entry_interactions WHERE user_id = ? ORDER BY entry_id`,
         ).bind(userId),
@@ -101,28 +99,26 @@ describe('bulk entry changes', () => {
                     ),
                 );
             }
-            const many =
+            const flag =
                 kind === 'read'
-                    ? atTime(at)(reader.setReadMany(bulk, ids, desired))
+                    ? 'read'
                     : kind === 'star'
-                      ? atTime(at)(reader.setStarredMany(bulk, ids, desired))
-                      : atTime(at)(reader.setArchivedMany(bulk, ids, desired));
-            expect(await Effect.runPromise(many), `${kind} ${desired}`).toBe(
-                found,
+                      ? 'starred'
+                      : 'archived';
+            const { updated } = await Effect.runPromise(
+                atTime(at)(
+                    reader.updateEntries(bulk, ids, { [flag]: desired }),
+                ),
             );
+            expect(updated, `${kind} ${desired}`).toHaveLength(found);
             expect(await state(bulk), `${kind} ${desired}`).toEqual(
                 await state(single),
             );
         }
 
-        const { updated: interactions } = await Effect.runPromise(
-            reader.updateEntries(bulk, ids, {}),
+        const { updated } = await Effect.runPromise(
+            atTime(now)(reader.updateEntries(bulk, ids, { read: true })),
         );
-        expect(interactions).toHaveLength(
-            await Effect.runPromise(
-                atTime(now)(reader.setReadMany(bulk, ids, true)),
-            ),
-        );
-        expect(interactions.every(({ read }) => read)).toBe(true);
+        expect(updated.every(({ read }) => read)).toBe(true);
     });
 });

@@ -58,7 +58,7 @@ export const feeds = sqliteTable('feeds', {
     entryWindowTruncated: integer({ mode: 'boolean' }).notNull().default(false),
     feedFaviconUrl: text(),
     movedToUrl: text(),
-    // Kept by the entries_count_* triggers of migration 0029.
+    // Kept by the entries_count_* triggers of migration 0032.
     entryCount: integer().notNull().default(0),
 });
 
@@ -103,12 +103,10 @@ export const feedSubscriptions = sqliteTable(
         categoryId: integer().notNull(),
         customFeedName: text(),
         filterRulesJson: text(),
-        readThroughEntryId: integer(),
         createdAt: integer().notNull(),
         updatedAt: integer().notNull(),
         filterRevision: integer().notNull().default(0),
         dismissedMovedUrl: text(),
-        readThroughCount: integer().notNull().default(0),
     },
     (table) => [primaryKey({ columns: [table.userId, table.feedId] })],
 );
@@ -119,8 +117,7 @@ export const entryInteractions = sqliteTable(
         userId: integer().notNull(),
         feedId: integer().notNull(),
         entryId: integer().notNull(),
-        readOverride: integer(),
-        readChangedAt: integer(),
+        readAt: integer(),
         starredAt: integer(),
         archivedAt: integer(),
         filteredAt: integer(),

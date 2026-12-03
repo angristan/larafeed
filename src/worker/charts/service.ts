@@ -24,7 +24,6 @@ import {
 } from '../db/schema';
 import { NotFound } from '../errors';
 import {
-    effectiveRead,
     type ReaderEntryScope,
     subscriptionCounts,
     subscriptionScopeWhere,
@@ -109,7 +108,7 @@ const make = Effect.gen(function* () {
                     .select({
                         date: cohortDay,
                         received: sql<number>`COUNT(*)`,
-                        currentlyRead: countWhen(sql`${effectiveRead} = 1`),
+                        currentlyRead: countWhen(isNotNull(ei.readAt)),
                         currentlySaved: countWhen(isNotNull(ei.starredAt)),
                     })
                     .from(entries)

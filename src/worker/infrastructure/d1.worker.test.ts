@@ -184,7 +184,7 @@ describe('D1 schema', () => {
         await expect(failure).rejects.toBeInstanceOf(D1OperationError);
     });
 
-    it('enforces same-feed read watermarks and sparse interactions', async () => {
+    it('keeps interactions on entries of the subscribed feed', async () => {
         await Effect.runPromise(insertUser(103, 'reader'));
         await Effect.runPromise(insertFeed(202, 'reader-a'));
         await Effect.runPromise(insertFeed(203, 'reader-b'));
@@ -211,30 +211,25 @@ describe('D1 schema', () => {
             }),
         );
 
-        await expect(
-            Effect.runPromise(
-                d1.run({
-                    sql: `
-                        UPDATE feed_subscriptions
-                        SET read_through_entry_id = ?
-                        WHERE user_id = ? AND feed_id = ?
-                    `,
-                    bindings: [402, 103, 202],
-                }),
-            ),
-        ).rejects.toBeInstanceOf(D1OperationError);
-
-        await expect(
+        const insertInteraction = (feedId: number, entryId: number) =>
             Effect.runPromise(
                 d1.run({
                     sql: `
                         INSERT INTO entry_interactions (
-                            user_id, feed_id, entry_id, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?)
+                            user_id, feed_id, entry_id, read_at, created_at,
+                            updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?)
                     `,
-                    bindings: [103, 202, 401, now, now],
+                    bindings: [103, feedId, entryId, now, now, now],
                 }),
-            ),
-        ).rejects.toBeInstanceOf(D1OperationError);
+            );
+        // Entry 402 belongs to feed 203, which user 103 does not follow.
+        await expect(insertInteraction(202, 402)).rejects.toBeInstanceOf(
+            D1OperationError,
+        );
+        await expect(insertInteraction(203, 402)).rejects.toBeInstanceOf(
+            D1OperationError,
+        );
+        await expect(insertInteraction(202, 401)).resolves.toBeDefined();
     });
 });
