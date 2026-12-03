@@ -9,6 +9,7 @@ export * from './charts';
 export * from './feeds';
 export * from './jobs';
 export * from './mcp';
+export * from './opml';
 export * from './reader';
 export * from './subscriptions';
 export * from './summaries';

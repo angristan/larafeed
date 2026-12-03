@@ -220,13 +220,28 @@ export interface RouteInput<Id extends string, Body> {
     readonly param: (name: string) => string | undefined;
 }
 
+interface RequestSpec<
+    Id extends string,
+    Body extends Schema.ConstraintDecoder<unknown>,
+    R,
+> {
+    readonly ids?: readonly Id[];
+    readonly body?: Body;
+    /**
+     * Runs after authentication, before the path IDs and the body are
+     * decoded: a rate limit or a feature switch that must answer first.
+     */
+    readonly before?: (
+        session: AuthenticatedSession,
+    ) => Effect.Effect<void, unknown, R | Auth>;
+}
+
 interface RouteSpec<
     Id extends string,
     Body extends Schema.ConstraintDecoder<unknown>,
     Response extends Schema.ConstraintCodec<unknown>,
-> {
-    readonly ids?: readonly Id[];
-    readonly body?: Body;
+    R,
+> extends RequestSpec<Id, Body, R> {
     readonly response: Response;
     /** The success status; 200 by default. */
     readonly status?: number;
@@ -275,6 +290,51 @@ export const apiRoutes = <R>(options: {
             return session;
         });
 
+    const register = <
+        Id extends string,
+        Body extends Schema.ConstraintDecoder<unknown>,
+        A,
+    >(
+        method: HttpMethod,
+        path: string,
+        spec: RequestSpec<Id, Body, R>,
+        handler: (
+            input: RouteInput<Id, Body['Type']>,
+        ) => Effect.Effect<A, unknown, R | Auth>,
+        respond: (value: A) => Effect.Effect<Response, unknown>,
+    ) => {
+        options.app.on(method, path, (context) => {
+            const request = context.req.raw;
+            const program = Effect.gen(function* () {
+                const session = yield* authenticate(context);
+                if (spec.before !== undefined) yield* spec.before(session);
+                const ids = {} as Record<Id, number>;
+                for (const name of spec.ids ?? []) {
+                    ids[name] = yield* parseId(context.req.param(name));
+                }
+                const body =
+                    spec.body === undefined
+                        ? undefined
+                        : yield* decodeJsonBody(
+                              request,
+                              spec.body,
+                              options.maxBodyBytes,
+                          );
+                const value = yield* handler({
+                    request,
+                    env: context.env,
+                    params: context.req.param(),
+                    session,
+                    ids,
+                    body,
+                    param: (name) => context.req.param(name),
+                });
+                return yield* respond(value);
+            }).pipe(provideServices(context.env));
+            return runRequest(request, program, errorResponse);
+        });
+    };
+
     const route =
         (method: HttpMethod) =>
         <
@@ -283,45 +343,14 @@ export const apiRoutes = <R>(options: {
             Body extends Schema.ConstraintDecoder<unknown> = never,
         >(
             path: string,
-            spec: RouteSpec<Id, Body, Response>,
+            spec: RouteSpec<Id, Body, Response, R>,
             handler: (
                 input: RouteInput<Id, Body['Type']>,
             ) => Effect.Effect<Response['Encoded'], unknown, R | Auth>,
-        ) => {
-            options.app.on(method, path, (context) => {
-                const request = context.req.raw;
-                const program = Effect.gen(function* () {
-                    const session = yield* authenticate(context);
-                    const ids = {} as Record<Id, number>;
-                    for (const name of spec.ids ?? []) {
-                        ids[name] = yield* parseId(context.req.param(name));
-                    }
-                    const body =
-                        spec.body === undefined
-                            ? undefined
-                            : yield* decodeJsonBody(
-                                  request,
-                                  spec.body,
-                                  options.maxBodyBytes,
-                              );
-                    const value = yield* handler({
-                        request,
-                        env: context.env,
-                        params: context.req.param(),
-                        session,
-                        ids,
-                        body,
-                        param: (name) => context.req.param(name),
-                    });
-                    return yield* jsonResponse(
-                        spec.response,
-                        value,
-                        spec.status,
-                    );
-                }).pipe(provideServices(context.env));
-                return runRequest(request, program, errorResponse);
-            });
-        };
+        ) =>
+            register(method, path, spec, handler, (value) =>
+                jsonResponse(spec.response, value, spec.status),
+            );
 
     return {
         get: route('GET'),
@@ -329,5 +358,13 @@ export const apiRoutes = <R>(options: {
         put: route('PUT'),
         patch: route('PATCH'),
         delete: route('DELETE'),
+        /** A GET route whose handler builds the Response, for a non-JSON body. */
+        getResponse: <Id extends string = never>(
+            path: string,
+            spec: RequestSpec<Id, never, R>,
+            handler: (
+                input: RouteInput<Id, undefined>,
+            ) => Effect.Effect<Response, unknown, R | Auth>,
+        ) => register('GET', path, spec, handler, Effect.succeed),
     };
 };

@@ -1,4 +1,4 @@
-import { type Column, is, SQL, sql } from 'drizzle-orm';
+import { type Column, fillPlaceholders, is, SQL, sql } from 'drizzle-orm';
 import type { BatchItem, BatchResponse } from 'drizzle-orm/batch';
 import { drizzle } from 'drizzle-orm/d1';
 import { Context, Effect, Layer } from 'effect';
@@ -42,7 +42,43 @@ const make = (d1: D1Database) => {
                 ),
             ).pipe(Effect.map((results) => results.at(-1) as A));
         },
+        /**
+         * Runs statements in one D1 batch and returns D1's own results, for
+         * a batch that needs only `meta.changes` and plain rows.
+         */
+        runBatch: (
+            statements: readonly (Statement | { toSQL(): Statement })[],
+        ): Effect.Effect<D1Result<Record<string, unknown>>[], StorageError> =>
+            attempt(() =>
+                d1.batch(
+                    statements.map((statement) => {
+                        const { sql, params } =
+                            'toSQL' in statement
+                                ? statement.toSQL()
+                                : statement;
+                        return d1.prepare(sql).bind(...params);
+                    }),
+                ),
+            ),
     };
+};
+
+interface Statement {
+    readonly sql: string;
+    readonly params: unknown[];
+}
+
+/**
+ * Builds a query's SQL once and binds it per call, for a batch that repeats
+ * one statement per row: building a Drizzle query costs tens of
+ * microseconds. `query` marks each varying value with `sql.placeholder`.
+ */
+export const statement = (query: { toSQL(): Statement }) => {
+    const { sql, params } = query.toSQL();
+    return (values: Record<string, unknown>): Statement => ({
+        sql,
+        params: fillPlaceholders(params, values),
+    });
 };
 
 export type Db = ReturnType<typeof make>['db'];
