@@ -471,6 +471,35 @@ const make = ({ proxyImages }: ReaderOptions) =>
                 )
                 .where(and(inIds(e.id, entryIds), isNull(ei.filteredAt)));
 
+        // Built once: the entry view is the hottest read, and building the
+        // query costs more CPU than running it.
+        const findEntryQuery = db
+            .select({
+                ...entryFields,
+                contentHtml: entryContents.contentHtml,
+                readChangedAt: ei.readChangedAt,
+                starredAt: ei.starredAt,
+                archivedAt: ei.archivedAt,
+            })
+            .from(e)
+            .innerJoin(
+                fs,
+                and(
+                    eq(fs.feedId, e.feedId),
+                    eq(fs.userId, sql.placeholder('userId')),
+                ),
+            )
+            .innerJoin(f, eq(f.id, e.feedId))
+            .leftJoin(ei, and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)))
+            .leftJoin(entryContents, eq(entryContents.entryId, e.id))
+            .where(
+                and(
+                    eq(e.id, sql.placeholder('entryId')),
+                    isNull(ei.filteredAt),
+                ),
+            )
+            .prepare();
+
         const visible = (userId: number) =>
             and(eq(fs.feedId, e.feedId), eq(fs.userId, userId));
         const ownInteraction = and(
@@ -950,29 +979,7 @@ const make = ({ proxyImages }: ReaderOptions) =>
                 entryId: number,
             ) {
                 const [row] = yield* query(
-                    db
-                        .select({
-                            ...entryFields,
-                            contentHtml: entryContents.contentHtml,
-                            readChangedAt: ei.readChangedAt,
-                            starredAt: ei.starredAt,
-                            archivedAt: ei.archivedAt,
-                        })
-                        .from(e)
-                        .innerJoin(
-                            fs,
-                            and(eq(fs.feedId, e.feedId), eq(fs.userId, userId)),
-                        )
-                        .innerJoin(f, eq(f.id, e.feedId))
-                        .leftJoin(
-                            ei,
-                            and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)),
-                        )
-                        .leftJoin(
-                            entryContents,
-                            eq(entryContents.entryId, e.id),
-                        )
-                        .where(and(eq(e.id, entryId), isNull(ei.filteredAt))),
+                    findEntryQuery.execute({ userId, entryId }),
                 );
                 if (row === undefined) return yield* new NotFound();
                 const entry: ReaderEntryDetail = {
