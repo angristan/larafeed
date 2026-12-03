@@ -4,19 +4,19 @@ import { handleFaviconQueue } from './favicons/handlers';
 import type { FaviconQueueMessage } from './favicons/job-types';
 import type { RefreshQueueMessage } from './jobs';
 import { operationNames, traceOperation } from './observability';
-import { handleOpmlCron, handleOpmlQueue, type OpmlQueueMessage } from './opml';
+import { handleOpmlCron } from './opml';
 import { handleRefreshCron, handleRefreshQueue } from './refresh/handlers';
 import { runScheduledSubsystems } from './scheduled';
 import { handleSearchIndexCron } from './search/indexer';
 
 export { app, createApp } from './app';
+export { OpmlImportWorkflow } from './opml/workflow';
 
 export default {
     fetch: app.fetch,
     queue: async (batch, env) => {
         const queueNames = [
             env.FEED_REFRESH_QUEUE_NAME,
-            env.OPML_IMPORT_QUEUE_NAME,
             env.FAVICON_REFRESH_QUEUE_NAME,
         ] as const;
         if (
@@ -34,15 +34,6 @@ export default {
                 'queue',
                 { batchSize: batch.messages.length },
                 () => handleFaviconQueue(batch, env),
-            );
-            return;
-        }
-        if (batch.queue === env.OPML_IMPORT_QUEUE_NAME) {
-            await traceOperation(
-                operationNames.opmlQueue,
-                'queue',
-                { batchSize: batch.messages.length },
-                () => handleOpmlQueue(batch, env),
             );
             return;
         }
@@ -88,7 +79,4 @@ export default {
             },
         ]);
     },
-} satisfies ExportedHandler<
-    Env,
-    RefreshQueueMessage | OpmlQueueMessage | FaviconQueueMessage
->;
+} satisfies ExportedHandler<Env, RefreshQueueMessage | FaviconQueueMessage>;

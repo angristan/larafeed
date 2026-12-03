@@ -27,7 +27,6 @@
         "FAVICON_REFRESH_ENABLED": "false",
         "IMAGES_ENABLED": "false",
         "FEED_REFRESH_QUEUE_NAME": "larafeed-template-feed-refresh",
-        "OPML_IMPORT_QUEUE_NAME": "larafeed-template-opml-import",
         "FAVICON_REFRESH_QUEUE_NAME": "larafeed-template-favicon-refresh"
     },
     "assets": {
@@ -85,10 +84,6 @@
                 "queue": "larafeed-template-feed-refresh"
             },
             {
-                "binding": "OPML_IMPORT_QUEUE",
-                "queue": "larafeed-template-opml-import"
-            },
-            {
                 "binding": "FAVICON_REFRESH_QUEUE",
                 "queue": "larafeed-template-favicon-refresh"
             }
@@ -102,13 +97,6 @@
                 "max_concurrency": 2
             },
             {
-                "queue": "larafeed-template-opml-import",
-                "max_batch_size": 1,
-                "max_batch_timeout": 1,
-                "max_retries": 5,
-                "max_concurrency": 1
-            },
-            {
                 "queue": "larafeed-template-favicon-refresh",
                 "max_batch_size": 1,
                 "max_batch_timeout": 1,
@@ -117,6 +105,13 @@
             }
         ]
     },
+    "workflows": [
+        {
+            "name": "larafeed-template-opml-import",
+            "binding": "OPML_IMPORT_WORKFLOW",
+            "class_name": "OpmlImportWorkflow"
+        }
+    ],
     "triggers": { "crons": ["*/10 * * * *"] },
     "observability": {
         "enabled": true,
@@ -157,7 +152,6 @@
                 "FAVICON_REFRESH_ENABLED": "true",
                 "IMAGES_ENABLED": "true",
                 "FEED_REFRESH_QUEUE_NAME": "larafeed-feed-refresh",
-                "OPML_IMPORT_QUEUE_NAME": "larafeed-opml-import",
                 "FAVICON_REFRESH_QUEUE_NAME": "larafeed-favicon-refresh"
             },
             "routes": [
@@ -210,10 +204,6 @@
                         "queue": "larafeed-feed-refresh"
                     },
                     {
-                        "binding": "OPML_IMPORT_QUEUE",
-                        "queue": "larafeed-opml-import"
-                    },
-                    {
                         "binding": "FAVICON_REFRESH_QUEUE",
                         "queue": "larafeed-favicon-refresh"
                     }
@@ -227,13 +217,6 @@
                         "max_concurrency": 3
                     },
                     {
-                        "queue": "larafeed-opml-import",
-                        "max_batch_size": 1,
-                        "max_batch_timeout": 1,
-                        "max_retries": 5,
-                        "max_concurrency": 1
-                    },
-                    {
                         "queue": "larafeed-favicon-refresh",
                         "max_batch_size": 1,
                         "max_batch_timeout": 1,
@@ -242,6 +225,13 @@
                     }
                 ]
             },
+            "workflows": [
+                {
+                    "name": "larafeed-opml-import",
+                    "binding": "OPML_IMPORT_WORKFLOW",
+                    "class_name": "OpmlImportWorkflow"
+                }
+            ],
             "triggers": { "crons": ["*/5 * * * *"] },
             "observability": {
                 "enabled": true,
@@ -279,7 +269,6 @@
                 "FAVICON_REFRESH_ENABLED": "true",
                 "IMAGES_ENABLED": "true",
                 "FEED_REFRESH_QUEUE_NAME": "larafeed-test-feed-refresh",
-                "OPML_IMPORT_QUEUE_NAME": "larafeed-test-opml-import",
                 "FAVICON_REFRESH_QUEUE_NAME": "larafeed-test-favicon-refresh"
             },
             "images": { "binding": "IMAGES" },
@@ -325,10 +314,6 @@
                         "queue": "larafeed-test-feed-refresh"
                     },
                     {
-                        "binding": "OPML_IMPORT_QUEUE",
-                        "queue": "larafeed-test-opml-import"
-                    },
-                    {
                         "binding": "FAVICON_REFRESH_QUEUE",
                         "queue": "larafeed-test-favicon-refresh"
                     }
@@ -342,13 +327,6 @@
                         "max_concurrency": 2
                     },
                     {
-                        "queue": "larafeed-test-opml-import",
-                        "max_batch_size": 1,
-                        "max_batch_timeout": 1,
-                        "max_retries": 5,
-                        "max_concurrency": 1
-                    },
-                    {
                         "queue": "larafeed-test-favicon-refresh",
                         "max_batch_size": 1,
                         "max_batch_timeout": 1,
@@ -356,7 +334,14 @@
                         "max_concurrency": 1
                     }
                 ]
-            }
+            },
+            "workflows": [
+                {
+                    "name": "larafeed-test-opml-import",
+                    "binding": "OPML_IMPORT_WORKFLOW",
+                    "class_name": "OpmlImportWorkflow"
+                }
+            ]
         }
     }
 }

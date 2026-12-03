@@ -31,7 +31,6 @@ const environments = [
 
 const queueVariableNames = [
     'FEED_REFRESH_QUEUE_NAME',
-    'OPML_IMPORT_QUEUE_NAME',
     'FAVICON_REFRESH_QUEUE_NAME',
 ] as const;
 
@@ -39,7 +38,7 @@ describe('Queue consumer configuration', () => {
     it('uses one message per invocation in every environment', () => {
         for (const [environment, settings] of environments) {
             const consumers = settings?.queues?.consumers ?? [];
-            expect(consumers, environment).toHaveLength(3);
+            expect(consumers, environment).toHaveLength(2);
             for (const consumer of consumers) {
                 expect(consumer.max_batch_size, consumer.queue).toBe(1);
                 expect(
@@ -62,7 +61,7 @@ describe('Queue consumer configuration', () => {
             const consumerNames = consumers.map(({ queue }) => queue);
 
             expect(configuredNames, environment).toEqual(consumerNames);
-            expect(new Set(configuredNames).size, environment).toBe(3);
+            expect(new Set(configuredNames).size, environment).toBe(2);
         }
     });
 

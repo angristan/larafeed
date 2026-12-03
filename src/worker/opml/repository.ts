@@ -3,15 +3,11 @@ import {
     count,
     eq,
     exists,
-    gte,
     inArray,
     isNotNull,
     isNull,
-    lte,
-    ne,
+    lt,
     notExists,
-    notInArray,
-    type SQL,
     sql,
 } from 'drizzle-orm';
 import { alias, type SQLiteColumn } from 'drizzle-orm/sqlite-core';
@@ -25,10 +21,8 @@ import {
     feedRefreshes,
     feedSubscriptions,
     feeds,
-    jobs,
     opmlImportItems,
     opmlImports,
-    outboxMessages,
     subscriptionCategories,
 } from '../db/schema';
 import { InvariantError } from '../errors';
@@ -39,36 +33,24 @@ import {
     makeFirstRefreshEntries,
     newFeedRow,
 } from '../subscriptions/first-refresh';
-import { OpmlLeaseLostError } from './errors';
 import {
     MAX_FLATTENED_CATEGORY_LENGTH,
     MAX_IMPORT_ERRORS,
-    MAX_OUTBOX_ATTEMPTS,
-    MAX_OUTBOX_BATCH,
-    MAX_QUEUE_SEND_BATCH,
     MAX_RECENT_IMPORTS,
-    MAX_RECOVERY_BATCH,
-    OPML_IMPORT_JOB_KIND,
-    OPML_IMPORT_TOPIC,
     type ParsedOpmlItem,
 } from './types';
 
 const MAX_ERROR_CLASS_LENGTH = 64;
 const MAX_ERROR_MESSAGE_LENGTH = 512;
 const CREATE_CHUNK_SIZE = 20;
-const DELIVERY_LOST = 'Queue delivery was not completed';
 
 const imports = opmlImports;
 const items = opmlImportItems;
-const outbox = outboxMessages;
 const c = subscriptionCategories;
 const f = feeds;
 const fs = feedSubscriptions;
 const fr = feedRefreshes;
-const p = alias(opmlImports, 'p');
 const i = alias(opmlImportItems, 'i');
-const j = alias(jobs, 'j');
-const o = alias(outboxMessages, 'o');
 const e = alias(entries, 'e');
 const prior = alias(feedRefreshes, 'prior');
 
@@ -76,21 +58,15 @@ const one = sql`1`;
 
 /**
  * A constant written into the SQL instead of bound. SQLite uses a partial
- * index, such as `outbox_messages_pending`, only when the query's own text
+ * index, such as `opml_imports_active`, only when the query's own text
  * implies the index's WHERE clause; a bound value does not.
  */
 const constant = (text: string) => sql.raw(`'${text}'`);
 const isOneOf = (column: SQLiteColumn, states: readonly string[]) =>
     inArray(column, states.map(constant));
-const isNoneOf = (column: SQLiteColumn, states: readonly string[]) =>
-    notInArray(column, states.map(constant));
-const TERMINAL_JOB_STATES = ['succeeded', 'dead_lettered', 'canceled'];
 
-const boundedLimit = (limit: number, maximum: number) =>
-    Math.max(1, Math.min(maximum, Math.trunc(limit)));
 const boundedText = (text: string, maximum: number) =>
     (text.trim() || 'unknown').slice(0, maximum);
-const isSafeId = (id: number) => Number.isSafeInteger(id) && id > 0;
 /** The rows a statement changed, triggers included. */
 const changes = (result: unknown) => (result as D1Result).meta.changes;
 const invalid = (operation: string) => new InvariantError({ operation });
@@ -106,98 +82,57 @@ export const flattenCategoryPath = (path: readonly string[]): string => {
     );
 };
 
-const parseJson = <A>(
-    operation: string,
-    text: string,
-    isValid: (value: unknown) => value is A,
-) =>
+const parseCategoryPath = (operation: string, text: string) =>
     Effect.try({
         try: () => JSON.parse(text) as unknown,
         catch: () => invalid(operation),
-    }).pipe(Effect.filterOrFail(isValid, () => invalid(operation)));
-const isQueueMessage = (
-    value: unknown,
-): value is { readonly operationId: string } =>
-    typeof value === 'object' &&
-    value !== null &&
-    'operationId' in value &&
-    typeof value.operationId === 'string' &&
-    value.operationId.length > 0 &&
-    Object.keys(value).length === 1;
-const isCategoryPath = (value: unknown): value is readonly string[] =>
-    Array.isArray(value) && value.every((part) => typeof part === 'string');
+    }).pipe(
+        Effect.filterOrFail(
+            (value): value is readonly string[] =>
+                Array.isArray(value) &&
+                value.every((part) => typeof part === 'string'),
+            () => invalid(operation),
+        ),
+    );
 
-/** An outbox message a dispatcher leased. */
-export interface LeasedOutboxMessage {
-    readonly id: number;
-    readonly jobId: number;
-    readonly operationId: string;
+/** An item a workflow step is importing. */
+export interface StartedItem {
+    readonly itemId: number;
+    readonly importId: number;
+    readonly userId: number;
     readonly attemptCount: number;
-    readonly leaseOwner: string;
-    readonly leaseExpiresAt: number;
-}
-
-/**
- * The owner and IDs of `messages`, which must come from one lease that is
- * still valid at `now`.
- */
-const leasedBatch = (
-    operation: string,
-    messages: readonly LeasedOutboxMessage[],
-    now: number,
-) => {
-    const owner = messages[0]?.leaseOwner;
-    const ids = messages.map((message) => message.id);
-    if (
-        owner === undefined ||
-        messages.length > MAX_QUEUE_SEND_BATCH ||
-        new Set(ids).size !== ids.length ||
-        messages.some(
-            (message) =>
-                !isSafeId(message.id) ||
-                !isSafeId(message.jobId) ||
-                message.leaseOwner !== owner ||
-                message.leaseExpiresAt < now,
-        )
-    ) {
-        return Effect.fail(invalid(operation));
-    }
-    return Effect.succeed({ owner, ids });
-};
-
-/** The job lease a consumer holds while it processes an item. */
-interface Lease {
-    readonly operationId: string;
-    readonly leaseOwner: string;
+    readonly maxAttempts: number;
+    readonly title: string | null;
+    readonly customTitle: string | null;
+    readonly normalizedFeedUrl: string;
+    readonly siteUrl: string | null;
+    readonly categoryPath: readonly string[];
 }
 
 const make = Effect.gen(function* () {
     const { db, query, batch, runBatch } = yield* Database;
 
-    const leaseHeld = (
-        job: typeof j | typeof jobs,
-        lease: Lease,
-        now: number,
-    ) =>
-        and(
-            eq(job.operationId, lease.operationId),
-            eq(job.kind, constant(OPML_IMPORT_JOB_KIND)),
-            eq(job.state, constant('running')),
-            eq(job.leaseOwner, lease.leaseOwner),
-            gte(job.leaseExpiresAt, now),
-        );
-    const whileLeaseHeld = (lease: Lease, now: number) =>
+    /**
+     * True while the item is still being imported. Every write of an item's
+     * completion checks it, so a step that runs twice applies once.
+     */
+    const itemOpen = (itemId: number) =>
         exists(
             db
                 .select({ one })
-                .from(j)
-                .where(leaseHeld(j, lease, now)),
+                .from(i)
+                .where(
+                    and(
+                        eq(i.id, itemId),
+                        eq(i.state, constant('running')),
+                        isNull(i.completedAt),
+                    ),
+                ),
         );
 
     /**
      * Recounts an import's progress from its items, so replays stay exact.
-     * One aggregate pass over the items gives every count; separate
-     * subqueries would read them up to five times per completion.
+     * One aggregate pass over the items gives every count.
      */
     const recountImport = (importId: number, now: number) => {
         const countState = (state: string) =>
@@ -232,37 +167,6 @@ const make = Effect.gen(function* () {
                     eq(imports.id, importId),
                     isOneOf(imports.state, ['pending', 'processing']),
                 ),
-            );
-    };
-
-    /** Recounts the progress of the imports matching `where`. */
-    const recountImports = (where: SQL, now: number) => {
-        const countItems = (state?: string) =>
-            sql<number>`(${db
-                .select({ count: count() })
-                .from(items)
-                .where(
-                    and(
-                        eq(items.importId, imports.id),
-                        state === undefined
-                            ? undefined
-                            : eq(items.state, constant(state)),
-                        isNotNull(items.completedAt),
-                    ),
-                )})`;
-        const done = sql`${imports.totalItems} = ${countItems()}`;
-        return db
-            .update(imports)
-            .set({
-                succeededItems: countItems('succeeded'),
-                failedItems: countItems('failed'),
-                skippedItems: countItems('skipped'),
-                state: sql`CASE WHEN ${done} THEN 'completed' ELSE ${imports.state} END`,
-                completedAt: sql`CASE WHEN ${done} THEN ${now} ELSE ${imports.completedAt} END`,
-                updatedAt: now,
-            })
-            .where(
-                and(where, isOneOf(imports.state, ['pending', 'processing'])),
             );
     };
 
@@ -316,31 +220,32 @@ const make = Effect.gen(function* () {
         return row === undefined ? null : { ...row, errors };
     });
 
-    const insertJob = statement(
-        db.insert(jobs).values({
-            id: sql.placeholder('jobId'),
-            operationId: sql.placeholder('operationId'),
-            kind: OPML_IMPORT_JOB_KIND,
-            state: 'pending',
-            payloadJson: sql.placeholder('jobPayload'),
-            maxAttempts: sql.placeholder('maxAttempts'),
-            availableAt: sql.placeholder('now'),
-            createdAt: sql.placeholder('now'),
-            updatedAt: sql.placeholder('now'),
-        }),
-    );
-    const insertOutboxMessage = statement(
-        db.insert(outbox).values({
-            id: sql.placeholder('outboxId'),
-            jobId: sql.placeholder('jobId'),
-            topic: OPML_IMPORT_TOPIC,
-            payloadJson: sql.placeholder('queuePayload'),
-            state: 'pending',
-            availableAt: sql.placeholder('now'),
-            createdAt: sql.placeholder('now'),
-            updatedAt: sql.placeholder('now'),
-        }),
-    );
+    /** Fails a pending import, for example when its workflow can't start. */
+    const failImport = (importId: number, errorClass: string, message = '') =>
+        Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis;
+            yield* query(
+                db
+                    .update(imports)
+                    .set({
+                        state: 'failed',
+                        completedAt: now,
+                        errorClass,
+                        errorMessage: boundedText(
+                            message || 'Import could not start',
+                            MAX_ERROR_MESSAGE_LENGTH,
+                        ),
+                        updatedAt: now,
+                    })
+                    .where(
+                        and(
+                            eq(imports.id, importId),
+                            eq(imports.state, constant('pending')),
+                        ),
+                    ),
+            );
+        });
+
     const insertItem = statement(
         db.insert(items).values({
             id: sql.placeholder('id'),
@@ -348,7 +253,6 @@ const make = Effect.gen(function* () {
             userId: sql.placeholder('userId'),
             position: sql.placeholder('position'),
             operationId: sql.placeholder('operationId'),
-            jobId: sql.placeholder('jobId'),
             title: sql.placeholder('title'),
             customTitle: sql.placeholder('customTitle'),
             feedUrl: sql.placeholder('feedUrl'),
@@ -363,37 +267,29 @@ const make = Effect.gen(function* () {
     );
 
     /**
-     * Creates the import, then a job, an outbox message and an item per
-     * feed, CREATE_CHUNK_SIZE feeds per batch. The import stays `pending`,
-     * which the dispatcher skips, until every item exists.
+     * Creates the import and one item per feed, CREATE_CHUNK_SIZE feeds per
+     * batch. The import stays `pending` until its workflow starts it; an
+     * import without feeds is completed at once.
      */
     const createImport = Effect.fn('opml.createImport')(function* (input: {
         readonly id: number;
         readonly userId: number;
         readonly filename: string | null;
-        readonly items: readonly (ParsedOpmlItem & {
-            readonly id: number;
-            readonly jobId: number;
-            readonly outboxId: number;
-            readonly operationId: string;
-        })[];
+        readonly items: readonly (ParsedOpmlItem & { readonly id: number })[];
         readonly maxAttempts: number;
     }) {
         const operation = 'opml.createImport';
         const now = yield* Clock.currentTimeMillis;
-        const pending = and(
-            eq(imports.id, input.id),
-            eq(imports.userId, input.userId),
-            eq(imports.state, constant('pending')),
-        );
+        const empty = input.items.length === 0;
         const create = Effect.gen(function* () {
             const [created] = yield* runBatch([
                 db.insert(imports).values({
                     id: input.id,
                     userId: input.userId,
                     sourceFilename: input.filename,
-                    state: 'pending',
+                    state: empty ? 'completed' : 'pending',
                     totalItems: input.items.length,
+                    completedAt: empty ? now : null,
                     createdAt: now,
                     updatedAt: now,
                 }),
@@ -405,72 +301,33 @@ const make = Effect.gen(function* () {
                 offset < input.items.length;
                 offset += CREATE_CHUNK_SIZE
             ) {
-                const chunk = input.items.slice(
-                    offset,
-                    offset + CREATE_CHUNK_SIZE,
-                );
                 const results = yield* runBatch(
-                    chunk.flatMap((item) => {
-                        const values = {
-                            ...item,
-                            importId: input.id,
-                            userId: input.userId,
-                            maxAttempts: input.maxAttempts,
-                            now,
-                            jobPayload: JSON.stringify({
-                                itemId: item.id,
+                    input.items
+                        .slice(offset, offset + CREATE_CHUNK_SIZE)
+                        .map((item) =>
+                            insertItem({
+                                ...item,
                                 importId: input.id,
                                 userId: input.userId,
+                                operationId: `opml-import:${input.id}:${item.position}`,
+                                maxAttempts: input.maxAttempts,
+                                now,
+                                categoryPathJson: JSON.stringify(
+                                    item.categoryPath,
+                                ),
                             }),
-                            queuePayload: JSON.stringify({
-                                operationId: item.operationId,
-                            }),
-                            categoryPathJson: JSON.stringify(item.categoryPath),
-                        };
-                        return [
-                            insertJob(values),
-                            insertOutboxMessage(values),
-                            insertItem(values),
-                        ];
-                    }),
+                        ),
                 );
                 if (results.some((result) => changes(result) !== 1)) {
                     return yield* invalid(operation);
                 }
             }
-
-            const empty = sql`${imports.totalItems} = 0`;
-            const [activated] = yield* runBatch([
-                db
-                    .update(imports)
-                    .set({
-                        state: sql`CASE WHEN ${empty} THEN 'completed' ELSE 'processing' END`,
-                        startedAt: sql`CASE WHEN ${empty} THEN NULL ELSE ${now} END`,
-                        completedAt: sql`CASE WHEN ${empty} THEN ${now} ELSE NULL END`,
-                        updatedAt: now,
-                    })
-                    .where(pending),
-            ]);
-            if (changes(activated) !== 1) return yield* invalid(operation);
         });
         yield* create.pipe(
             Effect.tapError((error) =>
-                // Best effort: recovery fails a stale pending import too.
-                query(
-                    db
-                        .update(imports)
-                        .set({
-                            state: 'failed',
-                            completedAt: now,
-                            errorClass: 'creation_failed',
-                            errorMessage: boundedText(
-                                error.message || 'Import creation failed',
-                                MAX_ERROR_MESSAGE_LENGTH,
-                            ),
-                            updatedAt: now,
-                        })
-                        .where(pending),
-                ).pipe(Effect.ignore),
+                failImport(input.id, 'creation_failed', error.message).pipe(
+                    Effect.ignore,
+                ),
             ),
         );
 
@@ -480,357 +337,72 @@ const make = Effect.gen(function* () {
     });
 
     /**
-     * The first `limit` outbox messages of processing imports in `state`
-     * that `due` selects, by `order`. `importId` keeps one import's.
+     * Moves a pending import to `processing`, and returns the items its
+     * workflow still has to import, in file order.
      */
-    const dispatchable = (
-        state: 'pending' | 'leased',
-        due: SQL,
-        order: SQLiteColumn,
-        importId: number | undefined,
-        limit: number,
-    ) =>
-        db
-            .select({ id: o.id })
-            .from(o)
-            .innerJoin(j, eq(j.id, o.jobId))
-            .innerJoin(i, eq(i.jobId, j.id))
-            .innerJoin(p, eq(p.id, i.importId))
-            .where(
-                and(
-                    eq(o.topic, OPML_IMPORT_TOPIC),
-                    eq(j.kind, OPML_IMPORT_JOB_KIND),
-                    eq(p.state, constant('processing')),
-                    // One shape for both cases keeps the plan on the
-                    // partial index; `p.id = ?` alone makes SQLite start
-                    // from the import and read all of its items.
-                    sql`(${importId ?? null} IS NULL OR ${p.id} = ${importId ?? null})`,
-                    eq(o.state, constant(state)),
-                    due,
-                ),
-            )
-            .orderBy(order, o.id)
-            .limit(limit);
-
-    /**
-     * Leases due outbox messages to `owner`. Expired leases go back to
-     * pending first, so a crashed dispatcher's messages are sent again.
-     */
-    const leaseOutbox = Effect.fn('opml.leaseOutbox')(function* (input: {
-        readonly owner: string;
-        readonly leaseMs: number;
-        readonly limit: number;
-        readonly importId?: number;
-    }) {
+    const startImport = Effect.fn('opml.startImport')(function* (
+        importId: number,
+    ) {
         const now = yield* Clock.currentTimeMillis;
-        const limit = boundedLimit(input.limit, MAX_OUTBOX_BATCH);
-        if (input.importId !== undefined && !isSafeId(input.importId)) {
-            return yield* invalid('opml.leaseOutbox');
-        }
-        const leaseExpiresAt = now + Math.max(1, input.leaseMs);
-        const [, leased] = yield* batch([
+        const [, [row], open] = yield* batch([
             db
-                .update(outbox)
-                .set({
-                    state: 'pending',
-                    leaseOwner: null,
-                    leaseExpiresAt: null,
-                    availableAt: sql`MIN(${outbox.availableAt}, ${now})`,
-                    updatedAt: now,
-                })
+                .update(imports)
+                .set({ state: 'processing', startedAt: now, updatedAt: now })
                 .where(
-                    inArray(
-                        outbox.id,
-                        dispatchable(
-                            'leased',
-                            lte(o.leaseExpiresAt, now),
-                            o.leaseExpiresAt,
-                            input.importId,
-                            limit,
-                        ),
+                    and(
+                        eq(imports.id, importId),
+                        eq(imports.state, constant('pending')),
                     ),
                 ),
             db
-                .update(outbox)
-                .set({
-                    state: 'leased',
-                    leaseOwner: input.owner,
-                    leaseExpiresAt,
-                    updatedAt: now,
-                })
+                .select({ state: imports.state })
+                .from(imports)
+                .where(eq(imports.id, importId)),
+            db
+                .select({ id: items.id })
+                .from(items)
                 .where(
-                    inArray(
-                        outbox.id,
-                        dispatchable(
-                            'pending',
-                            lte(o.availableAt, now),
-                            o.availableAt,
-                            input.importId,
-                            limit,
-                        ),
+                    and(
+                        eq(items.importId, importId),
+                        isNull(items.completedAt),
                     ),
                 )
-                .returning({
-                    id: outbox.id,
-                    jobId: outbox.jobId,
-                    payloadJson: outbox.payloadJson,
-                    attemptCount: outbox.attemptCount,
-                }),
+                .orderBy(items.position, items.id),
         ]);
-        return yield* Effect.forEach(leased, ({ payloadJson, ...message }) =>
-            parseJson('opml.leaseOutbox', payloadJson, isQueueMessage).pipe(
-                Effect.map(
-                    ({ operationId }): LeasedOutboxMessage => ({
-                        ...message,
-                        operationId,
-                        leaseOwner: input.owner,
-                        leaseExpiresAt,
-                    }),
-                ),
-            ),
-        );
+        return row?.state === 'processing' ? open.map(({ id }) => id) : [];
     });
 
-    /** The messages with `ids` that `owner` still leases at `now`. */
-    const stillLeased = (ids: readonly number[], owner: string, now: number) =>
-        and(
-            inArray(outbox.id, ids),
-            eq(outbox.topic, OPML_IMPORT_TOPIC),
-            eq(outbox.state, constant('leased')),
-            eq(outbox.leaseOwner, owner),
-            gte(outbox.leaseExpiresAt, now),
-        );
-
     /**
-     * Records that `messages` reached the Queue: their jobs and items are
-     * queued, and the messages sent. `now` is the time of their lease.
+     * Marks the item `running` for one more attempt. Returns null when the
+     * item is already done, or its import was failed or deleted.
      */
-    const markDispatchedBatch = Effect.fn('opml.markDispatchedBatch')(
-        function* (messages: readonly LeasedOutboxMessage[], now: number) {
-            if (messages.length === 0) return;
-            const operation = 'opml.markDispatchedBatch';
-            const { owner, ids } = yield* leasedBatch(operation, messages, now);
-            const leasedJobIds = db
-                .select({ jobId: outbox.jobId })
-                .from(outbox)
-                .where(stillLeased(ids, owner, now));
-            const [queuedJobs, queuedItems, sent] = yield* batch([
-                db
-                    .update(jobs)
-                    .set({ state: 'queued', updatedAt: now })
-                    .where(
-                        and(
-                            eq(jobs.kind, OPML_IMPORT_JOB_KIND),
-                            isOneOf(jobs.state, ['pending', 'failed']),
-                            inArray(jobs.id, leasedJobIds),
-                        ),
-                    ),
-                db
-                    .update(items)
-                    .set({ state: 'queued', updatedAt: now })
-                    .where(
-                        and(
-                            isOneOf(items.state, ['pending', 'failed']),
-                            isNull(items.completedAt),
-                            inArray(items.jobId, leasedJobIds),
-                        ),
-                    ),
-                db
-                    .update(outbox)
-                    .set({
-                        state: 'sent',
-                        sentAt: now,
-                        leaseOwner: null,
-                        leaseExpiresAt: null,
-                        updatedAt: now,
-                    })
-                    .where(stillLeased(ids, owner, now)),
-            ]);
-            if (
-                changes(queuedJobs) > messages.length ||
-                changes(queuedItems) > messages.length ||
-                changes(sent) !== messages.length
-            ) {
-                return yield* invalid(operation);
-            }
-        },
-    );
-
-    /**
-     * Returns `messages` to the outbox after a failed Queue send, due again
-     * at `availableAt`. A message out of attempts is dead-lettered, with
-     * its job and item. `now` is the time of their lease.
-     */
-    const releaseOutboxBatch = Effect.fn('opml.releaseOutboxBatch')(
-        function* (input: {
-            readonly messages: readonly LeasedOutboxMessage[];
-            readonly now: number;
-            readonly availableAt: number;
-            readonly errorClass: string;
-            readonly errorMessage: string;
-        }) {
-            const { messages, now } = input;
-            if (messages.length === 0) return;
-            const operation = 'opml.releaseOutboxBatch';
-            const { owner, ids } = yield* leasedBatch(operation, messages, now);
-            const errorClass = boundedText(
-                input.errorClass,
-                MAX_ERROR_CLASS_LENGTH,
-            );
-            const errorMessage = boundedText(
-                input.errorMessage,
-                MAX_ERROR_MESSAGE_LENGTH,
-            );
-            const deadJobIds = db
-                .select({ jobId: outbox.jobId })
-                .from(outbox)
-                .where(
-                    and(
-                        inArray(outbox.id, ids),
-                        eq(outbox.state, constant('dead_lettered')),
-                    ),
-                );
-            const [released, ...dead] = yield* batch([
-                db
-                    .update(outbox)
-                    .set({
-                        state: sql`CASE WHEN ${outbox.attemptCount} + 1 >= ${MAX_OUTBOX_ATTEMPTS} THEN 'dead_lettered' ELSE 'pending' END`,
-                        attemptCount: sql`${outbox.attemptCount} + 1`,
-                        availableAt: Math.max(now, input.availableAt),
-                        leaseOwner: null,
-                        leaseExpiresAt: null,
-                        lastErrorClass: errorClass,
-                        lastErrorMessage: errorMessage,
-                        updatedAt: now,
-                    })
-                    .where(stillLeased(ids, owner, now)),
-                db
-                    .update(jobs)
-                    .set({
-                        state: 'dead_lettered',
-                        completedAt: now,
-                        lastErrorClass: errorClass,
-                        lastErrorMessage: errorMessage,
-                        updatedAt: now,
-                    })
-                    .where(
-                        and(
-                            eq(jobs.kind, OPML_IMPORT_JOB_KIND),
-                            isNoneOf(jobs.state, TERMINAL_JOB_STATES),
-                            inArray(jobs.id, deadJobIds),
-                        ),
-                    ),
-                db
-                    .update(items)
-                    .set({
-                        state: 'failed',
-                        completedAt: now,
-                        errorClass,
-                        errorMessage,
-                        updatedAt: now,
-                    })
-                    .where(
-                        and(
-                            isNull(items.completedAt),
-                            inArray(items.jobId, deadJobIds),
-                        ),
-                    ),
-                recountImports(
-                    inArray(
-                        imports.id,
-                        db
-                            .selectDistinct({ importId: i.importId })
-                            .from(i)
-                            .innerJoin(o, eq(o.jobId, i.jobId))
-                            .where(inArray(o.id, ids)),
-                    ),
-                    now,
-                ),
-            ]);
-            if (
-                changes(released) !== messages.length ||
-                dead.some((result) => changes(result) > messages.length)
-            ) {
-                return yield* invalid(operation);
-            }
-        },
-    );
-
-    /**
-     * Leases the job of `operationId` to `owner` and marks its item
-     * running. Without a lease, says why: done, dead, busy, not yet due,
-     * or missing.
-     */
-    const claimJob = Effect.fn('opml.claimJob')(function* (input: {
-        readonly operationId: string;
-        readonly owner: string;
-        readonly leaseMs: number;
-    }) {
+    const startItem = Effect.fn('opml.startItem')(function* (itemId: number) {
         const now = yield* Clock.currentTimeMillis;
-        const leaseExpiresAt = now + Math.max(1, input.leaseMs);
-        const lease = {
-            operationId: input.operationId,
-            leaseOwner: input.owner,
-        };
-        const [claimedJob, claimedItem, [row]] = yield* batch([
-            db
-                .update(jobs)
-                .set({
-                    state: 'running',
-                    attemptCount: sql`${jobs.attemptCount} + 1`,
-                    leaseOwner: input.owner,
-                    leaseExpiresAt,
-                    startedAt: sql`COALESCE(${jobs.startedAt}, ${now})`,
-                    updatedAt: now,
-                })
-                .where(
-                    and(
-                        eq(jobs.operationId, input.operationId),
-                        eq(jobs.kind, OPML_IMPORT_JOB_KIND),
-                        isOneOf(jobs.state, ['pending', 'queued', 'failed']),
-                        lte(jobs.availableAt, now),
-                        sql`${jobs.attemptCount} < ${jobs.maxAttempts}`,
-                        exists(
-                            db
-                                .select({ one })
-                                .from(i)
-                                .innerJoin(p, eq(p.id, i.importId))
-                                .where(
-                                    and(
-                                        eq(i.jobId, jobs.id),
-                                        isNull(i.completedAt),
-                                        isOneOf(p.state, [
-                                            'pending',
-                                            'processing',
-                                        ]),
-                                    ),
-                                ),
-                        ),
-                    ),
-                ),
+        const [started, [row]] = yield* batch([
             db
                 .update(items)
                 .set({
                     state: 'running',
-                    attemptCount: sql`(${db
-                        .select({ attemptCount: jobs.attemptCount })
-                        .from(jobs)
-                        .where(eq(jobs.id, items.jobId))})`,
+                    // A replayed step must not break attempt_count <= max.
+                    attemptCount: sql`MIN(${items.attemptCount} + 1, ${items.maxAttempts})`,
                     startedAt: sql`COALESCE(${items.startedAt}, ${now})`,
                     updatedAt: now,
                 })
                 .where(
                     and(
-                        eq(items.operationId, input.operationId),
+                        eq(items.id, itemId),
                         isNull(items.completedAt),
                         exists(
                             db
                                 .select({ one })
-                                .from(j)
+                                .from(imports)
                                 .where(
                                     and(
-                                        eq(j.id, items.jobId),
-                                        leaseHeld(j, lease, now),
+                                        eq(imports.id, items.importId),
+                                        eq(
+                                            imports.state,
+                                            constant('processing'),
+                                        ),
                                     ),
                                 ),
                         ),
@@ -838,100 +410,43 @@ const make = Effect.gen(function* () {
                 ),
             db
                 .select({
-                    jobId: j.id,
-                    state: j.state,
-                    attemptCount: j.attemptCount,
-                    maxAttempts: j.maxAttempts,
-                    availableAt: j.availableAt,
-                    leaseExpiresAt: j.leaseExpiresAt,
-                    // Batch rows are objects: both IDs need their own name.
-                    itemId: sql<number>`${i.id}`.as('item_id'),
-                    importId: i.importId,
-                    userId: i.userId,
-                    title: i.title,
-                    customTitle: i.customTitle,
-                    feedUrl: i.feedUrl,
-                    normalizedFeedUrl: i.normalizedFeedUrl,
-                    siteUrl: i.siteUrl,
-                    categoryPathJson: i.categoryPathJson,
+                    itemId: items.id,
+                    importId: items.importId,
+                    userId: items.userId,
+                    attemptCount: items.attemptCount,
+                    maxAttempts: items.maxAttempts,
+                    title: items.title,
+                    customTitle: items.customTitle,
+                    normalizedFeedUrl: items.normalizedFeedUrl,
+                    siteUrl: items.siteUrl,
+                    categoryPathJson: items.categoryPathJson,
                 })
-                .from(j)
-                .innerJoin(i, eq(i.jobId, j.id))
-                .where(
-                    and(
-                        eq(j.operationId, input.operationId),
-                        eq(j.kind, OPML_IMPORT_JOB_KIND),
-                    ),
-                ),
+                .from(items)
+                .where(eq(items.id, itemId)),
         ]);
-        const claimed = changes(claimedJob);
-        const itemClaimed = changes(claimedItem);
-        if (claimed === 1 && itemClaimed === 1 && row !== undefined) {
-            return {
-                type: 'claimed' as const,
-                claim: {
-                    jobId: row.jobId,
-                    attemptCount: row.attemptCount,
-                    maxAttempts: row.maxAttempts,
-                    importId: row.importId,
-                    itemId: row.itemId,
-                    userId: row.userId,
-                    title: row.title,
-                    customTitle: row.customTitle,
-                    feedUrl: row.feedUrl,
-                    normalizedFeedUrl: row.normalizedFeedUrl,
-                    siteUrl: row.siteUrl,
-                    operationId: input.operationId,
-                    categoryPath: yield* parseJson(
-                        'opml.claimJob',
-                        row.categoryPathJson,
-                        isCategoryPath,
-                    ),
-                    leaseOwner: input.owner,
-                    leaseExpiresAt: row.leaseExpiresAt ?? leaseExpiresAt,
-                },
-            };
-        }
-        if (claimed !== 0 || itemClaimed !== 0) {
-            return yield* invalid('opml.claimJob');
-        }
-        if (row === undefined) return { type: 'missing' as const };
-        switch (row.state) {
-            case 'succeeded':
-            case 'canceled':
-                return { type: 'completed' as const, state: row.state };
-            case 'dead_lettered':
-                return { type: 'dead' as const, state: row.state };
-            case 'running':
-                return {
-                    type: 'busy' as const,
-                    retryAt: row.leaseExpiresAt ?? now + 1_000,
-                };
-            default:
-                return {
-                    type: 'unavailable' as const,
-                    retryAt: row.availableAt,
-                };
-        }
+        if (changes(started) !== 1 || row === undefined) return null;
+        const { categoryPathJson, ...item } = row;
+        return {
+            ...item,
+            categoryPath: yield* parseCategoryPath(
+                'opml.startItem',
+                categoryPathJson,
+            ),
+        } satisfies StartedItem;
     });
 
     const firstRefreshEntries = makeFirstRefreshEntries(db);
 
     /**
      * Subscribes the item's user to its discovered feed, in one batch that
-     * applies only while the consumer holds the job lease. The first item
-     * to bring a feed stores its first refresh and entries; a feed that
-     * already has entries or a successful refresh is left as it is. The
-     * item ends `succeeded`, or `skipped` when the user already followed
-     * the feed.
+     * applies only while the item is running. The first item to bring a
+     * feed stores its first refresh and entries; a feed that already has
+     * entries or a successful refresh is left as it is. The item ends
+     * `succeeded`, or `skipped` when the user already followed the feed.
+     * Returns null when another attempt completed the item first.
      */
     const completeItem = Effect.fn('opml.completeItem')(function* (input: {
-        readonly claim: Lease & {
-            readonly itemId: number;
-            readonly importId: number;
-            readonly userId: number;
-            readonly customTitle: string | null;
-        };
+        readonly item: StartedItem;
         readonly categoryId: number;
         readonly historyId: number;
         readonly feedUrl: string;
@@ -949,11 +464,11 @@ const make = Effect.gen(function* () {
         readonly nextRefreshAt: number;
     }) {
         const operation = 'opml.completeItem';
-        const { claim, feedUrl, historyId, completedAt: now } = input;
-        const leased = whileLeaseHeld(claim, now);
+        const { item, feedUrl, historyId, completedAt: now } = input;
+        const open = itemOpen(item.itemId);
         const unchangedRefreshes = input.entries.length > 0 ? 0 : 1;
         const category = and(
-            eq(c.userId, claim.userId),
+            eq(c.userId, item.userId),
             sql`${c.name} = ${input.categoryName} COLLATE NOCASE`,
         );
         const newEntries = yield* firstRefreshEntries(operation, {
@@ -978,14 +493,20 @@ const make = Effect.gen(function* () {
                         .select(
                             insertRow({
                                 id: value(input.categoryId),
-                                userId: value(claim.userId),
+                                userId: value(item.userId),
                                 name: value(input.categoryName),
                                 createdAt: value(now),
                                 updatedAt: value(now),
                             }),
                         )
-                        .from(j)
-                        .where(leaseHeld(j, claim, now)),
+                        .from(i)
+                        .where(
+                            and(
+                                eq(i.id, item.itemId),
+                                eq(i.state, constant('running')),
+                                isNull(i.completedAt),
+                            ),
+                        ),
                 )
                 .onConflictDoNothing({
                     target: [c.userId, sql`name COLLATE NOCASE`],
@@ -1003,7 +524,7 @@ const make = Effect.gen(function* () {
                             }),
                         )
                         .from(feedIdSequence)
-                        .where(and(eq(feedIdSequence.singleton, 1), leased)),
+                        .where(and(eq(feedIdSequence.singleton, 1), open)),
                 )
                 .onConflictDoNothing({ target: f.feedUrl }),
             db.insert(fr).select(
@@ -1030,7 +551,7 @@ const make = Effect.gen(function* () {
                     .where(
                         and(
                             eq(f.feedUrl, feedUrl),
-                            leased,
+                            open,
                             // The statement above created the feed, or the
                             // feed never got content.
                             sql`(changes() = 1 OR ${and(
@@ -1142,10 +663,10 @@ const make = Effect.gen(function* () {
                     db
                         .select(
                             insertRow({
-                                userId: value(claim.userId),
+                                userId: value(item.userId),
                                 feedId: f.id,
                                 categoryId: c.id,
-                                customFeedName: value(claim.customTitle),
+                                customFeedName: value(item.customTitle),
                                 filterRulesJson: NULL,
                                 readThroughEntryId: NULL,
                                 createdAt: value(now),
@@ -1157,7 +678,7 @@ const make = Effect.gen(function* () {
                         )
                         .from(f)
                         .innerJoin(c, category)
-                        .where(and(eq(f.feedUrl, feedUrl), leased)),
+                        .where(and(eq(f.feedUrl, feedUrl), open)),
                 )
                 .onConflictDoNothing({ target: [fs.userId, fs.feedId] }),
             db
@@ -1180,42 +701,25 @@ const make = Effect.gen(function* () {
                 })
                 .where(
                     and(
-                        eq(items.id, claim.itemId),
-                        eq(items.operationId, claim.operationId),
+                        eq(items.id, item.itemId),
                         eq(items.state, constant('running')),
                         isNull(items.completedAt),
-                        leased,
                     ),
                 ),
-            recountImport(claim.importId, now),
-            db
-                .update(jobs)
-                .set({
-                    state: 'succeeded',
-                    leaseOwner: null,
-                    leaseExpiresAt: null,
-                    completedAt: now,
-                    updatedAt: now,
-                })
-                .where(leaseHeld(jobs, claim, now)),
+            recountImport(item.importId, now),
             db
                 .select({ state: items.state })
                 .from(items)
-                .where(eq(items.id, claim.itemId)),
+                .where(eq(items.id, item.itemId)),
         ]);
 
         const [newCategory, newFeed, firstHistory] = results;
         const entryResults = results.slice(3, 3 + newEntries.length);
-        const [
-            feedUpdate,
-            historyUpdate,
-            chart,
-            subscription,
-            item,
-            progress,
-            job,
-            itemState,
-        ] = results.slice(3 + newEntries.length);
+        const [feedUpdate, historyUpdate, chart, subscription, completed] =
+            results.slice(3 + newEntries.length);
+        const itemState = results.at(-1);
+        // Another attempt completed the item: every guarded write was a no-op.
+        if (changes(completed) === 0) return null;
         const bootstrapped = changes(firstHistory) === 1;
         if (
             changes(newCategory) > 1 ||
@@ -1223,15 +727,6 @@ const make = Effect.gen(function* () {
             changes(firstHistory) > 1 ||
             (changes(newFeed) > 0 && !bootstrapped) ||
             changes(subscription) > 1 ||
-            changes(item) !== 1 ||
-            changes(progress) !== 1 ||
-            changes(job) !== 1
-        ) {
-            return yield* new OpmlLeaseLostError({
-                operationId: claim.operationId,
-            });
-        }
-        if (
             !firstRefreshEntriesApplied(entryResults, bootstrapped) ||
             [feedUpdate, historyUpdate, chart].some(
                 (result) => changes(result) !== (bootstrapped ? 1 : 0),
@@ -1239,458 +734,113 @@ const make = Effect.gen(function* () {
         ) {
             return yield* invalid(operation);
         }
-        const state = itemState?.results[0]?.state;
-        if (state !== 'succeeded' && state !== 'skipped') {
-            return yield* invalid(operation);
+        const state: unknown = itemState?.results[0]?.state;
+        if (state === 'succeeded' || state === 'skipped') {
+            return { state } as const;
         }
-        return { state };
+        return yield* invalid(operation);
     });
 
     /**
-     * Records a failed attempt. A retryable failure with attempts left
-     * makes the job due again at `retryAt`; any other failure is terminal
-     * and dead-letters the job and its outbox message.
+     * Records why a running item failed. A terminal failure completes it as
+     * `failed`; otherwise it stays open for the workflow's next attempt.
      */
     const recordFailure = Effect.fn('opml.recordFailure')(function* (input: {
-        readonly claim: Lease & {
-            readonly itemId: number;
-            readonly importId: number;
-            readonly jobId: number;
-            readonly attemptCount: number;
-            readonly maxAttempts: number;
-        };
-        readonly retryable: boolean;
-        readonly retryAt: number;
+        readonly item: Pick<StartedItem, 'itemId' | 'importId'>;
+        readonly terminal: boolean;
         readonly errorClass: string;
         readonly errorMessage: string;
     }) {
-        const { claim } = input;
         const now = yield* Clock.currentTimeMillis;
-        const terminal =
-            !input.retryable || claim.attemptCount >= claim.maxAttempts;
-        const availableAt = terminal ? now : Math.max(now, input.retryAt);
-        const errorClass = boundedText(
-            input.errorClass,
-            MAX_ERROR_CLASS_LENGTH,
-        );
-        const errorMessage = boundedText(
-            input.errorMessage,
-            MAX_ERROR_MESSAGE_LENGTH,
-        );
-        const results = yield* batch([
+        const [item] = yield* runBatch([
             db
                 .update(items)
                 .set({
                     state: 'failed',
-                    completedAt: terminal ? now : null,
-                    errorClass,
-                    errorMessage,
+                    completedAt: input.terminal ? now : null,
+                    errorClass: boundedText(
+                        input.errorClass,
+                        MAX_ERROR_CLASS_LENGTH,
+                    ),
+                    errorMessage: boundedText(
+                        input.errorMessage,
+                        MAX_ERROR_MESSAGE_LENGTH,
+                    ),
                     updatedAt: now,
                 })
                 .where(
                     and(
-                        eq(items.id, claim.itemId),
-                        eq(items.operationId, claim.operationId),
+                        eq(items.id, input.item.itemId),
                         eq(items.state, constant('running')),
                         isNull(items.completedAt),
-                        whileLeaseHeld(claim, now),
                     ),
                 ),
-            recountImport(claim.importId, now),
-            db
-                .update(outbox)
-                .set({
-                    state: 'dead_lettered',
-                    sentAt: null,
-                    leaseOwner: null,
-                    leaseExpiresAt: null,
-                    lastErrorClass: errorClass,
-                    lastErrorMessage: errorMessage,
-                    updatedAt: now,
-                })
-                .where(
-                    and(
-                        // A retry keeps its message. Matching nothing keeps
-                        // the batch in one shape.
-                        terminal ? undefined : sql`0`,
-                        eq(outbox.jobId, claim.jobId),
-                        eq(outbox.topic, OPML_IMPORT_TOPIC),
-                        ne(outbox.state, constant('dead_lettered')),
-                        exists(
-                            db
-                                .select({ one })
-                                .from(j)
-                                .where(
-                                    and(
-                                        eq(j.id, claim.jobId),
-                                        leaseHeld(j, claim, now),
-                                    ),
-                                ),
-                        ),
-                    ),
-                ),
-            db
-                .update(jobs)
-                .set({
-                    state: terminal ? 'dead_lettered' : 'failed',
-                    availableAt,
-                    leaseOwner: null,
-                    leaseExpiresAt: null,
-                    completedAt: terminal ? now : null,
-                    lastErrorClass: errorClass,
-                    lastErrorMessage: errorMessage,
-                    updatedAt: now,
-                })
-                .where(leaseHeld(jobs, claim, now)),
+            recountImport(input.item.importId, now),
         ]);
-        const [item, progress, message, job] = results.map(changes);
-        if (
-            item !== 1 ||
-            progress !== 1 ||
-            message !== (terminal ? 1 : 0) ||
-            job !== 1
-        ) {
-            return yield* new OpmlLeaseLostError({
-                operationId: claim.operationId,
-            });
-        }
-        return { terminal, availableAt: terminal ? null : availableAt };
+        return changes(item) === 1;
     });
 
     /**
-     * Fails the jobs whose consumer lease expired: each retries, or is
-     * dead-lettered when out of attempts. One batch per job.
+     * Fails an item the workflow gave up on, keeping the error its last
+     * attempt recorded.
      */
-    const recoverStaleJobs = Effect.fn('opml.recoverStaleJobs')(function* (
-        limit: number,
-    ) {
+    const giveUpItem = Effect.fn('opml.giveUpItem')(function* (input: {
+        readonly importId: number;
+        readonly itemId: number;
+        readonly errorClass: string;
+    }) {
         const now = yield* Clock.currentTimeMillis;
-        const stale = yield* query(
+        yield* runBatch([
             db
-                .select({
-                    operationId: j.operationId,
-                    importId: i.importId,
-                    itemId: i.id,
+                .update(items)
+                .set({
+                    state: 'failed',
+                    completedAt: now,
+                    errorClass: sql`COALESCE(${items.errorClass}, ${boundedText(input.errorClass, MAX_ERROR_CLASS_LENGTH)})`,
+                    updatedAt: now,
                 })
-                .from(j)
-                .innerJoin(i, eq(i.jobId, j.id))
                 .where(
                     and(
-                        eq(j.kind, OPML_IMPORT_JOB_KIND),
-                        eq(j.state, constant('running')),
-                        lte(j.leaseExpiresAt, now),
+                        eq(items.id, input.itemId),
+                        eq(items.importId, input.importId),
+                        isNull(items.completedAt),
                     ),
-                )
-                .orderBy(j.leaseExpiresAt, j.id)
-                .limit(boundedLimit(limit, MAX_RECOVERY_BATCH)),
-        );
-        const exhausted = sql`${jobs.attemptCount} >= ${jobs.maxAttempts}`;
-        const staleLease = 'stale_lease';
-        const leaseExpired = 'Worker lease expired';
-        let recovered = 0;
-        for (const job of stale) {
-            const isJob = eq(jobs.operationId, job.operationId);
-            const results = yield* batch([
-                db
-                    .update(jobs)
-                    .set({
-                        state: sql`CASE WHEN ${exhausted} THEN 'dead_lettered' ELSE 'failed' END`,
-                        availableAt: now,
-                        leaseOwner: null,
-                        leaseExpiresAt: null,
-                        completedAt: sql`CASE WHEN ${exhausted} THEN ${now} ELSE NULL END`,
-                        lastErrorClass: staleLease,
-                        lastErrorMessage: leaseExpired,
-                        updatedAt: now,
-                    })
-                    .where(
-                        and(
-                            isJob,
-                            eq(jobs.kind, OPML_IMPORT_JOB_KIND),
-                            eq(jobs.state, constant('running')),
-                            lte(jobs.leaseExpiresAt, now),
-                        ),
-                    ),
-                db
-                    .update(items)
-                    .set({
-                        state: 'failed',
-                        completedAt: sql`CASE WHEN (${db
-                            .select({ state: jobs.state })
-                            .from(jobs)
-                            .where(
-                                isJob,
-                            )}) = 'dead_lettered' THEN ${now} ELSE NULL END`,
-                        errorClass: staleLease,
-                        errorMessage: leaseExpired,
-                        updatedAt: now,
-                    })
-                    .where(
-                        and(
-                            eq(items.id, job.itemId),
-                            eq(items.state, constant('running')),
-                        ),
-                    ),
-                recountImport(job.importId, now),
-                db
-                    .update(outbox)
-                    .set({
-                        state: 'dead_lettered',
-                        sentAt: null,
-                        leaseOwner: null,
-                        leaseExpiresAt: null,
-                        lastErrorClass: staleLease,
-                        lastErrorMessage: leaseExpired,
-                        updatedAt: now,
-                    })
-                    .where(
-                        and(
-                            eq(outbox.topic, OPML_IMPORT_TOPIC),
-                            ne(outbox.state, constant('dead_lettered')),
-                            eq(
-                                outbox.jobId,
-                                db
-                                    .select({ id: jobs.id })
-                                    .from(jobs)
-                                    .where(
-                                        and(
-                                            isJob,
-                                            eq(jobs.kind, OPML_IMPORT_JOB_KIND),
-                                            eq(
-                                                jobs.state,
-                                                constant('dead_lettered'),
-                                            ),
-                                            eq(jobs.lastErrorClass, staleLease),
-                                            eq(jobs.updatedAt, now),
-                                        ),
-                                    ),
-                            ),
-                        ),
-                    ),
-            ]);
-            const [failedJob, , , deadMessage] = results.map(changes);
-            if (failedJob > 1 || deadMessage > 1) {
-                return yield* invalid('opml.recoverStaleJobs');
-            }
-            if (failedJob === 1) recovered += 1;
-        }
-        return recovered;
+                ),
+            recountImport(input.importId, now),
+        ]);
     });
 
-    /**
-     * Repairs imports that stalled before `staleBefore`: a creation that
-     * never finished fails, and a sent message whose job never ran is
-     * sent again, or dead-lettered after MAX_OUTBOX_ATTEMPTS sends.
-     */
-    const recoverActiveImports = Effect.fn('opml.recoverActiveImports')(
-        function* (staleBefore: number, limit: number) {
+    /** Fails imports whose workflow never started them before `before`. */
+    const failUnstartedImports = Effect.fn('opml.failUnstartedImports')(
+        function* (before: number, limit: number) {
             const now = yield* Clock.currentTimeMillis;
-            const recoveryLimit = boundedLimit(limit, MAX_RECOVERY_BATCH);
-            const exhausted = 'queue_redrive_exhausted';
-            const lost = 'queue_delivery_lost';
-            const outOfAttempts = sql`${outbox.attemptCount} + 1 >= ${MAX_OUTBOX_ATTEMPTS}`;
-            // The messages the second statement dead-lettered or made
-            // pending again, found through outbox_messages_dead_lettered
-            // and outbox_messages_pending. Starting from jobs would read
-            // every job on each run.
-            const redriven = (
-                state: 'dead_lettered' | 'pending',
-                errorClass: string,
-            ) =>
-                and(
-                    eq(o.topic, OPML_IMPORT_TOPIC),
-                    eq(o.state, constant(state)),
-                    state === 'pending' ? eq(o.availableAt, now) : undefined,
-                    eq(o.updatedAt, now),
-                    eq(o.lastErrorClass, constant(errorClass)),
-                );
-            const redrivenJobIds = (
-                state: 'dead_lettered' | 'pending',
-                errorClass: string,
-            ) =>
-                db
-                    .select({ jobId: o.jobId })
-                    .from(o)
-                    .where(redriven(state, errorClass));
-            const redrivenJobs = (
-                state: 'dead_lettered' | 'pending',
-                errorClass: string,
-            ) =>
-                db
-                    .select({ id: j.id })
-                    .from(o)
-                    .innerJoin(j, eq(j.id, o.jobId))
-                    .where(
-                        and(
-                            redriven(state, errorClass),
-                            eq(j.kind, OPML_IMPORT_JOB_KIND),
-                            eq(j.state, constant(state)),
-                            eq(j.updatedAt, now),
-                            eq(j.lastErrorClass, constant(errorClass)),
-                        ),
-                    );
-            const [failedImports, , , , , requeuedJobs] = yield* batch([
+            const result = yield* query(
                 db
                     .update(imports)
                     .set({
                         state: 'failed',
                         completedAt: now,
-                        errorClass: 'incomplete_creation',
-                        errorMessage: 'Import creation did not complete',
+                        errorClass: 'not_started',
+                        errorMessage: 'Import did not start',
                         updatedAt: now,
                     })
                     .where(
                         inArray(
                             imports.id,
                             db
-                                .select({ id: p.id })
-                                .from(p)
+                                .select({ id: imports.id })
+                                .from(imports)
                                 .where(
                                     and(
-                                        eq(p.state, constant('pending')),
-                                        lte(p.updatedAt, staleBefore),
+                                        eq(imports.state, constant('pending')),
+                                        lt(imports.updatedAt, before),
                                     ),
                                 )
-                                .orderBy(p.updatedAt, p.id)
-                                .limit(recoveryLimit),
+                                .limit(limit),
                         ),
                     ),
-                db
-                    .update(outbox)
-                    .set({
-                        state: sql`CASE WHEN ${outOfAttempts} THEN 'dead_lettered' ELSE 'pending' END`,
-                        attemptCount: sql`${outbox.attemptCount} + 1`,
-                        sentAt: null,
-                        leaseOwner: null,
-                        leaseExpiresAt: null,
-                        availableAt: now,
-                        lastErrorClass: sql`CASE WHEN ${outOfAttempts} THEN ${constant(exhausted)} ELSE ${constant(lost)} END`,
-                        lastErrorMessage: DELIVERY_LOST,
-                        updatedAt: now,
-                    })
-                    .where(
-                        inArray(
-                            outbox.id,
-                            db
-                                .select({ id: o.id })
-                                .from(o)
-                                .innerJoin(j, eq(j.id, o.jobId))
-                                .innerJoin(i, eq(i.jobId, j.id))
-                                .innerJoin(p, eq(p.id, i.importId))
-                                .where(
-                                    and(
-                                        eq(o.topic, OPML_IMPORT_TOPIC),
-                                        eq(j.kind, OPML_IMPORT_JOB_KIND),
-                                        eq(p.state, constant('processing')),
-                                        isNull(i.completedAt),
-                                        isOneOf(j.state, [
-                                            'pending',
-                                            'queued',
-                                            'failed',
-                                        ]),
-                                        lte(j.updatedAt, staleBefore),
-                                        eq(o.state, constant('sent')),
-                                    ),
-                                )
-                                .orderBy(j.updatedAt, j.id)
-                                .limit(recoveryLimit),
-                        ),
-                    ),
-                db
-                    .update(jobs)
-                    .set({
-                        state: 'dead_lettered',
-                        completedAt: now,
-                        leaseOwner: null,
-                        leaseExpiresAt: null,
-                        lastErrorClass: exhausted,
-                        lastErrorMessage: DELIVERY_LOST,
-                        updatedAt: now,
-                    })
-                    .where(
-                        and(
-                            inArray(
-                                jobs.id,
-                                redrivenJobIds('dead_lettered', exhausted),
-                            ),
-                            eq(jobs.kind, OPML_IMPORT_JOB_KIND),
-                            isNoneOf(jobs.state, TERMINAL_JOB_STATES),
-                        ),
-                    ),
-                db
-                    .update(items)
-                    .set({
-                        state: 'failed',
-                        completedAt: now,
-                        errorClass: exhausted,
-                        errorMessage: DELIVERY_LOST,
-                        updatedAt: now,
-                    })
-                    .where(
-                        and(
-                            isNull(items.completedAt),
-                            inArray(
-                                items.jobId,
-                                redrivenJobs('dead_lettered', exhausted),
-                            ),
-                        ),
-                    ),
-                recountImports(
-                    inArray(
-                        imports.id,
-                        db
-                            .selectDistinct({ importId: i.importId })
-                            .from(i)
-                            .where(
-                                inArray(
-                                    i.jobId,
-                                    redrivenJobs('dead_lettered', exhausted),
-                                ),
-                            ),
-                    ),
-                    now,
-                ),
-                db
-                    .update(jobs)
-                    .set({
-                        state: 'pending',
-                        availableAt: now,
-                        completedAt: null,
-                        lastErrorClass: lost,
-                        lastErrorMessage: DELIVERY_LOST,
-                        updatedAt: now,
-                    })
-                    .where(
-                        and(
-                            inArray(jobs.id, redrivenJobIds('pending', lost)),
-                            eq(jobs.kind, OPML_IMPORT_JOB_KIND),
-                            isOneOf(jobs.state, [
-                                'pending',
-                                'queued',
-                                'failed',
-                            ]),
-                        ),
-                    ),
-                db
-                    .update(items)
-                    .set({
-                        state: 'pending',
-                        completedAt: null,
-                        errorClass: lost,
-                        errorMessage: DELIVERY_LOST,
-                        updatedAt: now,
-                    })
-                    .where(
-                        and(
-                            isNull(items.completedAt),
-                            inArray(items.jobId, redrivenJobs('pending', lost)),
-                        ),
-                    ),
-            ]);
-            return {
-                imports: changes(failedImports),
-                jobs: changes(requeuedJobs),
-            };
+            );
+            return changes(result);
         },
     );
 
@@ -1748,14 +898,13 @@ const make = Effect.gen(function* () {
                     ),
             ),
 
-        leaseOutbox,
-        markDispatchedBatch,
-        releaseOutboxBatch,
-        claimJob,
+        failImport,
+        startImport,
+        startItem,
         completeItem,
         recordFailure,
-        recoverStaleJobs,
-        recoverActiveImports,
+        giveUpItem,
+        failUnstartedImports,
     };
 });
 

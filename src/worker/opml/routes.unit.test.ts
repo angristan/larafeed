@@ -76,7 +76,7 @@ const opmlApp = (input: {
 }) => {
     const app = new Hono<{ Bindings: Env }>();
     const opml = Opml.make({
-        sendBatch: async () => undefined,
+        startWorkflow: async () => undefined,
         discoverFeed: () => Effect.die('unexpected discovery'),
         rateLimiter: {
             limit: input.limit ?? (async () => ({ success: true })),
@@ -153,18 +153,10 @@ describe('OPML routes', () => {
         const authenticateSession = vi.fn(() => Effect.succeed(session));
         const authorizeMutation = vi.fn(() => Effect.succeed(undefined));
         const createImport = vi.fn(() => Effect.succeed(response));
-        const dispatchOutbox = vi.fn(() =>
-            Effect.succeed({
-                leased: 1,
-                sent: 1,
-                released: 0,
-                ambiguous: 0,
-            }),
-        );
         const limit = vi.fn(() => Promise.resolve({ success: true }));
         const app = opmlApp({
             auth: { authenticateSession, authorizeMutation },
-            opml: { createImport, dispatchOutbox },
+            opml: { createImport },
             limit,
         });
 
@@ -197,7 +189,6 @@ describe('OPML routes', () => {
             expect.stringContaining('<opml>'),
             'feeds.opml',
         );
-        expect(dispatchOutbox).toHaveBeenCalledWith(200, response.id);
     });
 
     it('exports with the legacy feeds.opml filename', async () => {

@@ -15,8 +15,12 @@ export class OpmlFeatureDisabled extends Schema.TaggedError<OpmlFeatureDisabled>
     {},
 ) {}
 
-/** Another consumer took over the item's job lease. */
-export class OpmlLeaseLostError extends Schema.TaggedError<OpmlLeaseLostError>()(
-    'OpmlLeaseLostError',
-    { operationId: Schema.String },
-) {}
+/** An item failed in a way a later attempt may fix. */
+export class OpmlItemRetryable extends Schema.TaggedError<OpmlItemRetryable>()(
+    'OpmlItemRetryable',
+    { errorClass: Schema.String, reason: Schema.String },
+) {
+    override get message() {
+        return `${this.errorClass}: ${this.reason}`;
+    }
+}

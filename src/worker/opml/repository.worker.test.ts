@@ -3,12 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { d1 } from '../test/d1';
 import { atTime, buildService } from '../test/services';
-import { OpmlRepository } from './repository';
-import {
-    MAX_OUTBOX_ATTEMPTS,
-    OPML_IMPORT_JOB_KIND,
-    OPML_IMPORT_TOPIC,
-} from './types';
+import { OpmlRepository, type StartedItem } from './repository';
 
 const repository = buildService(OpmlRepository.make);
 const run = <A>(effect: Effect.Effect<A, unknown>) => Effect.runPromise(effect);
@@ -41,18 +36,93 @@ const scalar = (sql: string, bindings: readonly unknown[] = []) =>
 const first = <T>(sql: string, bindings: readonly unknown[] = []) =>
     run(d1.first<T>({ sql, bindings }));
 
-const discovery = (historyId: number, completedAt: number) => ({
-    historyId,
-    etag: '"opml-etag"',
-    lastModified: 'Sat, 18 Jul 2026 10:00:00 GMT',
-    httpStatus: 200,
-    durationMs: 25,
-    entries: [],
-    nextRefreshAt: completedAt + 15 * 60_000,
+/** Creates a started import of one feed per URL, items numbered from `id`. */
+const startedImport = async (input: {
+    readonly id: number;
+    readonly userId: number;
+    readonly now: number;
+    readonly feedUrls: readonly string[];
+    readonly maxAttempts?: number;
+}) => {
+    await at(
+        input.now,
+        repository.createImport({
+            id: input.id,
+            userId: input.userId,
+            filename: 'subscriptions.opml',
+            maxAttempts: input.maxAttempts ?? 3,
+            items: input.feedUrls.map((feedUrl, position) => ({
+                id: input.id + position + 1,
+                position,
+                title: `Feed ${position}`,
+                customTitle: position === 0 ? 'My Example' : null,
+                feedUrl,
+                normalizedFeedUrl: feedUrl,
+                siteUrl: null,
+                categoryPath: ['Tech', 'Web'],
+            })),
+        }),
+    );
+    return at(input.now, repository.startImport(input.id));
+};
+
+const startItem = async (itemId: number, now: number) => {
+    const item = await at(now, repository.startItem(itemId));
+    if (item === null) throw new Error(`Expected item ${itemId} to start`);
+    return item;
+};
+
+const complete = (
+    item: StartedItem,
+    ids: { readonly categoryId: number; readonly historyId: number },
+    completedAt: number,
+    entries: readonly unknown[] = [],
+) =>
+    run(
+        repository.completeItem({
+            item,
+            ...ids,
+            etag: '"opml-etag"',
+            lastModified: 'Sat, 18 Jul 2026 10:00:00 GMT',
+            httpStatus: 200,
+            durationMs: 25,
+            entries: entries as never,
+            nextRefreshAt: completedAt + 15 * 60_000,
+            feedUrl: item.normalizedFeedUrl,
+            feedName: 'Example feed',
+            categoryName: 'Tech / Web',
+            siteUrl: 'https://opml-workerd.example.test/',
+            faviconUrl: 'https://opml-workerd.example.test/favicon.ico',
+            completedAt,
+        }),
+    );
+
+const entry = (now: number) => ({
+    deduplicationKey: handle(91),
+    sourceId: 'opml-entry',
+    title: 'Initial OPML post',
+    url: 'https://opml-workerd.example.test/post',
+    author: 'Author',
+    publishedAt: now,
+    sourceUpdatedAt: now,
+    updateMask: {
+        title: true,
+        url: true,
+        author: true,
+        publishedAt: true,
+        sourceUpdatedAt: true,
+        content: true,
+    },
+    content: {
+        type: 'stored' as const,
+        html: '<p>Initial OPML content</p>',
+        hash: handle(92),
+    },
+    filteredUserIds: [],
 });
 
 describe('OPML D1 repository', () => {
-    it('creates one command per feed and completes exact progress atomically', async () => {
+    it('subscribes the user and stores the first refresh in one batch', async () => {
         const now = 2_200_000_000_000;
         const userId = 710_001;
         const importId = 711_001;
@@ -67,10 +137,7 @@ describe('OPML D1 repository', () => {
                 maxAttempts: 3,
                 items: [
                     {
-                        id: 712_001,
-                        jobId: 713_001,
-                        outboxId: 714_001,
-                        operationId: 'opml-workerd-operation',
+                        id: importId + 1,
                         position: 0,
                         title: 'Example feed',
                         customTitle: 'My Example',
@@ -83,154 +150,54 @@ describe('OPML D1 repository', () => {
                 ],
             }),
         );
+        expect(created).toMatchObject({ state: 'pending', totalItems: 1 });
+        await expect(
+            at(now, repository.startImport(importId)),
+        ).resolves.toEqual([importId + 1]);
+        await expect(
+            run(repository.getImport(userId, importId)),
+        ).resolves.toMatchObject({ state: 'processing', startedAt: now });
 
-        expect(created).toMatchObject({
-            id: importId,
-            state: 'processing',
-            totalItems: 1,
-            succeededItems: 0,
+        const item = await startItem(importId + 1, now);
+        expect(item).toMatchObject({
+            importId,
+            userId,
+            attemptCount: 1,
+            customTitle: 'My Example',
+            categoryPath: ['Tech', 'Web'],
         });
         await expect(
-            first<{
-                kind: string;
-                topic: string;
-                payload_json: string;
-            }>(
-                `SELECT j.kind, o.topic, o.payload_json FROM jobs j
-                 JOIN outbox_messages o ON o.job_id = j.id
-                 WHERE j.operation_id = ?`,
-                ['opml-workerd-operation'],
-            ),
-        ).resolves.toEqual({
-            kind: OPML_IMPORT_JOB_KIND,
-            topic: OPML_IMPORT_TOPIC,
-            payload_json: '{"operationId":"opml-workerd-operation"}',
-        });
-
-        const leased = await at(
-            now,
-            repository.leaseOutbox({
-                owner: 'dispatcher',
-                leaseMs: 10_000,
-                limit: 10,
-            }),
-        );
-        expect(leased).toHaveLength(1);
-        const leasedMessage = leased[0];
-        if (leasedMessage === undefined) throw new Error('Expected lease');
-        await run(repository.markDispatchedBatch([leasedMessage], now));
-        const claimed = await at(
-            now,
-            repository.claimJob({
-                operationId: 'opml-workerd-operation',
-                owner: 'consumer',
-                leaseMs: 10_000,
-            }),
-        );
-        if (claimed.type !== 'claimed') {
-            throw new Error(`Expected claim, received ${claimed.type}`);
-        }
-
-        await expect(
-            run(
-                repository.completeItem({
-                    claim: claimed.claim,
-                    categoryId: 716_001,
-                    ...discovery(717_001, now + 1),
-                    entries: [
-                        {
-                            deduplicationKey: handle(91),
-                            sourceId: 'opml-entry',
-                            title: 'Initial OPML post',
-                            url: 'https://opml-workerd.example.test/post',
-                            author: 'Author',
-                            publishedAt: now,
-                            sourceUpdatedAt: now,
-                            updateMask: {
-                                title: true,
-                                url: true,
-                                author: true,
-                                publishedAt: true,
-                                sourceUpdatedAt: true,
-                                content: true,
-                            },
-                            content: {
-                                type: 'stored' as const,
-                                html: '<p>Initial OPML content</p>',
-                                hash: handle(92),
-                            },
-                            filteredUserIds: [],
-                        },
-                    ],
-                    feedUrl: 'https://opml-workerd.example.test/feed.xml',
-                    feedName: 'Example feed',
-                    categoryName: 'Tech / Web',
-                    siteUrl: 'https://opml-workerd.example.test/',
-                    faviconUrl: 'https://opml-workerd.example.test/favicon.ico',
-                    completedAt: now + 1,
-                }),
+            complete(
+                item,
+                { categoryId: 716_001, historyId: 717_001 },
+                now + 1,
+                [entry(now)],
             ),
         ).resolves.toEqual({ state: 'succeeded' });
 
         const feedId = await scalar(
             'SELECT id AS value FROM feeds WHERE feed_url = ?',
-            ['https://opml-workerd.example.test/feed.xml'],
+            [item.normalizedFeedUrl],
         );
-        if (feedId === null) throw new Error('Expected created feed');
         expect(feedId).toBe(1);
-        await expect(
-            scalar(
-                'SELECT next_id AS value FROM feed_id_sequence WHERE singleton = 1',
-            ),
-        ).resolves.toBe(2);
-        await expect(
-            first<{
-                readonly favicon_url: string | null;
-                readonly feed_favicon_url: string | null;
-            }>(
-                `SELECT favicon_url, feed_favicon_url
-                 FROM feeds WHERE id = ?`,
-                [feedId],
-            ),
-        ).resolves.toEqual({
-            favicon_url: 'https://opml-workerd.example.test/favicon.ico',
-            feed_favicon_url: 'https://opml-workerd.example.test/favicon.ico',
-        });
-
         await expect(
             run(repository.getImport(userId, importId)),
         ).resolves.toMatchObject({
             state: 'completed',
-            totalItems: 1,
             succeededItems: 1,
-            failedItems: 0,
-            skippedItems: 0,
             completedAt: now + 1,
         });
         await expect(
-            scalar(
-                `SELECT COUNT(*) AS value FROM feed_subscriptions
-                 WHERE user_id = ? AND feed_id = ?`,
-                [userId, feedId],
-            ),
-        ).resolves.toBe(1);
-        await expect(
-            first<{ custom_feed_name: string | null }>(
+            first(
                 `SELECT custom_feed_name FROM feed_subscriptions
                  WHERE user_id = ? AND feed_id = ?`,
                 [userId, feedId],
             ),
         ).resolves.toEqual({ custom_feed_name: 'My Example' });
         await expect(
-            first<{
-                title: string;
-                content_html: string;
-                history_entries: number;
-                history_job_id: number | null;
-            }>(
+            first(
                 `SELECT e.title, content.content_html,
-                    history.entries_created AS history_entries,
-                    history.job_id AS history_job_id
+                    history.entries_created AS history_entries
                  FROM entries e
                  JOIN entry_contents content ON content.entry_id = e.id
                  JOIN feed_refreshes history ON history.feed_id = e.feed_id
@@ -241,737 +208,233 @@ describe('OPML D1 repository', () => {
             title: 'Initial OPML post',
             content_html: '<p>Initial OPML content</p>',
             history_entries: 1,
-            history_job_id: null,
         });
         await expect(
-            first<{ jobs: number; outbox: number }>(
-                `SELECT
-                    (SELECT COUNT(*) FROM jobs) AS jobs,
+            first(
+                `SELECT (SELECT COUNT(*) FROM jobs) AS jobs,
                     (SELECT COUNT(*) FROM outbox_messages) AS outbox`,
             ),
-        ).resolves.toEqual({ jobs: 1, outbox: 1 });
+        ).resolves.toEqual({ jobs: 0, outbox: 0 });
+        // A replayed step finds the item done and changes nothing.
         await expect(
-            at(
-                now + 2,
-                repository.claimJob({
-                    operationId: 'opml-workerd-operation',
-                    owner: 'duplicate',
-                    leaseMs: 10_000,
-                }),
-            ),
-        ).resolves.toEqual({ type: 'completed', state: 'succeeded' });
+            at(now + 2, repository.startItem(importId + 1)),
+        ).resolves.toBeNull();
     });
 
-    it('leases one import and marks its outbox batch atomically', async () => {
-        const now = 2_200_000_250_000;
-        const userId = 728_001;
-        const importId = 728_100;
+    it('ignores an attempt that finishes after the workflow gave up', async () => {
+        const now = 2_200_000_100_000;
+        const userId = 720_001;
+        const importId = 721_000;
         await insertUser(userId, now);
-
-        const item = (
-            position: number,
-            idBase: number,
-            operationId: string,
-        ) => ({
-            id: idBase,
-            jobId: idBase + 1,
-            outboxId: idBase + 2,
-            operationId,
-            position,
-            title: `Feed ${position}`,
-            customTitle: null,
-            feedUrl: `https://opml-batch-${position}.example.test/rss`,
-            normalizedFeedUrl: `https://opml-batch-${position}.example.test/rss`,
-            siteUrl: null,
-            categoryPath: [],
+        const [itemId] = await startedImport({
+            id: importId,
+            userId,
+            now,
+            feedUrls: ['https://late.example.test/rss'],
         });
-        await at(
-            now,
-            repository.createImport({
-                id: importId,
-                userId,
-                filename: null,
-                maxAttempts: 3,
-                items: [
-                    item(0, 728_110, 'opml-batch-0'),
-                    item(1, 728_120, 'opml-batch-1'),
-                ],
-            }),
-        );
-        await at(
-            now,
-            repository.createImport({
-                id: 728_200,
-                userId,
-                filename: null,
-                maxAttempts: 3,
-                items: [item(0, 728_210, 'opml-other-import')],
-            }),
-        );
+        const item = await startItem(itemId ?? 0, now);
 
-        const leased = await at(
-            now,
-            repository.leaseOutbox({
-                owner: 'batch-dispatcher',
-                leaseMs: 10_000,
-                limit: 10,
-                importId,
-            }),
-        );
-        expect(leased.map((message) => message.operationId)).toEqual([
-            'opml-batch-0',
-            'opml-batch-1',
-        ]);
-        await run(repository.markDispatchedBatch(leased, now));
-
-        await expect(
-            scalar(
-                `SELECT COUNT(*) AS value FROM jobs
-                 WHERE operation_id IN ('opml-batch-0', 'opml-batch-1')
-                    AND state = 'queued'`,
-            ),
-        ).resolves.toBe(2);
-        await expect(
-            scalar(
-                `SELECT COUNT(*) AS value FROM outbox_messages o
-                 JOIN jobs j ON j.id = o.job_id
-                 WHERE j.operation_id IN ('opml-batch-0', 'opml-batch-1')
-                    AND o.state = 'sent'`,
-            ),
-        ).resolves.toBe(2);
-        await expect(
-            first<{ job_state: string; outbox_state: string }>(
-                `SELECT j.state AS job_state, o.state AS outbox_state
-                 FROM jobs j JOIN outbox_messages o ON o.job_id = j.id
-                 WHERE j.operation_id = 'opml-other-import'`,
-            ),
-        ).resolves.toEqual({ job_state: 'pending', outbox_state: 'pending' });
-
-        const failedBatch = await at(
-            now,
-            repository.leaseOutbox({
-                owner: 'failed-batch-dispatcher',
-                leaseMs: 10_000,
-                limit: 10,
-                importId: 728_200,
-            }),
-        );
-        await run(
-            repository.releaseOutboxBatch({
-                messages: failedBatch,
-                now,
-                availableAt: now + 30_000,
-                errorClass: 'queue_error',
-                errorMessage: 'Queue batch failed',
-            }),
-        );
-        await expect(
-            first<{ state: string; attempt_count: number }>(
-                `SELECT o.state, o.attempt_count FROM outbox_messages o
-                 JOIN jobs j ON j.id = o.job_id
-                 WHERE j.operation_id = 'opml-other-import'`,
-            ),
-        ).resolves.toEqual({ state: 'pending', attempt_count: 1 });
-        const retryBatch = await at(
-            now + 30_000,
-            repository.leaseOutbox({
-                owner: 'retry-batch-dispatcher',
-                leaseMs: 10_000,
-                limit: 10,
-                importId: 728_200,
-            }),
-        );
-        await run(repository.markDispatchedBatch(retryBatch, now + 30_000));
-    });
-
-    it('creates no duplicate refresh work for retried items or shared feeds', async () => {
-        const now = 2_200_000_500_000;
-        const firstUserId = 719_001;
-        const secondUserId = 719_002;
-        const sharedFeedUrl = 'https://opml-shared.example.test/feed.xml';
-        await insertUser(firstUserId, now);
-        await insertUser(secondUserId, now);
-
-        await at(
-            now,
-            repository.createImport({
-                id: 719_101,
-                userId: firstUserId,
-                filename: null,
-                maxAttempts: 3,
-                items: [
-                    {
-                        id: 719_102,
-                        jobId: 719_103,
-                        outboxId: 719_104,
-                        operationId: 'opml-retried-shared-first',
-                        position: 0,
-                        title: 'Original shared feed',
-                        customTitle: null,
-                        feedUrl: sharedFeedUrl,
-                        normalizedFeedUrl: sharedFeedUrl,
-                        siteUrl: null,
-                        categoryPath: [],
-                    },
-                ],
-            }),
-        );
-        const firstAttempt = await at(
-            now,
-            repository.claimJob({
-                operationId: 'opml-retried-shared-first',
-                owner: 'first-attempt',
-                leaseMs: 10_000,
-            }),
-        );
-        if (firstAttempt.type !== 'claimed') throw new Error('Expected claim');
+        // The step timed out, but its attempt kept running.
         await at(
             now + 1,
-            repository.recordFailure({
-                claim: firstAttempt.claim,
-                retryable: true,
-                retryAt: now + 2,
-                errorClass: 'temporary_failure',
-                errorMessage: 'retry me',
+            repository.giveUpItem({
+                importId,
+                itemId: item.itemId,
+                errorClass: 'Error',
             }),
         );
-        const retried = await at(
-            now + 2,
-            repository.claimJob({
-                operationId: 'opml-retried-shared-first',
-                owner: 'retried-attempt',
-                leaseMs: 10_000,
-            }),
-        );
-        if (retried.type !== 'claimed') throw new Error('Expected retry claim');
-        await run(
-            repository.completeItem({
-                claim: retried.claim,
-                categoryId: 719_502,
-                ...discovery(719_503, now + 3),
-                feedUrl: sharedFeedUrl,
-                feedName: 'Canonical shared feed',
-                categoryName: 'Uncategorized',
-                siteUrl: null,
-                faviconUrl: null,
-                completedAt: now + 3,
-            }),
-        );
-
-        const sharedFeedId = await scalar(
-            'SELECT id AS value FROM feeds WHERE feed_url = ?',
-            [sharedFeedUrl],
-        );
-        if (sharedFeedId === null) throw new Error('Expected shared feed');
-
-        await at(
-            now + 4,
-            repository.createImport({
-                id: 719_201,
-                userId: secondUserId,
-                filename: null,
-                maxAttempts: 3,
-                items: [
-                    {
-                        id: 719_202,
-                        jobId: 719_203,
-                        outboxId: 719_204,
-                        operationId: 'opml-retried-shared-second',
-                        position: 0,
-                        title: 'Ignored fallback',
-                        customTitle: 'Second user title',
-                        feedUrl: sharedFeedUrl,
-                        normalizedFeedUrl: sharedFeedUrl,
-                        siteUrl: null,
-                        categoryPath: [],
-                    },
-                ],
-            }),
-        );
-        const sharedClaim = await at(
-            now + 4,
-            repository.claimJob({
-                operationId: 'opml-retried-shared-second',
-                owner: 'shared-attempt',
-                leaseMs: 10_000,
-            }),
-        );
-        if (sharedClaim.type !== 'claimed') throw new Error('Expected claim');
         await expect(
-            run(
-                repository.completeItem({
-                    claim: sharedClaim.claim,
-                    categoryId: 719_602,
-                    ...discovery(719_603, now + 5),
-                    feedUrl: sharedFeedUrl,
-                    feedName: 'Replacement canonical title',
-                    categoryName: 'Uncategorized',
-                    siteUrl: null,
-                    faviconUrl: null,
-                    completedAt: now + 5,
-                }),
+            complete(
+                item,
+                { categoryId: 722_001, historyId: 723_001 },
+                now + 2,
             ),
-        ).resolves.toEqual({ state: 'succeeded' });
+        ).resolves.toBeNull();
 
         await expect(
-            scalar(
-                `SELECT COUNT(*) AS value FROM feed_refreshes
-                 WHERE feed_id = ? AND job_id IS NULL`,
-                [sharedFeedId],
-            ),
-        ).resolves.toBe(1);
-        await expect(
-            first<{ jobs: number; outbox: number }>(
+            first(
                 `SELECT
-                    (SELECT COUNT(*) FROM jobs
-                        WHERE kind <> ?) AS jobs,
-                    (SELECT COUNT(*) FROM outbox_messages
-                        WHERE topic <> ?) AS outbox`,
-                [OPML_IMPORT_JOB_KIND, OPML_IMPORT_TOPIC],
+                    (SELECT COUNT(*) FROM feed_subscriptions WHERE user_id = ?) AS subscriptions,
+                    (SELECT COUNT(*) FROM feeds WHERE feed_url = ?) AS feeds`,
+                [userId, 'https://late.example.test/rss'],
             ),
-        ).resolves.toEqual({ jobs: 0, outbox: 0 });
+        ).resolves.toEqual({ subscriptions: 0, feeds: 0 });
         await expect(
-            run(repository.exportSubscriptions(secondUserId)),
-        ).resolves.toEqual([
-            {
-                category: 'Uncategorized',
-                canonicalTitle: 'Canonical shared feed',
-                customTitle: 'Second user title',
-                feedUrl: sharedFeedUrl,
-                siteUrl: null,
-            },
-        ]);
-        await expect(
-            at(
-                now + 6,
-                repository.claimJob({
-                    operationId: 'opml-retried-shared-first',
-                    owner: 'duplicate-delivery',
-                    leaseMs: 10_000,
-                }),
-            ),
-        ).resolves.toEqual({ type: 'completed', state: 'succeeded' });
+            run(repository.getImport(userId, importId)),
+        ).resolves.toMatchObject({ state: 'completed', failedItems: 1 });
     });
 
-    it('bootstraps an empty canonical feed and skips a populated feed', async () => {
-        const now = 2_200_000_750_000;
-        const feedUrl = 'https://opml-existing-empty.example.test/feed.xml';
-        const emptyFeedId = 727_010;
-        const firstUserId = 727_001;
-        const secondUserId = 727_002;
-        const selectedUrl =
-            'https://opml-existing-empty.example.test/selected.png';
-        const advertisedUrl =
-            'https://opml-existing-empty.example.test/advertised.png';
-        const assetHash = '7'.repeat(64);
-        await insertUser(firstUserId, now);
-        await insertUser(secondUserId, now);
-        await run(
-            d1.run({
-                sql: `INSERT INTO feeds (
-                        id, name, feed_url, site_url, feed_favicon_url,
-                        favicon_url, favicon_asset_hash, favicon_is_dark,
-                        favicon_updated_at, next_refresh_at, created_at, updated_at
-                    ) VALUES (?, 'Existing canonical feed', ?, ?, ?, ?, ?, 1,
-                        ?, ?, ?, ?)`,
-                bindings: [
-                    emptyFeedId,
-                    feedUrl,
-                    'https://opml-existing-empty.example.test/old-site',
-                    'https://opml-existing-empty.example.test/old-icon.png',
-                    selectedUrl,
-                    assetHash,
-                    now,
-                    now,
-                    now,
-                    now,
-                ],
-            }),
-        );
-
-        const importExistingFeed = async (
-            userId: number,
-            importId: number,
-            operationId: string,
-            idBase: number,
-            completedAt: number,
-        ) => {
-            await at(
-                completedAt - 1,
-                repository.createImport({
-                    id: importId,
-                    userId,
-                    filename: null,
-                    maxAttempts: 3,
-                    items: [
-                        {
-                            id: idBase,
-                            jobId: idBase + 1,
-                            outboxId: idBase + 2,
-                            operationId,
-                            position: 0,
-                            title: 'Fallback title',
-                            customTitle: null,
-                            feedUrl,
-                            normalizedFeedUrl: feedUrl,
-                            siteUrl: null,
-                            categoryPath: [],
-                        },
-                    ],
-                }),
-            );
-            const claim = await at(
-                completedAt - 1,
-                repository.claimJob({
-                    operationId,
-                    owner: `${operationId}-owner`,
-                    leaseMs: 10_000,
-                }),
-            );
-            if (claim.type !== 'claimed') throw new Error('Expected claim');
-            return run(
-                repository.completeItem({
-                    claim: claim.claim,
-                    categoryId: idBase + 4,
-                    ...discovery(idBase + 5, completedAt),
-                    feedUrl,
-                    feedName: 'Replacement title',
-                    categoryName: 'Uncategorized',
-                    siteUrl: 'https://opml-existing-empty.example.test/',
-                    faviconUrl: advertisedUrl,
-                    completedAt,
-                }),
-            );
-        };
-
-        await expect(
-            importExistingFeed(
-                firstUserId,
-                727_100,
-                'opml-existing-empty',
-                727_110,
-                now + 1,
-            ),
-        ).resolves.toEqual({ state: 'succeeded' });
-        await expect(
-            scalar(
-                `SELECT COUNT(*) AS value FROM feed_refreshes
-                 WHERE feed_id = ? AND job_id IS NULL`,
-                [emptyFeedId],
-            ),
-        ).resolves.toBe(1);
-        await expect(
-            first<{
-                readonly site_url: string | null;
-                readonly feed_favicon_url: string | null;
-                readonly favicon_url: string | null;
-                readonly favicon_asset_hash: string | null;
-                readonly favicon_is_dark: number | null;
-                readonly favicon_updated_at: number | null;
-            }>(
-                `SELECT site_url, feed_favicon_url, favicon_url,
-                    favicon_asset_hash, favicon_is_dark, favicon_updated_at
-                 FROM feeds WHERE id = ?`,
-                [emptyFeedId],
-            ),
-        ).resolves.toEqual({
-            site_url: 'https://opml-existing-empty.example.test/',
-            feed_favicon_url: advertisedUrl,
-            favicon_url: selectedUrl,
-            favicon_asset_hash: assetHash,
-            favicon_is_dark: 1,
-            favicon_updated_at: null,
-        });
-
-        await expect(
-            importExistingFeed(
-                secondUserId,
-                727_200,
-                'opml-existing-populated',
-                727_210,
-                now + 3,
-            ),
-        ).resolves.toEqual({ state: 'succeeded' });
-        await expect(
-            scalar(
-                `SELECT COUNT(*) AS value FROM feed_refreshes
-                 WHERE feed_id = ? AND job_id IS NULL`,
-                [emptyFeedId],
-            ),
-        ).resolves.toBe(1);
-    });
-
-    it('never leases another topic and hides imports from other users', async () => {
-        const now = 2_200_001_000_000;
-        const userId = 720_001;
-        const otherUserId = 720_002;
+    it('skips a feed the user already follows without a second refresh', async () => {
+        const now = 2_200_000_200_000;
+        const userId = 730_001;
+        const feedUrl = 'https://shared.example.test/rss';
         await insertUser(userId, now);
-        await insertUser(otherUserId, now);
-        await at(
+
+        const [firstItem] = await startedImport({
+            id: 731_000,
+            userId,
             now,
-            repository.createImport({
-                id: 721_001,
-                userId,
-                filename: null,
-                maxAttempts: 2,
-                items: [
-                    {
-                        id: 722_001,
-                        jobId: 723_001,
-                        outboxId: 724_001,
-                        operationId: 'opml-filtered-operation',
-                        position: 0,
-                        title: null,
-                        customTitle: null,
-                        feedUrl: 'https://filtered.example.test/rss',
-                        normalizedFeedUrl: 'https://filtered.example.test/rss',
-                        siteUrl: null,
-                        categoryPath: [],
-                    },
-                ],
-            }),
-        );
-        await run(
-            d1.batch([
-                {
-                    sql: `INSERT INTO jobs (id, operation_id, kind, state, payload_json,
-                            max_attempts, available_at, created_at, updated_at)
-                        VALUES (?, ?, 'other_kind', 'pending', '{}', 2, ?, ?, ?)`,
-                    bindings: [725_001, 'other-operation', now, now, now],
-                },
-                {
-                    sql: `INSERT INTO outbox_messages (id, job_id, topic, payload_json,
-                            state, available_at, created_at, updated_at)
-                        VALUES (?, ?, 'other_topic', ?, 'pending', ?, ?, ?)`,
-                    bindings: [
-                        726_001,
-                        725_001,
-                        '{"operationId":"other-operation"}',
-                        now,
-                        now,
-                        now,
-                    ],
-                },
-            ]),
+            feedUrls: [feedUrl],
+        });
+        await complete(
+            await startItem(firstItem ?? 0, now),
+            { categoryId: 732_001, historyId: 733_001 },
+            now,
+            [entry(now)],
         );
 
-        await run(
-            d1.run({
-                sql: `UPDATE opml_imports SET state = 'pending' WHERE id = ?`,
-                bindings: [721_001],
-            }),
-        );
+        const [secondItem] = await startedImport({
+            id: 734_000,
+            userId,
+            now: now + 1,
+            feedUrls: [feedUrl],
+        });
+        await expect(
+            complete(
+                await startItem(secondItem ?? 0, now + 1),
+                { categoryId: 732_002, historyId: 733_002 },
+                now + 1,
+                [entry(now)],
+            ),
+        ).resolves.toEqual({ state: 'skipped' });
+        await expect(
+            run(repository.getImport(userId, 734_000)),
+        ).resolves.toMatchObject({ state: 'completed', skippedItems: 1 });
+        await expect(
+            first(
+                `SELECT (SELECT COUNT(*) FROM feed_refreshes WHERE feed_id = f.id) AS refreshes,
+                    (SELECT COUNT(*) FROM entries WHERE feed_id = f.id) AS entries
+                 FROM feeds f WHERE f.feed_url = ?`,
+                [feedUrl],
+            ),
+        ).resolves.toEqual({ refreshes: 1, entries: 1 });
+    });
+
+    it('keeps a retried item open until a terminal failure completes it', async () => {
+        const now = 2_200_000_300_000;
+        const userId = 740_001;
+        const importId = 741_000;
+        await insertUser(userId, now);
+        const [failing, other] = await startedImport({
+            id: importId,
+            userId,
+            now,
+            maxAttempts: 2,
+            feedUrls: [
+                'https://flaky.example.test/rss',
+                'https://other.example.test/rss',
+            ],
+        });
+        const itemId = failing ?? 0;
+
         await expect(
             at(
                 now,
-                repository.leaseOutbox({
-                    owner: 'incomplete-dispatcher',
-                    leaseMs: 1_000,
-                    limit: 10,
+                repository.recordFailure({
+                    item: await startItem(itemId, now),
+                    terminal: false,
+                    errorClass: 'FeedNetworkError',
+                    errorMessage: 'connection reset',
                 }),
             ),
-        ).resolves.toEqual([]);
-        await run(
-            d1.run({
-                sql: `UPDATE opml_imports SET state = 'processing' WHERE id = ?`,
-                bindings: [721_001],
-            }),
-        );
-
-        const leased = await at(
-            now,
-            repository.leaseOutbox({
-                owner: 'filtered-dispatcher',
-                leaseMs: 1_000,
-                limit: 10,
-            }),
-        );
-        expect(leased.map((message) => message.operationId)).toEqual([
-            'opml-filtered-operation',
-        ]);
+        ).resolves.toBe(true);
         await expect(
-            run(repository.getImport(otherUserId, 721_001)),
-        ).resolves.toBeNull();
-        await expect(
-            first<{ state: string }>(
-                'SELECT state FROM outbox_messages WHERE id = ?',
-                [726_001],
-            ),
-        ).resolves.toEqual({ state: 'pending' });
-    });
-
-    it('bounds lost Queue delivery recovery in durable D1 state', async () => {
-        const now = 100_000_000;
-        const userId = 740_001;
-        const importId = 740_101;
-        const operationId = 'opml-lost-delivery';
-        await insertUser(userId, now);
-        await at(
-            now,
-            repository.createImport({
-                id: importId,
-                userId,
-                filename: null,
-                maxAttempts: 3,
-                items: [
-                    {
-                        id: 740_201,
-                        jobId: 740_301,
-                        outboxId: 740_401,
-                        operationId,
-                        position: 0,
-                        title: null,
-                        customTitle: null,
-                        feedUrl: 'https://lost-delivery.example.test/rss',
-                        normalizedFeedUrl:
-                            'https://lost-delivery.example.test/rss',
-                        siteUrl: null,
-                        categoryPath: [],
-                    },
-                ],
-            }),
-        );
-
-        for (let attempt = 1; attempt <= MAX_OUTBOX_ATTEMPTS; attempt += 1) {
-            const dispatchedAt = now + attempt * 10_000;
-            const [message] = await at(
-                dispatchedAt,
-                repository.leaseOutbox({
-                    owner: `lost-delivery-${attempt}`,
-                    leaseMs: 1_000,
-                    limit: 1,
-                }),
-            );
-            if (message === undefined) throw new Error('Expected outbox lease');
-            await run(repository.markDispatchedBatch([message], dispatchedAt));
-            const recovered = await at(
-                dispatchedAt + 1,
-                repository.recoverActiveImports(dispatchedAt, 1),
-            );
-            expect(recovered, `recovery attempt ${attempt}`).toEqual({
-                imports: 0,
-                jobs: attempt === MAX_OUTBOX_ATTEMPTS ? 0 : 1,
-            });
-            if (attempt < MAX_OUTBOX_ATTEMPTS) {
-                await expect(
-                    first(
-                        `SELECT i.state, i.error_class, j.state AS job_state
-                         FROM opml_import_items i JOIN jobs j ON j.id = i.job_id
-                         WHERE i.operation_id = ?`,
-                        [operationId],
-                    ),
-                ).resolves.toEqual({
-                    state: 'pending',
-                    error_class: 'queue_delivery_lost',
-                    job_state: 'pending',
-                });
-            }
-        }
-
-        await expect(
-            first<{
-                job_state: string;
-                outbox_state: string;
-                attempt_count: number;
-                error_class: string | null;
-            }>(
-                `SELECT j.state AS job_state, o.state AS outbox_state,
-                    o.attempt_count, j.last_error_class AS error_class
-                 FROM jobs j JOIN outbox_messages o ON o.job_id = j.id
-                 WHERE j.operation_id = ?`,
-                [operationId],
-            ),
-        ).resolves.toEqual({
-            job_state: 'dead_lettered',
-            outbox_state: 'dead_lettered',
-            attempt_count: MAX_OUTBOX_ATTEMPTS,
-            error_class: 'queue_redrive_exhausted',
+            run(repository.getImport(userId, importId)),
+        ).resolves.toMatchObject({
+            state: 'processing',
+            failedItems: 0,
+            errors: [],
         });
+
+        const retried = await startItem(itemId, now + 1);
+        expect(retried.attemptCount).toBe(2);
+        // A replayed step can start once more than max_attempts allows.
+        await expect(
+            at(now + 1, repository.startItem(itemId)),
+        ).resolves.toMatchObject({ attemptCount: 2 });
+        await at(
+            now + 2,
+            repository.recordFailure({
+                item: retried,
+                terminal: true,
+                errorClass: 'FeedHttpError',
+                errorMessage: 'HTTP 503',
+            }),
+        );
+        await at(
+            now + 3,
+            repository.giveUpItem({
+                importId,
+                itemId: other ?? 0,
+                errorClass: 'Error',
+            }),
+        );
+
         await expect(
             run(repository.getImport(userId, importId)),
         ).resolves.toMatchObject({
             state: 'completed',
-            failedItems: 1,
-            errors: [{ errorClass: 'queue_redrive_exhausted' }],
+            failedItems: 2,
+            errors: [
+                {
+                    position: 0,
+                    feedUrl: 'https://flaky.example.test/rss',
+                    errorClass: 'FeedHttpError',
+                },
+                {
+                    position: 1,
+                    feedUrl: 'https://other.example.test/rss',
+                    errorClass: 'Error',
+                },
+            ],
         });
     });
 
-    it('records terminal URL failures once and exposes bounded error progress', async () => {
-        const now = 2_200_002_000_000;
-        const userId = 730_001;
+    it('fails imports whose workflow never started, for their owner only', async () => {
+        const now = 2_200_000_400_000;
+        const userId = 750_001;
         await insertUser(userId, now);
+        await insertUser(750_002, now);
         await at(
             now,
             repository.createImport({
-                id: 731_001,
+                id: 751_000,
                 userId,
                 filename: null,
                 maxAttempts: 3,
                 items: [
                     {
-                        id: 732_001,
-                        jobId: 733_001,
-                        outboxId: 734_001,
-                        operationId: 'opml-terminal-failure',
+                        id: 751_001,
                         position: 0,
-                        title: 'Private feed',
+                        title: null,
                         customTitle: null,
-                        feedUrl: 'http://127.0.0.1/rss',
-                        normalizedFeedUrl: 'http://127.0.0.1/rss',
+                        feedUrl: 'https://never.example.test/rss',
+                        normalizedFeedUrl: 'https://never.example.test/rss',
                         siteUrl: null,
                         categoryPath: [],
                     },
                 ],
             }),
         );
-        const claim = await at(
-            now,
-            repository.claimJob({
-                operationId: 'opml-terminal-failure',
-                owner: 'failure-consumer',
-                leaseMs: 10_000,
-            }),
-        );
-        if (claim.type !== 'claimed') throw new Error('Expected claim');
-
-        await at(
-            now + 1,
-            repository.recordFailure({
-                claim: claim.claim,
-                retryable: false,
-                retryAt: now + 30_000,
-                errorClass: 'FeedPolicyError',
-                errorMessage: 'forbidden_ip_address',
-            }),
-        );
 
         await expect(
-            run(repository.getImport(userId, 731_001)),
-        ).resolves.toMatchObject({
-            state: 'completed',
-            failedItems: 1,
-            errors: [
-                {
-                    position: 0,
-                    feedUrl: 'http://127.0.0.1/rss',
-                    errorClass: 'FeedPolicyError',
-                },
-            ],
-        });
+            at(now + 1, repository.failUnstartedImports(now, 10)),
+        ).resolves.toBe(0);
         await expect(
-            at(
-                now + 2,
-                repository.claimJob({
-                    operationId: 'opml-terminal-failure',
-                    owner: 'duplicate-consumer',
-                    leaseMs: 10_000,
-                }),
-            ),
-        ).resolves.toEqual({ type: 'dead', state: 'dead_lettered' });
+            at(now + 1, repository.failUnstartedImports(now + 1, 10)),
+        ).resolves.toBe(1);
         await expect(
-            run(repository.getImport(userId, 731_001)),
-        ).resolves.toMatchObject({
-            failedItems: 1,
-        });
+            run(repository.getImport(userId, 751_000)),
+        ).resolves.toMatchObject({ state: 'failed' });
+        await expect(
+            run(repository.getImport(750_002, 751_000)),
+        ).resolves.toBeNull();
+        // A workflow that starts late does nothing for a failed import.
+        await expect(
+            at(now + 2, repository.startImport(751_000)),
+        ).resolves.toEqual([]);
+        await expect(
+            at(now + 2, repository.startItem(751_001)),
+        ).resolves.toBeNull();
     });
 });

@@ -15,7 +15,6 @@ OPML_IMPORT_ENABLED="true"
 FAVICON_REFRESH_ENABLED="true"
 IMAGES_ENABLED="true"
 FEED_REFRESH_QUEUE_NAME="larafeed-template-feed-refresh"
-OPML_IMPORT_QUEUE_NAME="larafeed-template-opml-import"
 FAVICON_REFRESH_QUEUE_NAME="larafeed-template-favicon-refresh"
 TURNSTILE_ENABLED="false"
 # Passkey-free login for local development. Auth config fails if this is

@@ -45,8 +45,7 @@ describe('Queue routing', () => {
             worker.queue(item.batch, {
                 ...env,
                 FEED_REFRESH_QUEUE_NAME: duplicate,
-                OPML_IMPORT_QUEUE_NAME: duplicate,
-                FAVICON_REFRESH_QUEUE_NAME: 'larafeed-favicon-refresh',
+                FAVICON_REFRESH_QUEUE_NAME: duplicate,
             }),
         ).rejects.toThrow('Invalid Queue configuration');
         expect(item.message.ack).not.toHaveBeenCalled();

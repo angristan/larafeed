@@ -23,7 +23,7 @@ Requirements: Node.js 24, Bun 1.3.14, and an authenticated Wrangler session. The
 
 ### Provision a fresh portable environment
 
-Install dependencies, then create the D1 database, both KV namespaces, and all three Queues. These commands create remote resources:
+Install dependencies, then create the D1 database, both KV namespaces, and both Queues. These commands create remote resources:
 
 ```bash
 bun install --frozen-lockfile
@@ -31,7 +31,6 @@ bunx --no-install wrangler d1 create larafeed-template
 bunx --no-install wrangler kv namespace create larafeed-template-full-content
 bunx --no-install wrangler kv namespace create larafeed-template-oauth
 bunx --no-install wrangler queues create larafeed-template-feed-refresh
-bunx --no-install wrangler queues create larafeed-template-opml-import
 bunx --no-install wrangler queues create larafeed-template-favicon-refresh
 ```
 

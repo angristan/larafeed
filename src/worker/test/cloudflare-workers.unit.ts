@@ -21,3 +21,4 @@ export const tracing = {
 // `@cloudflare/workers-oauth-provider` imports this base class to recognize
 // entrypoint handlers. Unit tests never construct one.
 export class WorkerEntrypoint {}
+export class WorkflowEntrypoint {}

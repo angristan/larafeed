@@ -86,18 +86,11 @@ export const registerOpmlRoutes = (
         ({ session, body }) =>
             Effect.gen(function* () {
                 const opml = yield* Opml;
-                const created = yield* opml.createImport(
+                return yield* opml.createImport(
                     session.user.id,
                     body.opml,
                     body.filename,
                 );
-                if (created.totalItems > 0) {
-                    // The cron dispatches whatever this leaves behind.
-                    yield* opml
-                        .dispatchOutbox(created.totalItems, created.id)
-                        .pipe(Effect.catchCause(() => Effect.void));
-                }
-                return created;
             }),
     );
 

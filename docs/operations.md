@@ -58,7 +58,7 @@ D1 migrations are forward-only. Apply a corrective migration instead of editing 
 
 ## Background jobs
 
-Feed refresh, OPML discovery, and favicon refresh each use a dedicated Queue. Every message contains one operation ID, and every consumer batch contains one message.
+Feed refresh and favicon refresh each use a dedicated Queue. Every message contains one operation ID, and every consumer batch contains one message.
 
 ```text
 request or Cron
@@ -71,6 +71,8 @@ request or Cron
 
 Duplicate delivery is safe. Cron reclaims stale leases and redrives lost delivery with the same operation ID. D1 records bounded attempts, failure classes, and terminal state. Larafeed does not use Queue DLQs.
 
+OPML imports run as a Workflow instead, one instance per import (`opml-import-<importId>`). Each feed is one step with up to 5 attempts and exponential backoff from 30 seconds. A feed that fails every attempt is recorded as failed and the import goes on. The Cron fails imports whose Workflow never started within 10 minutes. Inspect a stuck import with `wrangler workflows instances describe larafeed-opml-import opml-import-<importId>`.
+
 Successful feed refreshes use an adaptive interval. A refresh that creates entries resets the interval to 15 minutes. Consecutive unchanged responses use 30 minutes, 1 hour, 2 hours, 6 hours, and then 24 hours. RSS `ttl`, HTTP `Cache-Control: max-age`, and HTTP `Expires` can increase that interval up to 24 hours. A 200 response replaces or clears the stored publisher hint; a 304 without a hint preserves it. Feed archive length does not affect scheduling because it does not measure publishing activity.
 
 The legacy `entry_window_truncated` D1 column is no longer read or written. Keep it through the first deployment of this runtime because migrations run before Worker deployment. Remove the column in a later migration after all active Worker versions use the activity-based policy.
@@ -82,7 +84,7 @@ These are application bounds, not Cloudflare platform limits.
 | Area | Important bounds |
 | --- | --- |
 | Feed refresh | 15-second deadline, 5 redirects, 10 MiB response, newest 20 valid entries, 15-minute to 24-hour adaptive interval, 8 processing attempts for infrastructure errors, 10 outbox attempts, 5-minute manual cooldown. A failed refresh is not retried in the same job; the feed waits 1, 3, 6 and 12 hours after successive failures, then retries once a day, or later when `Retry-After` asks. No error stops refreshes. Ten 404 or 410 responses in a row (about a week) only label the feed as gone. After a 404, a 410, or a web page instead of a feed, refresh looks for another feed on the site and offers subscribers a switch that keeps read and starred state. The 20-entry window keeps the worst-case D1 commit below the 50-query Free-plan invocation limit. |
-| OPML | 2 MB, 500 unique feeds, 50 outline levels, one concurrent discovery consumer. |
+| OPML | 2 MB, 500 unique feeds, 50 outline levels, 4 feeds discovered at a time per import, 5 attempts per feed. |
 | Favicons | 1 MiB site HTML head, 256 KiB manifest or inline image, 2 MiB remote image, 3 redirects, bounded ICO decoding, fixed 32×32 PNG or strictly sanitized SVG, 64 KiB stored output, 30-day refresh interval. |
 | Article images | At most 100 sources per entry, 2 MiB source, fixed 1600 px scale-down, ownership required. |
 | AI summaries | 50 KiB input, 15-second deadline, one retry, 512 output tokens, 32 KiB stored HTML. |

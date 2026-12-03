@@ -2,7 +2,6 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { Compat } from '../compat/repository';
-import { OPML_IMPORT_JOB_KIND, OPML_IMPORT_TOPIC } from '../opml/types';
 import { Reader } from '../reader/service';
 import { SubscriptionRepository } from '../subscriptions/repository';
 import { d1 } from '../test/d1';
@@ -20,6 +19,10 @@ import {
     MAX_OUTBOX_ATTEMPTS,
     type RefreshJobClaim,
 } from './types';
+
+// Another job kind and topic, which the refresh repository must leave alone.
+const OTHER_JOB_KIND = 'other_job';
+const OTHER_TOPIC = 'other_job';
 
 type Promised<S> = {
     readonly [K in keyof S]: S[K] extends (
@@ -676,7 +679,7 @@ describe('durable feed refresh jobs', () => {
                         bindings: [
                             row.jobId,
                             row.operationId,
-                            OPML_IMPORT_JOB_KIND,
+                            OTHER_JOB_KIND,
                             JSON.stringify({ itemId: row.jobId }),
                             now,
                             now,
@@ -692,7 +695,7 @@ describe('durable feed refresh jobs', () => {
                         bindings: [
                             row.outboxId,
                             row.jobId,
-                            OPML_IMPORT_TOPIC,
+                            OTHER_TOPIC,
                             JSON.stringify({ operationId: row.operationId }),
                             row.outboxState,
                             now,
@@ -746,7 +749,7 @@ describe('durable feed refresh jobs', () => {
                         FROM outbox_messages o
                         JOIN jobs j ON j.id = o.job_id
                         WHERE j.kind = ? ORDER BY o.id`,
-                    bindings: [OPML_IMPORT_JOB_KIND],
+                    bindings: [OTHER_JOB_KIND],
                 }),
             ).then((result) => result.results),
         ).resolves.toEqual(
@@ -1232,7 +1235,7 @@ describe('durable feed refresh jobs', () => {
                     bindings: [
                         opmlRunningJobId,
                         'opml-running-stale-isolation',
-                        OPML_IMPORT_JOB_KIND,
+                        OTHER_JOB_KIND,
                         JSON.stringify({ itemId: opmlRunningJobId }),
                         now,
                         'opml-running-owner',
@@ -1250,7 +1253,7 @@ describe('durable feed refresh jobs', () => {
                     bindings: [
                         opmlPendingJobId,
                         'opml-pending-stale-isolation',
-                        OPML_IMPORT_JOB_KIND,
+                        OTHER_JOB_KIND,
                         JSON.stringify({ itemId: opmlPendingJobId }),
                         now,
                         now,
@@ -1294,7 +1297,7 @@ describe('durable feed refresh jobs', () => {
                         FROM jobs
                         WHERE kind = ? AND id IN (?, ?) ORDER BY id`,
                     bindings: [
-                        OPML_IMPORT_JOB_KIND,
+                        OTHER_JOB_KIND,
                         opmlRunningJobId,
                         opmlPendingJobId,
                     ],

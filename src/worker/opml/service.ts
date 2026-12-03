@@ -1,6 +1,6 @@
 import { Cause, Clock, Context, Effect, Layer } from 'effect';
 
-import { generateRandomToken, generateSafeId } from '../auth/crypto';
+import { generateSafeId } from '../auth/crypto';
 import { Database } from '../db/database';
 import { RateLimited, StorageError } from '../errors';
 import { type FeedRefreshError, isFeedRefreshError } from '../feeds/errors';
@@ -13,116 +13,51 @@ import {
     DEFAULT_REFRESH_INTERVAL_MS,
     UNCHANGED_REFRESH_INTERVALS_MS,
 } from '../jobs';
-import {
-    recordHandledFailure,
-    safeErrorClass,
-    spanNames,
-    type TelemetrySpanName,
-} from '../observability';
+import { recordHandledFailure, spanNames } from '../observability';
 import { prepareRefreshEntry } from '../refresh/entries';
-import { OpmlFeatureDisabled, OpmlValidationError } from './errors';
+import {
+    OpmlFeatureDisabled,
+    OpmlItemRetryable,
+    OpmlValidationError,
+} from './errors';
 import { parseOpml } from './parser';
 import {
     flattenCategoryPath,
-    type LeasedOutboxMessage,
     OpmlRepository,
+    type StartedItem,
 } from './repository';
-import {
-    DEFAULT_ITEM_MAX_ATTEMPTS,
-    DEFAULT_JOB_LEASE_MS,
-    DEFAULT_OUTBOX_LEASE_MS,
-    MAX_BACKOFF_MS,
-    MAX_OUTBOX_BATCH,
-    MAX_QUEUE_SEND_BATCH,
-    MAX_RECOVERY_BATCH,
-    type OpmlQueueMessage,
-} from './types';
+import { DEFAULT_ITEM_MAX_ATTEMPTS } from './types';
 
-const ACTIVE_RECOVERY_AGE_MS = 10 * 60_000;
-const ORCHESTRATION_RETRY_MS = 30_000;
+const UNSTARTED_IMPORT_AGE_MS = 10 * 60_000;
+const MAX_UNSTARTED_IMPORTS = 50;
 
 export interface OpmlOptions {
-    /** Sends operation IDs to the OPML Queue. */
-    readonly sendBatch: (
-        messages: readonly OpmlQueueMessage[],
-    ) => Promise<void>;
+    /** Starts the import's workflow instance. */
+    readonly startWorkflow: (importId: number) => Promise<void>;
     readonly discoverFeed: (
         url: string,
     ) => Effect.Effect<FeedUpdatedResult, FeedRefreshError>;
     /** Limits the OPML routes per user. */
     readonly rateLimiter: RateLimit;
-    /** False stops new imports; queued work still finishes. */
+    /** False stops new imports; running imports still finish. */
     readonly importEnabled: boolean;
     readonly generateId?: () => Effect.Effect<number, unknown>;
 }
 
-export type OpmlQueueDecision =
-    | { readonly action: 'ack' | 'dead'; readonly reason: string }
-    | {
-          readonly action: 'retry';
-          readonly reason: string;
-          readonly retryDelaySeconds: number;
-      };
-
-const limit = (value: number | undefined, maximum: number) =>
-    Math.max(1, Math.min(maximum, Math.trunc(value ?? maximum)));
-
-export const opmlRetryBackoffMs = (attempt: number): number => {
-    const exponent = Math.max(0, Math.min(20, Math.trunc(attempt) - 1));
-    return Math.min(MAX_BACKOFF_MS, 30_000 * 2 ** exponent);
-};
-
-export const decodeOpmlQueueMessage = (
-    body: unknown,
-): OpmlQueueMessage | null => {
-    if (
-        typeof body !== 'object' ||
-        body === null ||
-        !('operationId' in body) ||
-        typeof body.operationId !== 'string' ||
-        body.operationId.length === 0 ||
-        body.operationId.length > 256 ||
-        Object.keys(body).length !== 1
-    ) {
-        return null;
-    }
-    return { operationId: body.operationId };
-};
-
-const retry = (
-    reason: string,
-    now: number,
-    retryAt: number,
-): OpmlQueueDecision => ({
-    action: 'retry',
-    reason,
-    retryDelaySeconds: Math.max(1, Math.ceil((retryAt - now) / 1_000)),
-});
+/** How one workflow step left an item. */
+export type ItemOutcome = 'succeeded' | 'skipped' | 'failed' | 'already_done';
 
 /** Catches failures and defects, like try/catch; interruption propagates. */
 const catchAll =
-    <B, R2>(onError: (error: unknown) => Effect.Effect<B, never, R2>) =>
-    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    <B, E2, R2>(onError: (error: unknown) => Effect.Effect<B, E2, R2>) =>
+    <A, E, R>(
+        effect: Effect.Effect<A, E, R>,
+    ): Effect.Effect<A | B, E2, R | R2> =>
         Effect.catchCause(effect, (cause) =>
             Cause.hasInterruptsOnly(cause)
-                ? Effect.failCause(cause)
+                ? Effect.interrupt
                 : onError(Cause.squash(cause)),
         );
-
-const reportFailure = (
-    span: TelemetrySpanName,
-    errorClass: string,
-    stage: string,
-    attributes: Record<string, string | number>,
-    retryable = true,
-) =>
-    Effect.sync(() =>
-        recordHandledFailure(
-            span,
-            { 'app.subsystem': 'opml', ...attributes },
-            { errorClass, stage, retryable },
-        ),
-    );
 
 const safeSiteUrl = (value: string | null): string | null => {
     if (value === null) return null;
@@ -225,6 +160,11 @@ const make = (options: OpmlOptions) =>
         const repository = yield* OpmlRepository;
         const nextId = options.generateId ?? generateSafeId;
 
+        /**
+         * Stores the import and its items, then starts its workflow. When
+         * the workflow can't start, the import is failed instead of left
+         * waiting.
+         */
         const createImport = Effect.fn('opml.createImport')(function* (
             userId: number,
             source: string,
@@ -237,128 +177,31 @@ const make = (options: OpmlOptions) =>
             const importId = yield* nextId();
             const items = [];
             for (const item of parsed) {
-                const id = yield* nextId();
-                items.push({
-                    ...item,
-                    id,
-                    jobId: yield* nextId(),
-                    outboxId: yield* nextId(),
-                    operationId: `opml-import:${importId}:${item.position}:${id}`,
-                });
+                items.push({ ...item, id: yield* nextId() });
             }
-            return yield* repository.createImport({
+            const created = yield* repository.createImport({
                 id: importId,
                 userId,
                 filename: filename?.trim() || null,
                 items,
                 maxAttempts: DEFAULT_ITEM_MAX_ATTEMPTS,
             });
-        });
-
-        /**
-         * Sends one leased batch, then records the outcome. A send that
-         * fails returns the messages to the outbox. When D1 then fails too,
-         * the outcome is ambiguous: the lease expires and the same
-         * operation IDs are sent again, which consumers handle.
-         */
-        const dispatchBatch = (
-            messages: readonly LeasedOutboxMessage[],
-            leasedAt: number,
-        ) =>
-            Effect.gen(function* () {
-                const batchSize = { 'app.queue.batch_size': messages.length };
-                const sendFailure = yield* Effect.tryPromise({
-                    try: () =>
-                        options.sendBatch(
-                            messages.map(({ operationId }) => ({
-                                operationId,
-                            })),
-                        ),
-                    catch: (cause) => cause,
-                }).pipe(
-                    Effect.as(undefined),
-                    catchAll((cause) => Effect.succeed({ cause })),
-                );
-                const failed = (stage: string) =>
-                    catchAll((error) =>
-                        reportFailure(
-                            spanNames.dispatchFailure,
-                            safeErrorClass(error),
-                            stage,
-                            {
-                                ...batchSize,
-                                'app.failure.stage': stage,
-                            },
-                        ).pipe(Effect.as('ambiguous' as const)),
-                    );
-                if (sendFailure === undefined) {
-                    return yield* repository
-                        .markDispatchedBatch(messages, leasedAt)
-                        .pipe(
-                            Effect.as('sent' as const),
-                            failed('outbox_mark_dispatched'),
-                        );
-                }
-                const { cause } = sendFailure;
-                yield* reportFailure(
-                    spanNames.dispatchFailure,
-                    safeErrorClass(cause),
-                    'queue_send',
-                    { ...batchSize, 'app.failure.stage': 'queue_send' },
-                );
-                const attempt = Math.max(
-                    ...messages.map((message) => message.attemptCount + 1),
-                );
-                return yield* repository
-                    .releaseOutboxBatch({
-                        messages,
-                        now: leasedAt,
-                        availableAt: leasedAt + opmlRetryBackoffMs(attempt),
-                        errorClass:
-                            cause instanceof Error
-                                ? cause.name
-                                : 'queue_send_error',
-                        errorMessage:
-                            cause instanceof Error
-                                ? cause.message
-                                : 'Queue batch send failed',
-                    })
-                    .pipe(
-                        Effect.as('released' as const),
-                        failed('outbox_release'),
-                    );
-            });
-
-        /**
-         * Leases due outbox messages and sends their operation IDs, the
-         * whole wire contract, in Queue batches. D1 keeps the user, URL and
-         * category data.
-         */
-        const dispatchOutbox = Effect.fn('opml.dispatchOutbox')(function* (
-            requestedLimit?: number,
-            importId?: number,
-        ) {
-            const leasedAt = yield* Clock.currentTimeMillis;
-            const leased = yield* repository.leaseOutbox({
-                owner: `opml-outbox:${yield* generateRandomToken()}`,
-                leaseMs: DEFAULT_OUTBOX_LEASE_MS,
-                limit: limit(requestedLimit, MAX_OUTBOX_BATCH),
-                importId,
-            });
-            const result = { sent: 0, released: 0, ambiguous: 0 };
-            for (
-                let offset = 0;
-                offset < leased.length;
-                offset += MAX_QUEUE_SEND_BATCH
-            ) {
-                const messages = leased.slice(
-                    offset,
-                    offset + MAX_QUEUE_SEND_BATCH,
-                );
-                const outcome = yield* dispatchBatch(messages, leasedAt);
-                result[outcome] += messages.length;
-            }
-            return { leased: leased.length, ...result };
+            if (created.totalItems === 0) return created;
+            yield* Effect.tryPromise({
+                try: () => options.startWorkflow(importId),
+                catch: (cause) => new StorageError({ cause }),
+            }).pipe(
+                Effect.tapError((error) =>
+                    repository
+                        .failImport(
+                            importId,
+                            'workflow_start_failed',
+                            String(error.cause),
+                        )
+                        .pipe(Effect.ignore),
+                ),
+            );
+            return created;
         });
 
         /** Discovers the item's feed, from its site when its URL broke. */
@@ -380,25 +223,20 @@ const make = (options: OpmlOptions) =>
                 }),
             );
 
-        type Claim = Extract<
-            Effect.Success<ReturnType<typeof repository.claimJob>>,
-            { readonly type: 'claimed' }
-        >['claim'];
-
         /** Verifies the item's feed and subscribes its user to it. */
-        const completeItem = (claim: Claim) =>
+        const subscribe = (item: StartedItem) =>
             Effect.gen(function* () {
                 const feedUrl = yield* Effect.try({
-                    try: () => validateFeedUrl(claim.normalizedFeedUrl),
+                    try: () => validateFeedUrl(item.normalizedFeedUrl),
                     catch: (error) => error,
                 });
-                if (feedUrl.href !== claim.normalizedFeedUrl) {
+                if (feedUrl.href !== item.normalizedFeedUrl) {
                     return yield* new OpmlValidationError({
                         reason: 'noncanonical_feed_url',
                     });
                 }
                 const startedAt = yield* Clock.currentTimeMillis;
-                const discovered = yield* discover(feedUrl, claim.siteUrl);
+                const discovered = yield* discover(feedUrl, item.siteUrl);
                 const canonicalFeedUrl = yield* Effect.try({
                     try: () => validateFeedUrl(discovered.finalUrl).href,
                     catch: (error) => error,
@@ -417,17 +255,17 @@ const make = (options: OpmlOptions) =>
                     discovered.publisherRefreshIntervalMs ?? 0,
                 );
                 return yield* repository.completeItem({
-                    claim,
+                    item,
                     categoryId: yield* nextId(),
                     historyId: yield* nextId(),
                     feedUrl: canonicalFeedUrl,
                     feedName:
                         discovered.feed.title ||
-                        claim.title?.trim() ||
+                        item.title?.trim() ||
                         feedUrl.hostname,
-                    categoryName: flattenCategoryPath(claim.categoryPath),
+                    categoryName: flattenCategoryPath(item.categoryPath),
                     siteUrl: safeSiteUrl(
-                        discovered.feed.siteUrl ?? claim.siteUrl,
+                        discovered.feed.siteUrl ?? item.siteUrl,
                     ),
                     faviconUrl: safeSiteUrl(discovered.feed.faviconUrl),
                     etag: discovered.etag,
@@ -442,127 +280,54 @@ const make = (options: OpmlOptions) =>
                 });
             });
 
-        /** Records why the item failed, and when its job may retry. */
-        const recordFailure = (claim: Claim, cause: unknown) =>
+        /**
+         * Records why the item failed. Fails with OpmlItemRetryable when a
+         * later attempt may succeed, so the workflow step retries.
+         */
+        const recordFailure = (item: StartedItem, cause: unknown) =>
             Effect.gen(function* () {
                 const failure = classifyFailure(cause);
-                yield* reportFailure(
+                const terminal =
+                    !failure.retryable || item.attemptCount >= item.maxAttempts;
+                recordHandledFailure(
                     spanNames.jobFailure,
-                    failure.errorClass,
-                    'discovery',
                     {
-                        'app.opml.import_id': claim.importId,
-                        'app.opml.item_id': claim.itemId,
-                        'app.job.attempt': claim.attemptCount,
-                        'app.job.max_attempts': claim.maxAttempts,
+                        'app.subsystem': 'opml',
+                        'app.opml.import_id': item.importId,
+                        'app.opml.item_id': item.itemId,
+                        'app.job.attempt': item.attemptCount,
+                        'app.job.max_attempts': item.maxAttempts,
                     },
-                    failure.retryable,
+                    {
+                        errorClass: failure.errorClass,
+                        stage: 'discovery',
+                        retryable: !terminal,
+                    },
                 );
-                const failedAt = yield* Clock.currentTimeMillis;
-                const recorded = yield* repository.recordFailure({
-                    claim,
-                    retryable: failure.retryable,
-                    retryAt: failedAt + opmlRetryBackoffMs(claim.attemptCount),
-                    errorClass: failure.errorClass,
-                    errorMessage: failure.errorMessage,
-                });
-                return recorded.availableAt === null
-                    ? ({ action: 'dead', reason: 'terminal_failure' } as const)
-                    : retry(
-                          'retryable_failure',
-                          failedAt,
-                          recorded.availableAt,
-                      );
+                yield* repository.recordFailure({ item, terminal, ...failure });
+                if (!terminal) {
+                    return yield* new OpmlItemRetryable({
+                        errorClass: failure.errorClass,
+                        reason: failure.errorMessage,
+                    });
+                }
+                return 'failed' as const;
             });
 
-        const processMessage = (
-            message: OpmlQueueMessage,
-            requestedOwner: string | undefined,
-            now: number,
-        ) =>
-            Effect.gen(function* () {
-                const owner =
-                    requestedOwner ??
-                    `opml-item:${yield* generateRandomToken()}`;
-                const result = yield* repository.claimJob({
-                    operationId: message.operationId,
-                    owner,
-                    leaseMs: DEFAULT_JOB_LEASE_MS,
-                });
-                switch (result.type) {
-                    case 'completed':
-                        return { action: 'ack', reason: result.state } as const;
-                    case 'dead':
-                        return {
-                            action: 'dead',
-                            reason: result.state,
-                        } as const;
-                    case 'missing':
-                        return {
-                            action: 'dead',
-                            reason: 'missing_job',
-                        } as const;
-                    case 'busy':
-                        return retry('job_busy', now, result.retryAt);
-                    case 'unavailable':
-                        return retry('job_unavailable', now, result.retryAt);
-                    case 'claimed':
-                        return yield* completeItem(result.claim).pipe(
-                            Effect.map(
-                                ({ state }): OpmlQueueDecision => ({
-                                    action: 'ack',
-                                    reason: state,
-                                }),
-                            ),
-                            catchAll((cause) =>
-                                Effect.succeed({ failed: cause }),
-                            ),
-                            Effect.flatMap((outcome) =>
-                                'failed' in outcome
-                                    ? recordFailure(
-                                          result.claim,
-                                          outcome.failed,
-                                      )
-                                    : Effect.succeed(outcome),
-                            ),
-                        );
-                }
-            });
-
-        /**
-         * Processes one Queue message and says what to do with it. A
-         * failure outside the item's own work retries the message later.
-         */
-        const processQueueMessage = Effect.fn('opml.processQueueMessage')(
-            function* (body: unknown, owner?: string) {
-                const message = decodeOpmlQueueMessage(body);
-                if (message === null) {
-                    return {
-                        action: 'dead',
-                        reason: 'invalid_message',
-                    } as OpmlQueueDecision;
-                }
-                const now = yield* Clock.currentTimeMillis;
-                return yield* processMessage(message, owner, now).pipe(
-                    catchAll((cause) =>
-                        reportFailure(
-                            spanNames.jobFailure,
-                            safeErrorClass(cause),
-                            'orchestration',
-                            { 'app.failure.stage': 'orchestration' },
-                        ).pipe(
-                            Effect.as(
-                                retry(
-                                    'orchestration_error',
-                                    now,
-                                    now + ORCHESTRATION_RETRY_MS,
-                                ),
-                            ),
-                        ),
-                    ),
-                );
-            },
-        );
+        /** One attempt at importing an item, run by a workflow step. */
+        const importItem = Effect.fn('opml.importItem')(function* (
+            itemId: number,
+        ) {
+            const item = yield* repository.startItem(itemId);
+            if (item === null) return 'already_done' as ItemOutcome;
+            return yield* subscribe(item).pipe(
+                Effect.map(
+                    (completed): ItemOutcome =>
+                        completed?.state ?? 'already_done',
+                ),
+                catchAll((cause) => recordFailure(item, cause)),
+            );
+        });
 
         /** The user's subscriptions as an OPML 2.0 document. */
         const exportOpml = Effect.fn('opml.export')(function* (userId: number) {
@@ -580,45 +345,23 @@ const make = (options: OpmlOptions) =>
             return `<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n  <head><title>Larafeed subscriptions</title></head>\n  <body>\n${outlines}\n  </body>\n</opml>\n`;
         });
 
-        /**
-         * Recovers stale work, then dispatches due outbox messages unless
-         * `dispatch` is false.
-         */
-        const runCron = Effect.fn('opml.cron')(function* (
-            input: {
-                readonly dispatch?: boolean;
-                readonly dispatchLimit?: number;
-                readonly recoveryLimit?: number;
-            } = {},
-        ) {
+        /** Fails imports whose workflow never started. */
+        const runCron = Effect.fn('opml.cron')(function* () {
             const now = yield* Clock.currentTimeMillis;
-            const recoveryLimit = limit(
-                input.recoveryLimit,
-                MAX_RECOVERY_BATCH,
-            );
-            const recoveredJobs =
-                yield* repository.recoverStaleJobs(recoveryLimit);
-            const recovery = yield* repository.recoverActiveImports(
-                Math.max(0, now - ACTIVE_RECOVERY_AGE_MS),
-                recoveryLimit,
-            );
-            const dispatched =
-                input.dispatch === false
-                    ? { leased: 0, sent: 0, released: 0, ambiguous: 0 }
-                    : yield* dispatchOutbox(input.dispatchLimit);
             return {
-                recoveredJobs,
-                recoveredImports: recovery.imports,
-                redispatchedJobs: recovery.jobs,
-                dispatched,
+                failedImports: yield* repository.failUnstartedImports(
+                    now - UNSTARTED_IMPORT_AGE_MS,
+                    MAX_UNSTARTED_IMPORTS,
+                ),
             };
         });
 
         return {
-            importEnabled: options.importEnabled,
             createImport,
-            dispatchOutbox,
-            processQueueMessage,
+            startImport: (importId: number) => repository.startImport(importId),
+            importItem,
+            giveUpItem: (input: Parameters<typeof repository.giveUpItem>[0]) =>
+                repository.giveUpItem(input),
             exportOpml,
             runCron,
             requireImportEnabled: options.importEnabled
@@ -651,19 +394,18 @@ export const opmlImportEnabled = (
     env: Pick<Env, 'OPML_IMPORT_ENABLED'>,
 ): boolean => env.OPML_IMPORT_ENABLED === 'true';
 
+/** The workflow instance ID of an import: one instance per import. */
+export const opmlWorkflowId = (importId: number) => `opml-import-${importId}`;
+
 /** The OPML service's options from the environment. */
 export const opmlOptions = (env: Env): OpmlOptions => {
     const feeds = makeFeedRefreshService();
     return {
-        sendBatch: async (messages) => {
-            const queue: Queue<OpmlQueueMessage> | undefined =
-                env.OPML_IMPORT_QUEUE;
-            if (queue === undefined) {
-                throw new Error('OPML_IMPORT_QUEUE binding is unavailable');
-            }
-            await queue.sendBatch(
-                messages.map((body) => ({ body, contentType: 'json' })),
-            );
+        startWorkflow: async (importId) => {
+            await env.OPML_IMPORT_WORKFLOW.create({
+                id: opmlWorkflowId(importId),
+                params: { importId },
+            });
         },
         discoverFeed: (url) => feeds.discover(url),
         rateLimiter: env.AUTH_RATE_LIMITER,

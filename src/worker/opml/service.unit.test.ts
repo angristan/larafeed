@@ -2,7 +2,12 @@ import { Effect } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it, vi } from 'vitest';
 
-import { FeedHttpError, FeedParseError } from '../feeds/errors';
+import {
+    FeedHttpError,
+    FeedNetworkError,
+    FeedParseError,
+} from '../feeds/errors';
+import { OpmlItemRetryable } from './errors';
 import { parseOpml } from './parser';
 import { OpmlRepository } from './repository';
 import { Opml, type OpmlOptions } from './service';
@@ -16,14 +21,13 @@ const repositoryStub = (overrides: Partial<Repository>): Repository =>
         listImports: unused,
         getImport: unused,
         exportSubscriptions: unused,
-        leaseOutbox: unused,
-        markDispatchedBatch: unused,
-        releaseOutboxBatch: unused,
-        claimJob: unused,
+        failImport: unused,
+        startImport: unused,
+        startItem: unused,
         completeItem: unused,
         recordFailure: unused,
-        recoverStaleJobs: unused,
-        recoverActiveImports: unused,
+        giveUpItem: unused,
+        failUnstartedImports: unused,
         ...overrides,
     }) as Repository;
 
@@ -40,7 +44,7 @@ const withOpml = <A, E>(
         }).pipe(
             Effect.provide(
                 Opml.layer({
-                    sendBatch: async () => undefined,
+                    startWorkflow: async () => undefined,
                     discoverFeed: () => Effect.die('unexpected discovery'),
                     rateLimiter: {
                         limit: async () => ({ success: true }),
@@ -54,28 +58,22 @@ const withOpml = <A, E>(
         ),
     );
 
-const claimed = (claim: {
-    readonly operationId: string;
+const started = (item: {
     readonly title: string | null;
     readonly customTitle: string | null;
     readonly feedUrl: string;
     readonly siteUrl: string | null;
     readonly categoryPath: readonly string[];
+    readonly attemptCount?: number;
 }) =>
     Effect.succeed({
-        type: 'claimed' as const,
-        claim: {
-            itemId: 1,
-            importId: 2,
-            userId: 3,
-            jobId: 4,
-            normalizedFeedUrl: claim.feedUrl,
-            attemptCount: 1,
-            maxAttempts: 5,
-            leaseOwner: 'consumer',
-            leaseExpiresAt: 6_000,
-            ...claim,
-        },
+        itemId: 1,
+        importId: 2,
+        userId: 3,
+        normalizedFeedUrl: item.feedUrl,
+        attemptCount: 1,
+        maxAttempts: 5,
+        ...item,
     });
 
 const discovered = (feed: {
@@ -100,58 +98,130 @@ const discovered = (feed: {
     });
 
 describe('OPML service', () => {
-    it('dispatches only operation IDs for one import in bounded batches', async () => {
-        const leased = Array.from({ length: 105 }, (_, index) => ({
-            id: index + 1,
-            jobId: index + 1_000,
-            operationId: `opml-operation-${index}`,
-            attemptCount: 0,
-            leaseOwner: 'opml-outbox:owner',
-            leaseExpiresAt: 61_000,
-        }));
-        const sendBatch = vi.fn(
-            (_messages: readonly { readonly operationId: string }[]) =>
-                Promise.resolve(),
+    it('starts one workflow per stored import', async () => {
+        const createImport = vi.fn(() =>
+            Effect.succeed({
+                id: 42,
+                state: 'pending' as const,
+                filename: null,
+                totalItems: 1,
+                succeededItems: 0,
+                failedItems: 0,
+                skippedItems: 0,
+                startedAt: null,
+                completedAt: null,
+                createdAt: 1_000,
+                updatedAt: 1_000,
+                errors: [],
+            }),
         );
-        const markDispatchedBatch = vi.fn(() => Effect.succeed(undefined));
-        const leaseOutbox = vi.fn(() => Effect.succeed(leased));
+        const startWorkflow = vi.fn(async (_importId: number) => undefined);
+
+        await withOpml(
+            { createImport },
+            { startWorkflow, generateId: () => Effect.succeed(42) },
+            (opml) =>
+                opml.createImport(
+                    3,
+                    '<opml version="2.0"><body><outline xmlUrl="https://one.example.test/rss" /></body></opml>',
+                ),
+        );
+        expect(createImport).toHaveBeenCalledTimes(1);
+        expect(startWorkflow.mock.calls).toEqual([[42]]);
+    });
+
+    it('fails the import when its workflow cannot start', async () => {
+        const createImport = vi.fn(() =>
+            Effect.succeed({
+                id: 42,
+                state: 'pending' as const,
+                filename: null,
+                totalItems: 1,
+                succeededItems: 0,
+                failedItems: 0,
+                skippedItems: 0,
+                startedAt: null,
+                completedAt: null,
+                createdAt: 1_000,
+                updatedAt: 1_000,
+                errors: [],
+            }),
+        );
+        const failImport = vi.fn(() => Effect.succeed(undefined));
 
         await expect(
             withOpml(
-                { leaseOutbox, markDispatchedBatch },
-                { sendBatch },
-                (opml) => opml.dispatchOutbox(105, 42),
+                { createImport, failImport },
+                {
+                    startWorkflow: () => Promise.reject(new Error('down')),
+                    generateId: () => Effect.succeed(42),
+                },
+                (opml) =>
+                    opml.createImport(
+                        3,
+                        '<opml version="2.0"><body><outline xmlUrl="https://one.example.test/rss" /></body></opml>',
+                    ),
             ),
-        ).resolves.toEqual({
-            leased: 105,
-            sent: 105,
-            released: 0,
-            ambiguous: 0,
-        });
-        expect(leaseOutbox).toHaveBeenCalledWith(
-            expect.objectContaining({ limit: 105, importId: 42 }),
+        ).rejects.toMatchObject({ _tag: 'StorageError' });
+        expect(failImport).toHaveBeenCalledWith(
+            42,
+            'workflow_start_failed',
+            expect.stringContaining('down'),
         );
-        expect(
-            sendBatch.mock.calls.map(([messages]) => messages.length),
-        ).toEqual([50, 50, 5]);
-        expect(sendBatch.mock.calls.flatMap(([messages]) => messages)).toEqual(
-            leased.map((message) => ({
-                operationId: message.operationId,
-            })),
+    });
+
+    it('retries a transient failure, then fails the item on its last attempt', async () => {
+        const recordFailure = vi.fn(() => Effect.succeed(true));
+        const discoverFeed = () => Effect.fail(new FeedNetworkError());
+        const item = {
+            title: null,
+            customTitle: null,
+            feedUrl: 'https://flaky.example.test/rss',
+            siteUrl: null,
+            categoryPath: [],
+        };
+
+        await expect(
+            withOpml(
+                { startItem: () => started(item), recordFailure },
+                { discoverFeed },
+                (opml) => opml.importItem(1),
+            ),
+        ).rejects.toBeInstanceOf(OpmlItemRetryable);
+        expect(recordFailure).toHaveBeenLastCalledWith(
+            expect.objectContaining({ terminal: false }),
         );
-        expect(Object.keys(sendBatch.mock.calls[0]?.[0]?.[0] ?? {})).toEqual([
-            'operationId',
-        ]);
-        expect(markDispatchedBatch).toHaveBeenCalledTimes(3);
+
+        await expect(
+            withOpml(
+                {
+                    startItem: () => started({ ...item, attemptCount: 5 }),
+                    recordFailure,
+                },
+                { discoverFeed },
+                (opml) => opml.importItem(1),
+            ),
+        ).resolves.toBe('failed');
+        expect(recordFailure).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                terminal: true,
+                errorClass: 'FeedNetworkError',
+            }),
+        );
+    });
+
+    it('does nothing for an item another attempt already finished', async () => {
+        await expect(
+            withOpml({ startItem: () => Effect.succeed(null) }, {}, (opml) =>
+                opml.importItem(1),
+            ),
+        ).resolves.toBe('already_done');
     });
 
     it('terminally fails a private normalized feed URL', async () => {
-        const recordFailure = vi.fn(() =>
-            Effect.succeed({ terminal: true, availableAt: null }),
-        );
-        const claimJob = () =>
-            claimed({
-                operationId: 'private-url',
+        const recordFailure = vi.fn(() => Effect.succeed(true));
+        const startItem = () =>
+            started({
                 title: null,
                 customTitle: null,
                 feedUrl: 'http://127.0.0.1/rss',
@@ -160,16 +230,13 @@ describe('OPML service', () => {
             });
 
         await expect(
-            withOpml({ claimJob, recordFailure }, {}, (opml) =>
-                opml.processQueueMessage(
-                    { operationId: 'private-url' },
-                    'consumer',
-                ),
+            withOpml({ startItem, recordFailure }, {}, (opml) =>
+                opml.importItem(1),
             ),
-        ).resolves.toEqual({ action: 'dead', reason: 'terminal_failure' });
+        ).resolves.toBe('failed');
         expect(recordFailure).toHaveBeenCalledWith(
             expect.objectContaining({
-                retryable: false,
+                terminal: true,
                 errorClass: 'FeedPolicyError',
                 errorMessage: 'forbidden_ip_address',
             }),
@@ -180,9 +247,8 @@ describe('OPML service', () => {
         const completeItem = vi.fn(() =>
             Effect.succeed({ state: 'succeeded' as const }),
         );
-        const claimJob = () =>
-            claimed({
-                operationId: 'verified-feed',
+        const startItem = () =>
+            started({
                 title: 'Fallback title',
                 customTitle: 'Custom title',
                 feedUrl: 'https://site.example.test/',
@@ -193,7 +259,7 @@ describe('OPML service', () => {
 
         await expect(
             withOpml(
-                { claimJob, completeItem },
+                { startItem, completeItem },
                 {
                     generateId: () =>
                         Effect.succeed(generatedIds.shift() ?? Number.NaN),
@@ -204,13 +270,9 @@ describe('OPML service', () => {
                             faviconUrl: 'https://site.example.test/favicon.ico',
                         }),
                 },
-                (opml) =>
-                    opml.processQueueMessage(
-                        { operationId: 'verified-feed' },
-                        'consumer',
-                    ),
+                (opml) => opml.importItem(1),
             ),
-        ).resolves.toEqual({ action: 'ack', reason: 'succeeded' });
+        ).resolves.toBe('succeeded');
         expect(completeItem).toHaveBeenCalledWith(
             expect.objectContaining({
                 categoryId: 10,
@@ -245,9 +307,8 @@ describe('OPML service', () => {
                     faviconUrl: null,
                 }),
             );
-        const claimJob = () =>
-            claimed({
-                operationId: 'stale-feed-url',
+        const startItem = () =>
+            started({
                 title: null,
                 customTitle: null,
                 feedUrl: 'https://feed.example.test/old.xml',
@@ -258,18 +319,14 @@ describe('OPML service', () => {
 
         await expect(
             withOpml(
-                { claimJob, completeItem },
+                { startItem, completeItem },
                 {
                     generateId: () => Effect.succeed(ids.shift() ?? Number.NaN),
                     discoverFeed,
                 },
-                (opml) =>
-                    opml.processQueueMessage(
-                        { operationId: 'stale-feed-url' },
-                        'consumer',
-                    ),
+                (opml) => opml.importItem(1),
             ),
-        ).resolves.toEqual({ action: 'ack', reason: 'succeeded' });
+        ).resolves.toBe('succeeded');
         expect(discoverFeed.mock.calls.map(([url]) => url)).toEqual([
             'https://feed.example.test/old.xml',
             'https://site.example.test/',
@@ -286,12 +343,9 @@ describe('OPML service', () => {
         const completeItem = vi.fn(() =>
             Effect.succeed({ state: 'succeeded' as const }),
         );
-        const recordFailure = vi.fn(() =>
-            Effect.succeed({ terminal: true, availableAt: null }),
-        );
-        const claimJob = () =>
-            claimed({
-                operationId: 'invalid-feed',
+        const recordFailure = vi.fn(() => Effect.succeed(true));
+        const startItem = () =>
+            started({
                 title: null,
                 customTitle: null,
                 feedUrl: 'https://site.example.test/page',
@@ -304,20 +358,16 @@ describe('OPML service', () => {
 
         await expect(
             withOpml(
-                { claimJob, completeItem, recordFailure },
+                { startItem, completeItem, recordFailure },
                 { discoverFeed },
-                (opml) =>
-                    opml.processQueueMessage(
-                        { operationId: 'invalid-feed' },
-                        'consumer',
-                    ),
+                (opml) => opml.importItem(1),
             ),
-        ).resolves.toEqual({ action: 'dead', reason: 'terminal_failure' });
+        ).resolves.toBe('failed');
         expect(completeItem).not.toHaveBeenCalled();
         expect(discoverFeed).toHaveBeenCalledTimes(1);
         expect(recordFailure).toHaveBeenCalledWith(
             expect.objectContaining({
-                retryable: false,
+                terminal: true,
                 errorClass: 'FeedParseError',
                 errorMessage: 'unsupported_feed',
             }),

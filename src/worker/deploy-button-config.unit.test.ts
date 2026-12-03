@@ -149,7 +149,6 @@ describe('Deploy-to-Cloudflare configuration', () => {
             'AUTH_OPERATOR_SECRET',
             'AUTH_ORIGIN',
             'FEED_REFRESH_QUEUE_NAME',
-            'OPML_IMPORT_QUEUE_NAME',
             'FAVICON_REFRESH_QUEUE_NAME',
         ]) {
             expect(descriptions[binding]?.description, binding).toBeTruthy();

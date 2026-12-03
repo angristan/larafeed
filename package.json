@@ -54,17 +54,14 @@
             "FEED_REFRESH_QUEUE_NAME": {
                 "description": "Must exactly match the Queue configured for FEED_REFRESH_QUEUE. Keep both default names or change both together."
             },
-            "OPML_IMPORT_QUEUE_NAME": {
-                "description": "Must exactly match the Queue configured for OPML_IMPORT_QUEUE. Keep both default names or change both together."
-            },
             "FAVICON_REFRESH_QUEUE_NAME": {
                 "description": "Must exactly match the Queue configured for FAVICON_REFRESH_QUEUE. Keep both default names or change both together."
             },
             "FEED_REFRESH_QUEUE": {
                 "description": "Carries one durable feed-refresh operation ID per message. Keep its resource name synchronized with FEED_REFRESH_QUEUE_NAME."
             },
-            "OPML_IMPORT_QUEUE": {
-                "description": "Carries one durable OPML-discovery operation ID per message. Keep its resource name synchronized with OPML_IMPORT_QUEUE_NAME."
+            "OPML_IMPORT_WORKFLOW": {
+                "description": "Runs one durable workflow per OPML import, with one retried step per feed."
             },
             "FAVICON_REFRESH_QUEUE": {
                 "description": "Carries one durable favicon-refresh operation ID per message. Keep its resource name synchronized with FAVICON_REFRESH_QUEUE_NAME."
