@@ -215,25 +215,6 @@ const isSanitized = async (svg: Uint8Array) => {
     }
 };
 
-/** D1 hands blobs back as an array of byte values or a buffer. */
-const blobBytes = (value: unknown): Uint8Array | null => {
-    if (value instanceof ArrayBuffer) return new Uint8Array(value);
-    if (ArrayBuffer.isView(value))
-        return new Uint8Array(
-            value.buffer,
-            value.byteOffset,
-            value.byteLength,
-        ).slice();
-    if (
-        Array.isArray(value) &&
-        value.every(
-            (byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255,
-        )
-    )
-        return Uint8Array.from(value as number[]);
-    return null;
-};
-
 const make = Effect.gen(function* () {
     const { db, query, batch } = yield* Database;
     const invariant = (operation: string) => new InvariantError({ operation });
@@ -288,9 +269,8 @@ const make = Effect.gen(function* () {
                 .limit(1),
         );
         if (row === undefined) return null;
-        const bytes = blobBytes(row.body);
-        const contentType = row.contentType;
-        if (bytes === null || (contentType !== PNG && contentType !== SVG))
+        const { body: bytes, contentType } = row;
+        if (contentType !== PNG && contentType !== SVG)
             return yield* invariant('faviconAssets.find');
         const asset: FaviconAsset = { bytes, contentType };
         if (!(yield* Effect.promise(() => isValidAsset(asset, hash))))

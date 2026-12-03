@@ -58,28 +58,9 @@ export const sameBytes = (
     left.byteLength === right.byteLength &&
     left.every((byte, index) => byte === right[index]);
 
-/** D1 returns a BLOB as an ArrayBuffer or, in some paths, a byte array. */
-const toHash = (value: unknown): Uint8Array | null | undefined => {
-    if (value === null) return null;
-    let bytes: Uint8Array | undefined;
-    if (value instanceof ArrayBuffer) {
-        bytes = new Uint8Array(value);
-    } else if (ArrayBuffer.isView(value)) {
-        bytes = new Uint8Array(
-            value.buffer,
-            value.byteOffset,
-            value.byteLength,
-        );
-    } else if (
-        Array.isArray(value) &&
-        value.every(
-            (byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255,
-        )
-    ) {
-        bytes = Uint8Array.from(value as number[]);
-    }
-    return bytes?.byteLength === 32 ? Uint8Array.from(bytes) : undefined;
-};
+/** A stored content hash is 32 bytes; anything else is broken data. */
+const toHash = (value: Uint8Array | null): Uint8Array | null | undefined =>
+    value === null || value.byteLength === 32 ? value : undefined;
 
 const make = Effect.gen(function* () {
     const { db, query } = yield* Database;
@@ -108,7 +89,10 @@ const make = Effect.gen(function* () {
                 contentHtml: sql<
                     string | null
                 >`CASE WHEN ${e.contentStatus} = 'stored' THEN ${ec.contentHtml} ELSE NULL END`,
-                contentHash: currentHash,
+                // NULL when the entry lost its content row.
+                contentHash: sql<Uint8Array | null>`${currentHash}`.mapWith(
+                    ec.contentHash,
+                ),
                 summaryId: es.id,
                 summaryHtml: es.summaryHtml,
                 summaryModel: es.model,

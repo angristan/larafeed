@@ -1,19 +1,7 @@
 /** The account, session, passkey, and token tables. */
-import {
-    customType,
-    integer,
-    sqliteTable,
-    text,
-} from 'drizzle-orm/sqlite-core';
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
-/** A BLOB read as a Uint8Array: D1 returns BLOBs as ArrayBuffers or arrays. */
-const bytes = customType<{
-    data: Uint8Array;
-    driverData: ArrayBuffer | ArrayLike<number>;
-}>({
-    dataType: () => 'blob',
-    fromDriver: (value) => new Uint8Array(value),
-});
+import { bytes } from './columns';
 
 export const users = sqliteTable('users', {
     id: integer().primaryKey(),
