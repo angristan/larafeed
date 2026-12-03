@@ -7,6 +7,7 @@
 export * from './auth';
 export * from './charts';
 export * from './feeds';
+export * from './mcp';
 export * from './reader';
 export * from './subscriptions';
 export * from './summaries';

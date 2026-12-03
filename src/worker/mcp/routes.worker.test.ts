@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:workers';
-import { Effect } from 'effect';
+import { Effect, Layer } from 'effect';
 import { Hono } from 'hono';
 import { beforeAll, describe, expect, it } from 'vitest';
 
@@ -7,18 +7,15 @@ import type { AuthConfig } from '../auth/config';
 import { Unauthenticated } from '../auth/errors';
 import type { AuthRuntime } from '../auth/routes';
 import type { AuthenticatedSession, AuthService } from '../auth/service';
+import { Database } from '../db/database';
 import type { FullContentService } from '../fullcontent/service';
+import { Auth } from '../http/route';
 import { makeD1 } from '../infrastructure/d1';
 import { runSearchIndexer } from '../search/indexer';
-import { makeMcpOAuth } from './oauth';
-import { makeMcpRepository } from './repository';
-import {
-    defaultMcpToolServices,
-    type McpRuntime,
-    type McpToolServicesFactory,
-    makeMcpRequestHandler,
-    registerMcpRoutes,
-} from './routes';
+import { buildService } from '../test/services';
+import { McpRepository } from './repository';
+import { mcpServices, registerMcpRoutes } from './routes';
+import { McpTools } from './server';
 
 /*
  * Drives the real OAuth library, KV, D1, and MCP SDK the way an MCP client
@@ -33,7 +30,7 @@ const REDIRECT_URI = 'http://127.0.0.1:43123/callback';
 // tables check that updated_at is not before created_at.
 const now = 1_760_000_000_000;
 const d1 = makeD1(env.DB);
-const repository = makeMcpRepository(d1);
+const repository = buildService(McpRepository.make);
 
 const OWNER = 7_610_001;
 const OTHER = 7_610_002;
@@ -81,60 +78,46 @@ const authRuntime: AuthRuntime = {
 
 // Article fetching reaches the public web, so the test replaces it with a
 // fixed page. Everything else is the production wiring.
-const toolServices: McpToolServicesFactory = (workerEnv) =>
-    defaultMcpToolServices(workerEnv).pipe(
-        Effect.map((services) => ({
-            ...services,
-            fullContent: {
-                limit: () => Effect.void,
-                fetchContent: (_userId: number, entryId: number) =>
-                    Effect.succeed({
-                        fullContent: {
-                            entryId,
-                            html: '<p>Full article from the website.</p>',
-                            sourceUrl: 'https://example.test/item',
-                            fetchedAt: now,
-                            summary: null,
-                        },
-                    }),
-            } as unknown as FullContentService,
-        })),
-    );
-
-const oauth = makeMcpOAuth({
-    origin: ORIGIN,
-    hasAccess: (_env, props) =>
-        Effect.runPromise(
-            repository.isConnectionActive(props.userId, props.connectionId),
-        ),
-    handleMcp: makeMcpRequestHandler(toolServices),
-});
-
-let nextEventId = 7_690_000;
-const runtime: McpRuntime = {
-    auth: authRuntime,
-    repository,
-    oauth,
-    now: () => now,
-    safeId: () => Effect.sync(() => ++nextEventId),
-};
+const fakeArticles = Layer.effect(
+    McpTools,
+    Effect.map(McpTools, (tools) => ({
+        ...tools,
+        fullContent: {
+            limit: () => Effect.void,
+            fetchContent: (_userId: number, entryId: number) =>
+                Effect.succeed({
+                    fullContent: {
+                        entryId,
+                        html: '<p>Full article from the website.</p>',
+                        sourceUrl: 'https://example.test/item',
+                        fetchedAt: now,
+                        summary: null,
+                    },
+                }),
+        } as unknown as FullContentService,
+    })),
+);
 
 const app = registerMcpRoutes(new Hono<{ Bindings: Env }>(), {
-    runtimeFactory: () => Effect.succeed(runtime),
+    services: (workerEnv) =>
+        fakeArticles.pipe(
+            Layer.provideMerge(
+                mcpServices(
+                    workerEnv,
+                    Layer.merge(
+                        Database.layer(workerEnv.DB),
+                        Layer.succeed(Auth, authRuntime),
+                    ),
+                ),
+            ),
+        ),
 });
 
 const request = (path: string, init: RequestInit = {}) =>
     app.request(`${ORIGIN}${path}`, init, env);
 
 const setEnabled = (userId: number, enabled: boolean) =>
-    Effect.runPromise(
-        repository.setEnabled({
-            userId,
-            enabled,
-            eventId: ++nextEventId,
-            now,
-        }),
-    );
+    Effect.runPromise(repository.setEnabled(userId, enabled));
 
 const base64Url = (data: ArrayBuffer | Uint8Array): string =>
     btoa(String.fromCharCode(...new Uint8Array(data)))

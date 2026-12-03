@@ -5,7 +5,7 @@ import type {
 import { McpConnectedClient } from '@shared/schemas/mcp';
 import { Effect } from 'effect';
 
-import { McpGrantStoreError } from './errors';
+import { StorageError } from '../errors';
 
 // The settings page lists at most this many clients. One user with more than
 // 100 live MCP grants is not a realistic case for a personal reader.
@@ -28,8 +28,7 @@ export interface McpGrantMetadata {
     readonly clientDomain: string | null;
 }
 
-const grantStoreError = (operation: string) => (cause: unknown) =>
-    new McpGrantStoreError({ operation, cause });
+const storageError = (cause: unknown) => new StorageError({ cause });
 
 const metadataString = (metadata: unknown, key: string): string | null => {
     if (typeof metadata !== 'object' || metadata === null) return null;
@@ -74,7 +73,7 @@ const listGrants = (
     oauth: OAuthHelpers,
     userId: number,
     maximum: number,
-): Effect.Effect<GrantSummary[], McpGrantStoreError> =>
+): Effect.Effect<GrantSummary[], StorageError> =>
     Effect.gen(function* () {
         const grants: GrantSummary[] = [];
         let cursor: string | undefined;
@@ -85,7 +84,7 @@ const listGrants = (
                         limit: Math.min(100, maximum - grants.length),
                         ...(cursor === undefined ? {} : { cursor }),
                     }),
-                catch: grantStoreError('mcp.grants.list'),
+                catch: storageError,
             });
             grants.push(...page.items);
             cursor = page.cursor;
@@ -122,7 +121,7 @@ export const findConnectedClient = (
     oauth: OAuthHelpers,
     userId: number,
     grantId: string,
-): Effect.Effect<OwnedGrant | null, McpGrantStoreError> =>
+): Effect.Effect<OwnedGrant | null, StorageError> =>
     listGrants(oauth, userId, MAX_REVOKED_GRANTS).pipe(
         Effect.map((grants) => {
             const grant = grants.find((candidate) => candidate.id === grantId);
@@ -141,17 +140,17 @@ export const deleteGrant = (
     oauth: OAuthHelpers,
     userId: number,
     grantId: string,
-): Effect.Effect<void, McpGrantStoreError> =>
+): Effect.Effect<void, StorageError> =>
     Effect.tryPromise({
         try: () => oauth.revokeGrant(grantId, String(userId)),
-        catch: grantStoreError('mcp.grants.revoke'),
+        catch: storageError,
     });
 
 /** Deletes up to 200 of the user's grants from KV; returns how many. */
 export const deleteAllGrants = (
     oauth: OAuthHelpers,
     userId: number,
-): Effect.Effect<number, McpGrantStoreError> =>
+): Effect.Effect<number, StorageError> =>
     listGrants(oauth, userId, MAX_REVOKED_GRANTS).pipe(
         Effect.flatMap((grants) =>
             Effect.forEach(
@@ -159,7 +158,7 @@ export const deleteAllGrants = (
                 (grant) =>
                     Effect.tryPromise({
                         try: () => oauth.revokeGrant(grant.id, String(userId)),
-                        catch: grantStoreError('mcp.grants.revoke'),
+                        catch: storageError,
                     }),
                 { concurrency: 4, discard: true },
             ).pipe(Effect.as(grants.length)),

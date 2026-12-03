@@ -203,6 +203,9 @@ const jsonResponse = (
 
 export interface RouteInput<Id extends string, Body> {
     readonly request: Request;
+    readonly env: Env;
+    /** Every path parameter, as Hono decodes it. */
+    readonly params: Readonly<Record<string, string>>;
     readonly session: AuthenticatedSession;
     /** Path parameters, each a positive safe integer. */
     readonly ids: Readonly<Record<Id, number>>;
@@ -293,6 +296,8 @@ export const apiRoutes = <R>(options: {
                               );
                     const value = yield* handler({
                         request,
+                        env: context.env,
+                        params: context.req.param(),
                         session,
                         ids,
                         body,

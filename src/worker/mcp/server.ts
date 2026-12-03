@@ -6,38 +6,59 @@ import {
 } from '@modelcontextprotocol/server';
 import type { ReaderEntry } from '@shared/schemas/reader';
 import { ReaderFilter, ReaderOrder } from '@shared/schemas/reader';
-import { Cause, Effect, Exit, Schema } from 'effect';
+import { Cause, Context, Effect, Exit, Layer, Schema } from 'effect';
 import {
     SHOW_ENTRIES_TOOL,
     type ShowEntriesData,
     VIEW_URI,
 } from '../../mcp-app/contract';
+import { FullContent, fullContentOptions } from '../fullcontent/service';
 import { safeErrorClass, spanNames, traceAsync } from '../observability';
-import type { ReaderEntryScope } from '../reader/service';
+import { Reader, type ReaderEntryScope } from '../reader/service';
 import { SearchQueryError, toFtsQuery } from '../search/query';
-import type { SubscriptionService } from '../subscriptions/service';
+import { SubscriptionRepository } from '../subscriptions/repository';
+import { subscriptionOptions } from '../subscriptions/routes';
+import { Subscriptions } from '../subscriptions/service';
 import { registerEntriesView, toShowEntry } from './app';
-import {
-    buildExcerpts,
-    type EntryContentServices,
-    loadEntry,
-    renderEntry,
-} from './entries';
+import { buildExcerpts, loadEntry, renderEntry } from './entries';
 import { entryLine, lines, shortDate } from './format';
 import { MCP_READ_SCOPE, MCP_WRITE_SCOPE } from './oauth';
+import { McpRepository } from './repository';
 import { toolInput } from './schema';
 
-export interface McpToolServices extends EntryContentServices {
-    /** Larafeed's public origin, for absolute favicon URLs in the app. */
-    readonly publicOrigin: string;
-    readonly subscriptions: SubscriptionService;
-    /** Start of each owned entry's stored HTML, keyed by entry ID. */
-    readonly contentPrefixes: (
-        userId: number,
-        entryIds: readonly number[],
-        maxChars: number,
-    ) => Effect.Effect<ReadonlyMap<number, string>, unknown>;
+const makeTools = (env: Env) =>
+    Effect.gen(function* () {
+        return {
+            // Proxied image URLs are relative to Larafeed and need a
+            // session, so MCP clients get the publisher's URLs.
+            reader: yield* Reader.make({ proxyImages: false }),
+            subscriptions: yield* Subscriptions.make(subscriptionOptions(env)),
+            // A broken full-content configuration only disables that
+            // option; every other tool keeps working.
+            fullContent: yield* fullContentOptions(env, {
+                proxyImages: false,
+            }).pipe(
+                Effect.flatMap(FullContent.make),
+                Effect.orElseSucceed(() => null),
+            ),
+            contentPrefixes: (yield* McpRepository).contentPrefixes,
+            /** Larafeed's public origin, for absolute favicon URLs in the app. */
+            publicOrigin: env.AUTH_ORIGIN,
+        };
+    });
+
+/** The services the MCP tools call, built once per env. */
+export class McpTools extends Context.Service<McpTools>()('larafeed/McpTools', {
+    make: makeTools,
+}) {
+    /** It still needs the Database and McpRepository. */
+    static readonly layer = (env: Env) =>
+        Layer.effect(McpTools, makeTools(env)).pipe(
+            Layer.provide(SubscriptionRepository.layer),
+        );
 }
+
+export type McpToolServices = McpTools['Service'];
 
 const SERVER_INFO = { name: 'larafeed', version: '1.0.0' } as const;
 

@@ -1,9 +1,8 @@
 import type { ReaderEntryDetail } from '@shared/schemas/reader';
 import { Effect } from 'effect';
 
-import type { FullContentService } from '../fullcontent/service';
-import type { ReaderService } from '../reader/service';
 import { htmlToText, truncateText } from './content';
+import type { McpToolServices } from './server';
 
 /*
  * Loads one entry for MCP and renders it for a language model: metadata, the
@@ -13,11 +12,7 @@ import { htmlToText, truncateText } from './content';
 
 export type EntryFormat = 'text' | 'html';
 
-export interface EntryContentServices {
-    readonly reader: ReaderService;
-    /** Null when full-article fetching is not configured. */
-    readonly fullContent: FullContentService | null;
-}
+type EntryContentServices = Pick<McpToolServices, 'reader' | 'fullContent'>;
 
 export interface EntryContentOptions {
     readonly format: EntryFormat;
