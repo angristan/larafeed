@@ -1,4 +1,5 @@
 import type { SubscriptionFilterRules } from '@shared/schemas/subscriptions';
+import type { Effect } from 'effect';
 
 export const FEED_REFRESH_JOB_KIND = 'feed_refresh';
 export const FEED_REFRESH_TOPIC = 'feed-refresh';
@@ -46,6 +47,15 @@ export interface RefreshQueueMessage {
 
 export type RefreshTrigger = 'manual' | 'scheduled';
 
+export type JobState =
+    | 'pending'
+    | 'queued'
+    | 'running'
+    | 'succeeded'
+    | 'failed'
+    | 'dead_lettered'
+    | 'canceled';
+
 export interface RefreshJob {
     readonly id: number;
     readonly operationId: string;
@@ -56,15 +66,6 @@ export interface RefreshJob {
     readonly maxAttempts: number;
     readonly availableAt: number;
 }
-
-export type JobState =
-    | 'pending'
-    | 'queued'
-    | 'running'
-    | 'succeeded'
-    | 'failed'
-    | 'dead_lettered'
-    | 'canceled';
 
 export interface CreateRefreshJobInput {
     readonly jobId: number;
@@ -77,19 +78,6 @@ export interface CreateRefreshJobInput {
     readonly manualCooldownMs?: number;
 }
 
-export type CreateRefreshJobResult =
-    | {
-          readonly type: 'created' | 'idempotent';
-          readonly job: RefreshJob;
-      }
-    | { readonly type: 'active'; readonly job: RefreshJob }
-    | { readonly type: 'cooldown'; readonly retryAt: number };
-
-export interface DueFeed {
-    readonly id: number;
-    readonly nextRefreshAt: number;
-}
-
 export interface LeasedOutboxMessage {
     readonly id: number;
     readonly jobId: number;
@@ -98,28 +86,6 @@ export interface LeasedOutboxMessage {
     readonly leaseOwner: string;
     readonly leaseExpiresAt: number;
 }
-
-export interface RefreshRedriveResult {
-    readonly redriven: number;
-    readonly deadLettered: number;
-}
-
-export type ClaimRefreshJobResult =
-    | { readonly type: 'claimed'; readonly claim: RefreshJobClaim }
-    | {
-          readonly type: 'completed';
-          readonly state: 'succeeded' | 'canceled';
-      }
-    | { readonly type: 'dead'; readonly state: 'dead_lettered' }
-    | {
-          readonly type: 'busy';
-          readonly retryAt: number;
-      }
-    | {
-          readonly type: 'unavailable';
-          readonly retryAt: number;
-      }
-    | { readonly type: 'missing' };
 
 export interface RefreshJobClaim {
     readonly jobId: number;
@@ -132,37 +98,17 @@ export interface RefreshJobClaim {
     readonly leaseExpiresAt: number;
 }
 
-export interface FeedSubscriptionFilter {
-    readonly userId: number;
-    readonly filterRevision: number;
-    readonly rules: SubscriptionFilterRules;
-}
-
 export interface FeedRefreshInput extends RefreshJobClaim {
     readonly feedUrl: string;
     readonly siteUrl: string | null;
     readonly etag: string | null;
     readonly lastModified: string | null;
-    readonly subscriptionFilters: readonly FeedSubscriptionFilter[];
+    readonly subscriptionFilters: readonly {
+        readonly userId: number;
+        readonly filterRevision: number;
+        readonly rules: SubscriptionFilterRules;
+    }[];
 }
-
-export interface RefreshEntryUpdateMask {
-    readonly title: boolean;
-    readonly url: boolean;
-    readonly author: boolean;
-    readonly publishedAt: boolean;
-    readonly sourceUpdatedAt: boolean;
-    readonly content: boolean;
-}
-
-export type RefreshEntryContent =
-    | {
-          readonly type: 'stored';
-          readonly html: string;
-          readonly hash: Uint8Array;
-      }
-    | { readonly type: 'empty' }
-    | { readonly type: 'oversized' };
 
 export interface ProcessedRefreshEntry {
     readonly deduplicationKey: Uint8Array;
@@ -172,8 +118,24 @@ export interface ProcessedRefreshEntry {
     readonly author: string | null;
     readonly publishedAt: number;
     readonly sourceUpdatedAt: number | null;
-    readonly updateMask: RefreshEntryUpdateMask;
-    readonly content: RefreshEntryContent;
+    /** The fields the feed provided; a refresh keeps the others. */
+    readonly updateMask: {
+        readonly title: boolean;
+        readonly url: boolean;
+        readonly author: boolean;
+        readonly publishedAt: boolean;
+        readonly sourceUpdatedAt: boolean;
+        readonly content: boolean;
+    };
+    readonly content:
+        | {
+              readonly type: 'stored';
+              readonly html: string;
+              readonly hash: Uint8Array;
+          }
+        | { readonly type: 'empty' }
+        | { readonly type: 'oversized' };
+    /** The subscribers whose filter hides this entry. */
     readonly filteredUserIds: readonly number[];
 }
 
@@ -222,8 +184,14 @@ export type RefreshProcessorResult =
     | RefreshNotModified
     | RefreshFailure;
 
+/** Fetches and parses a feed. Failures come back as a `RefreshFailure`. */
+export type RefreshProcessor = (
+    input: FeedRefreshInput,
+) => Effect.Effect<RefreshProcessorResult>;
+
 export interface CommitRefreshInput {
     readonly claim: RefreshJobClaim;
+    /** The filters the processor applied; the commit checks they are current. */
     readonly subscriptionFilterRevisions: readonly {
         readonly userId: number;
         readonly filterRevision: number;
@@ -269,11 +237,3 @@ export type QueueDecision =
           readonly retryDelaySeconds: number;
       }
     | { readonly action: 'dead'; readonly reason: string };
-
-export interface QueueSender {
-    readonly send: (message: RefreshQueueMessage) => Promise<void>;
-}
-
-export type RefreshProcessor = (
-    input: FeedRefreshInput,
-) => Promise<RefreshProcessorResult>;

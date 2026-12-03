@@ -1,3 +1,23 @@
+import { Schema } from 'effect';
+
+/** The job's lease expired or passed to another worker. */
+export class RefreshLeaseLostError extends Schema.TaggedError<RefreshLeaseLostError>()(
+    'RefreshLeaseLostError',
+    { operationId: Schema.String },
+) {}
+
+export class RefreshAlreadyActiveError extends Schema.TaggedError<RefreshAlreadyActiveError>()(
+    'RefreshAlreadyActiveError',
+    { feedId: Schema.Number },
+) {}
+
+export class ManualRefreshCooldownError extends Schema.TaggedError<ManualRefreshCooldownError>()(
+    'ManualRefreshCooldownError',
+    { feedId: Schema.Number, retryAt: Schema.Number },
+) {}
+
+// The favicon job repository still throws these two. New code uses the
+// shared StorageError and InvariantError.
 export class JobStorageError extends Error {
     readonly _tag = 'JobStorageError';
     readonly operation: string;
@@ -17,51 +37,5 @@ export class JobInvariantError extends Error {
         super(`Job invariant failed during ${operation}: ${message}`);
         this.name = 'JobInvariantError';
         this.operation = operation;
-    }
-}
-
-export class FeedNotFoundError extends Error {
-    readonly _tag = 'FeedNotFoundError';
-    readonly feedId: number;
-
-    constructor(feedId: number) {
-        super(`Feed not found: ${feedId}`);
-        this.name = 'FeedNotFoundError';
-        this.feedId = feedId;
-    }
-}
-
-export class RefreshLeaseLostError extends Error {
-    readonly _tag = 'RefreshLeaseLostError';
-    readonly operationId: string;
-
-    constructor(operationId: string) {
-        super(`Refresh lease is no longer owned: ${operationId}`);
-        this.name = 'RefreshLeaseLostError';
-        this.operationId = operationId;
-    }
-}
-
-export class RefreshAlreadyActiveError extends Error {
-    readonly _tag = 'RefreshAlreadyActiveError';
-    readonly feedId: number;
-
-    constructor(feedId: number) {
-        super(`A refresh is already active for feed: ${feedId}`);
-        this.name = 'RefreshAlreadyActiveError';
-        this.feedId = feedId;
-    }
-}
-
-export class ManualRefreshCooldownError extends Error {
-    readonly _tag = 'ManualRefreshCooldownError';
-    readonly feedId: number;
-    readonly retryAt: number;
-
-    constructor(feedId: number, retryAt: number) {
-        super(`Manual refresh cooldown is active for feed: ${feedId}`);
-        this.name = 'ManualRefreshCooldownError';
-        this.feedId = feedId;
-        this.retryAt = retryAt;
     }
 }

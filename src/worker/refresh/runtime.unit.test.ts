@@ -1,10 +1,25 @@
+import { Effect } from 'effect';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'vitest';
 
+import type { FeedRefreshInput } from '../jobs';
 import {
     makeRefreshProcessor,
     parseRefreshRuntimeConfig,
     resolveFeedFaviconUrl,
 } from './runtime';
+
+/** Runs the processor as a Promise, with Effect's clock stopped. */
+const processorWith = (options: { readonly fetch: typeof fetch }) => {
+    const processor = makeRefreshProcessor(options);
+    return (feed: FeedRefreshInput) =>
+        Effect.runPromise(
+            TestClock.setTime(1_900_000_000_000).pipe(
+                Effect.andThen(processor(feed)),
+                Effect.provide(TestClock.layer()),
+            ),
+        );
+};
 
 const input = {
     jobId: 1,
@@ -24,8 +39,7 @@ const input = {
 
 describe('refresh runtime adapter', () => {
     it('maps sanitized feed output into bounded persistence input', async () => {
-        const processor = makeRefreshProcessor({
-            now: () => 1_900_000_000_000,
+        const processor = processorWith({
             fetch: async () =>
                 new Response(
                     `<rss><channel><title>Example</title><link>https://example.test</link><ttl>120</ttl>
@@ -71,8 +85,7 @@ describe('refresh runtime adapter', () => {
     });
 
     it('evaluates subscription filters without writing nonmatches', async () => {
-        const result = await makeRefreshProcessor({
-            now: () => 1_900_000_000_000,
+        const result = await processorWith({
             fetch: async () =>
                 new Response(
                     `<rss><channel><title>Example</title>
@@ -106,8 +119,7 @@ describe('refresh runtime adapter', () => {
     });
 
     it('uses the stored site when refreshed metadata omits site and icon links', async () => {
-        const result = await makeRefreshProcessor({
-            now: () => 1_900_000_000_000,
+        const result = await processorWith({
             fetch: async () =>
                 new Response(
                     '<rss><channel><title>Example</title></channel></rss>',
@@ -143,8 +155,7 @@ describe('refresh runtime adapter', () => {
     });
 
     it('retries missing responses as gone candidates without provider details', async () => {
-        const processor = makeRefreshProcessor({
-            now: () => 1_900_000_000_000,
+        const processor = processorWith({
             fetch: async () => new Response('gone', { status: 410 }),
         });
 
@@ -162,8 +173,7 @@ describe('refresh runtime adapter', () => {
 
     it('finds the new feed a site advertises after the old URL returns 404', async () => {
         const requested: string[] = [];
-        const processor = makeRefreshProcessor({
-            now: () => 1_900_000_000_000,
+        const processor = processorWith({
             fetch: async (request) => {
                 const url = new Request(request).url;
                 requested.push(url);
@@ -196,8 +206,7 @@ describe('refresh runtime adapter', () => {
     });
 
     it('does not offer the same feed URL as the move target', async () => {
-        const processor = makeRefreshProcessor({
-            now: () => 1_900_000_000_000,
+        const processor = processorWith({
             fetch: async (request) => {
                 const url = new Request(request).url;
                 if (url === 'https://stored.example.test/path') {
@@ -218,8 +227,7 @@ describe('refresh runtime adapter', () => {
 
     it('does not look for a moved feed after other errors', async () => {
         let requests = 0;
-        const processor = makeRefreshProcessor({
-            now: () => 1_900_000_000_000,
+        const processor = processorWith({
             fetch: async () => {
                 requests += 1;
                 return new Response('busy', { status: 503 });
@@ -234,8 +242,7 @@ describe('refresh runtime adapter', () => {
     });
 
     it('explains a web page served at the feed URL and looks for a move', async () => {
-        const processor = makeRefreshProcessor({
-            now: () => 1_900_000_000_000,
+        const processor = processorWith({
             fetch: async (request) => {
                 const url = new Request(request).url;
                 if (url === 'https://stored.example.test/feed.xml') {
@@ -268,9 +275,7 @@ describe('refresh runtime adapter', () => {
 
     it('stores readable messages for parse and network failures', async () => {
         const failWith = (fetch: () => Promise<Response>) =>
-            makeRefreshProcessor({ now: () => 1_900_000_000_000, fetch })(
-                input,
-            );
+            processorWith({ fetch })(input);
 
         await expect(
             failWith(async () => new Response('<rss><channel>')),

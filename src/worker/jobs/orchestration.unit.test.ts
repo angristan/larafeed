@@ -1,13 +1,82 @@
+import { Effect } from 'effect';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it, vi } from 'vitest';
+
 import { makeJobOrchestrator, retryBackoffMs } from './orchestration';
-import type { JobRepository } from './repository';
+import { JobRepository } from './repository';
 import {
     DEFAULT_REFRESH_REDRIVE_AGE_MS,
     FEED_REFRESH_RETENTION_MS,
+    type FeedRefreshInput,
     type LeasedOutboxMessage,
+    type RefreshProcessorResult,
     type RefreshQueueMessage,
     TERMINAL_JOB_RETENTION_MS,
 } from './types';
+
+type Repository = JobRepository['Service'];
+
+/** Repository fakes written as async functions. */
+type RepositoryFakes = {
+    readonly [K in keyof Repository]?: (
+        ...args: Parameters<Repository[K]>
+    ) => Promise<Effect.Success<ReturnType<Repository[K]>>>;
+};
+
+const fromPromise =
+    <Args extends unknown[], A>(run: (...args: Args) => Promise<A>) =>
+    (...args: Args) =>
+        Effect.tryPromise({ try: () => run(...args), catch: (cause) => cause });
+
+/** Builds the orchestrator from async fakes; its methods run at `now`. */
+const orchestrator = (options: {
+    readonly repository: RepositoryFakes;
+    readonly send: (message: RefreshQueueMessage) => Promise<unknown>;
+    readonly processor: (
+        input: FeedRefreshInput,
+    ) => Promise<RefreshProcessorResult>;
+    readonly scheduleFavicon?: (feedId: number) => Promise<unknown>;
+    readonly generateId?: () => Promise<number>;
+    readonly generateToken: () => Promise<string>;
+    readonly now: number;
+}) => {
+    const repository = Object.fromEntries(
+        Object.entries(options.repository).map(([name, fake]) => [
+            name,
+            fromPromise(fake as (...args: unknown[]) => Promise<unknown>),
+        ]),
+    ) as unknown as Repository;
+    const { scheduleFavicon, generateId } = options;
+    const service = Effect.runSync(
+        makeJobOrchestrator({
+            send: fromPromise(options.send),
+            processor: (input) =>
+                Effect.promise(() => options.processor(input)),
+            generateToken: fromPromise(options.generateToken),
+            ...(scheduleFavicon && {
+                scheduleFavicon: fromPromise(scheduleFavicon),
+            }),
+            ...(generateId && { generateId: fromPromise(generateId) }),
+        }).pipe(Effect.provideService(JobRepository, repository)),
+    );
+    const at = <A, E>(effect: Effect.Effect<A, E>) =>
+        Effect.runPromise(
+            TestClock.setTime(options.now).pipe(
+                Effect.andThen(effect),
+                Effect.provide(TestClock.layer()),
+            ),
+        );
+    return {
+        dispatchOutbox: (limit?: number, operationId?: string) =>
+            at(service.dispatchOutbox(limit, operationId)),
+        processQueueMessage: (body: unknown) =>
+            at(service.processQueueMessage(body)),
+        reserveDueRefreshes: (limit?: number) =>
+            at(service.reserveDueRefreshes(limit)),
+        runCron: (input: Parameters<typeof service.runCron>[0]) =>
+            at(service.runCron(input)),
+    };
+};
 
 const unusedProcessor = async () => ({
     type: 'not_modified' as const,
@@ -25,9 +94,6 @@ const leasedMessage: LeasedOutboxMessage = {
     leaseExpiresAt: 2_000,
 };
 
-const repository = (overrides: Partial<JobRepository>): JobRepository =>
-    overrides as JobRepository;
-
 const sequentialIds = () => {
     let id = 100;
     return async () => {
@@ -40,17 +106,17 @@ describe('job orchestration', () => {
     it('sends only stable operation IDs and recovers ambiguous sends by duplication', async () => {
         const sent: RefreshQueueMessage[] = [];
         let markAttempts = 0;
-        const service = makeJobOrchestrator({
-            repository: repository({
+        const service = orchestrator({
+            repository: {
                 leaseOutbox: async () => [leasedMessage],
                 markDispatched: async () => {
                     markAttempts += 1;
                     if (markAttempts === 1) throw new Error('D1 unavailable');
                 },
-            }),
-            queue: { send: async (message) => void sent.push(message) },
+            },
+            send: async (message) => void sent.push(message),
             processor: unusedProcessor,
-            now: () => 1_000,
+            now: 1_000,
             generateToken: async () => 'owner-token',
         });
 
@@ -77,19 +143,19 @@ describe('job orchestration', () => {
     it('dispatches only the requested refresh operation immediately', async () => {
         const leaseOutbox = vi.fn(async () => [leasedMessage]);
         const sent: RefreshQueueMessage[] = [];
-        const service = makeJobOrchestrator({
-            repository: repository({
+        const service = orchestrator({
+            repository: {
                 leaseOutbox,
                 markDispatched: async () => undefined,
-            }),
-            queue: { send: async (message) => void sent.push(message) },
+            },
+            send: async (message) => void sent.push(message),
             processor: unusedProcessor,
-            now: () => 1_000,
+            now: 1_000,
             generateToken: async () => 'owner-token',
         });
 
         await expect(
-            service.dispatchOperation('refresh-operation'),
+            service.dispatchOutbox(1, 'refresh-operation'),
         ).resolves.toEqual({
             leased: 1,
             sent: 1,
@@ -108,22 +174,20 @@ describe('job orchestration', () => {
 
     it('releases failed sends with exponential bounded backoff', async () => {
         let releasedAt = 0;
-        const service = makeJobOrchestrator({
-            repository: repository({
+        const service = orchestrator({
+            repository: {
                 leaseOutbox: async () => [
                     { ...leasedMessage, attemptCount: 4 },
                 ],
                 releaseOutbox: async (input) => {
                     releasedAt = input.availableAt;
                 },
-            }),
-            queue: {
-                send: async () => {
-                    throw new Error('queue unavailable');
-                },
+            },
+            send: async () => {
+                throw new Error('queue unavailable');
             },
             processor: unusedProcessor,
-            now: () => 10_000,
+            now: 10_000,
             generateToken: async () => 'owner-token',
         });
 
@@ -141,8 +205,8 @@ describe('job orchestration', () => {
         const scheduleFavicon = vi.fn(() =>
             Promise.reject(new Error('favicon Queue unavailable')),
         );
-        const service = makeJobOrchestrator({
-            repository: repository({
+        const service = orchestrator({
+            repository: {
                 claimRefreshJob: async ({ operationId, owner }) => ({
                     type: 'claimed',
                     claim: {
@@ -167,8 +231,8 @@ describe('job orchestration', () => {
                 commitRefresh: async (input) => {
                     committedEntries = input.entries;
                 },
-            }),
-            queue: { send: async () => undefined },
+            },
+            send: async () => undefined,
             scheduleFavicon,
             processor: async () => ({
                 type: 'success',
@@ -197,7 +261,7 @@ describe('job orchestration', () => {
                     },
                 ],
             }),
-            now: () => 10_000,
+            now: 10_000,
             generateId: async () => {
                 generatedIds += 1;
                 return 1_000 + generatedIds;
@@ -216,8 +280,8 @@ describe('job orchestration', () => {
 
     it('releases a claimed job when refresh commit orchestration fails', async () => {
         const releaseRefreshJobLease = vi.fn(async () => true);
-        const service = makeJobOrchestrator({
-            repository: repository({
+        const service = orchestrator({
+            repository: {
                 claimRefreshJob: async ({ operationId, owner }) => ({
                     type: 'claimed',
                     claim: {
@@ -243,8 +307,8 @@ describe('job orchestration', () => {
                     throw new Error('stale filter snapshot');
                 },
                 releaseRefreshJobLease,
-            }),
-            queue: { send: async () => undefined },
+            },
+            send: async () => undefined,
             processor: async () => ({
                 type: 'not_modified',
                 etag: null,
@@ -252,7 +316,7 @@ describe('job orchestration', () => {
                 nextRefreshAt: 70_000,
                 httpStatus: 304,
             }),
-            now: () => 10_000,
+            now: 10_000,
             generateId: async () => 1_000,
             generateToken: async () => 'lease-owner',
         });
@@ -281,8 +345,8 @@ describe('job orchestration', () => {
             .spyOn(console, 'error')
             .mockImplementation(() => undefined);
         const recordRefreshFailure = vi.fn(async () => undefined);
-        const service = makeJobOrchestrator({
-            repository: repository({
+        const service = orchestrator({
+            repository: {
                 claimRefreshJob: async ({ operationId, owner }) => ({
                     type: 'claimed',
                     claim: {
@@ -305,8 +369,8 @@ describe('job orchestration', () => {
                     subscriptionFilters: [],
                 }),
                 recordRefreshFailure,
-            }),
-            queue: { send: async () => undefined },
+            },
+            send: async () => undefined,
             processor: async () => ({
                 type: 'failure',
                 retryable: true,
@@ -315,7 +379,7 @@ describe('job orchestration', () => {
                 errorMessage: 'Feed returned HTTP 429',
                 httpStatus: 429,
             }),
-            now: () => 10_000,
+            now: 10_000,
             generateId: async () => 1_000,
             generateToken: async () => 'lease-owner',
         });
@@ -337,8 +401,8 @@ describe('job orchestration', () => {
     });
 
     it('returns individual ack retry and dead decisions without Queue globals', async () => {
-        const service = makeJobOrchestrator({
-            repository: repository({
+        const service = orchestrator({
+            repository: {
                 claimRefreshJob: async ({ operationId }) => {
                     if (operationId === 'done') {
                         return { type: 'completed', state: 'succeeded' };
@@ -348,10 +412,10 @@ describe('job orchestration', () => {
                         retryAt: 11_500,
                     };
                 },
-            }),
-            queue: { send: async () => undefined },
+            },
+            send: async () => undefined,
             processor: unusedProcessor,
-            now: () => 10_000,
+            now: 10_000,
             generateToken: async () => 'owner-token',
         });
 
@@ -375,8 +439,8 @@ describe('job orchestration', () => {
 
     it('runs bounded stale recovery, due reservation, dispatch, and retention cleanup', async () => {
         const calls: string[] = [];
-        const service = makeJobOrchestrator({
-            repository: repository({
+        const service = orchestrator({
+            repository: {
                 recoverStaleJobLeases: async (_now, limit) => {
                     calls.push(`recover:${limit}`);
                     return 2;
@@ -411,10 +475,10 @@ describe('job orchestration', () => {
                     },
                 }),
                 leaseOutbox: async () => [],
-            }),
-            queue: { send: async () => undefined },
+            },
+            send: async () => undefined,
             processor: unusedProcessor,
-            now: () => 400 * 24 * 60 * 60_000,
+            now: 400 * 24 * 60 * 60_000,
             generateId: sequentialIds(),
             generateToken: async () => 'token',
         });

@@ -1,18 +1,21 @@
+import { Effect, Layer } from 'effect';
+
+import { Database } from '../db/database';
+import { servicesPerEnv } from '../http/route';
+import { JobOrchestrator, type QueueDecision } from '../jobs';
 import { recordCronResult, recordQueueDecision } from '../observability';
 import { singleQueueMessage } from '../queue';
-import { makeRefreshRuntime } from './runtime';
+import { RefreshConfig, refreshLayer } from './runtime';
+
+const provideRefresh = servicesPerEnv((env) =>
+    refreshLayer(env).pipe(Layer.provide(Database.layer(env.DB))),
+);
 
 const MAX_QUEUE_DELAY_SECONDS = 12 * 60 * 60;
 
 const applyDecision = (
     message: Message<unknown>,
-    decision:
-        | { readonly action: 'ack' | 'dead'; readonly reason: string }
-        | {
-              readonly action: 'retry';
-              readonly reason: string;
-              readonly retryDelaySeconds: number;
-          },
+    decision: QueueDecision,
 ): void => {
     if (decision.action === 'retry') {
         message.retry({
@@ -43,10 +46,10 @@ export const handleRefreshQueue = async (
         return;
     }
 
-    const { orchestrator } = makeRefreshRuntime(env);
-    const decision = await orchestrator.processQueueMessage(
-        message.body,
-        `queue:${message.id}`,
+    const decision = await Effect.runPromise(
+        JobOrchestrator.use((jobs) =>
+            jobs.processQueueMessage(message.body, `queue:${message.id}`),
+        ).pipe(provideRefresh(env)),
     );
     recordQueueDecision('refresh', decision);
     applyDecision(message, decision);
@@ -56,17 +59,22 @@ export const handleRefreshCron = async (
     _controller: ScheduledController,
     env: Env,
 ): Promise<void> => {
-    const runtime = makeRefreshRuntime(env);
-    const result = await runtime.orchestrator.runCron({
-        reserve: runtime.config.schedulerEnabled,
-        dispatch: runtime.config.dispatchEnabled,
-        dueLimit: runtime.config.dueLimit,
-        dispatchLimit: Math.min(100, runtime.config.dueLimit * 2),
-        staleLeaseLimit: runtime.config.dueLimit,
-        redriveLimit: runtime.config.dueLimit,
-        cleanupLimit: 100,
-        jobCleanupLimit: 100,
-    });
+    const result = await Effect.runPromise(
+        Effect.gen(function* () {
+            const config = yield* RefreshConfig;
+            const jobs = yield* JobOrchestrator;
+            return yield* jobs.runCron({
+                reserve: config.schedulerEnabled,
+                dispatch: config.dispatchEnabled,
+                dueLimit: config.dueLimit,
+                dispatchLimit: Math.min(100, config.dueLimit * 2),
+                staleLeaseLimit: config.dueLimit,
+                redriveLimit: config.dueLimit,
+                cleanupLimit: 100,
+                jobCleanupLimit: 100,
+            });
+        }).pipe(provideRefresh(env)),
+    );
     recordCronResult(
         'refresh',
         {

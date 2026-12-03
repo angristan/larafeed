@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Cause, Clock, Context, Effect, Layer, Schema } from 'effect';
 
 import { faviconRefreshEnabled } from '../favicons/cron';
 import { makeFaviconRuntime } from '../favicons/runtime';
@@ -9,12 +9,14 @@ import {
     makeFeedRefreshService,
     validateFeedUrl,
 } from '../feeds';
-import { makeD1 } from '../infrastructure/d1';
 import {
-    makeJobOrchestrator,
-    makeJobRepository,
+    type FeedRefreshInput,
+    JobOrchestrator,
+    JobRepository,
     type RefreshFailure,
     type RefreshProcessor,
+    type RefreshProcessorResult,
+    type RefreshQueueMessage,
 } from '../jobs';
 import {
     compileFilterRules,
@@ -28,15 +30,16 @@ export interface RefreshRuntimeConfig {
     readonly dueLimit: number;
 }
 
-export interface RefreshRuntime {
-    readonly config: RefreshRuntimeConfig;
-    readonly orchestrator: ReturnType<typeof makeJobOrchestrator>;
-}
+/** The refresh configuration or a binding it needs is broken. */
+export class RefreshUnavailable extends Schema.TaggedError<RefreshUnavailable>()(
+    'RefreshUnavailable',
+    { cause: Schema.Defect() },
+) {}
 
-export interface RefreshRuntimeOptions {
-    readonly fetch?: typeof globalThis.fetch;
-    readonly now?: () => number;
-}
+export class RefreshConfig extends Context.Service<
+    RefreshConfig,
+    RefreshRuntimeConfig
+>()('larafeed/RefreshConfig') {}
 
 const parseBoolean = (name: string, value: string): boolean => {
     if (value === 'true') return true;
@@ -161,139 +164,160 @@ const sameFeedUrl = (left: string, right: string): boolean => {
 };
 
 export const makeRefreshProcessor = (
-    options: RefreshRuntimeOptions,
+    options: { readonly fetch?: typeof globalThis.fetch } = {},
 ): RefreshProcessor => {
-    const now = options.now ?? Date.now;
-    const feedService = makeFeedRefreshService({
-        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-        now,
-    });
+    const feedService = makeFeedRefreshService(options);
 
     /**
-     * A feed URL that answers 404 or 410, or a web page, has often moved. Look for the feeds
-     * its site advertises, or serves at common paths, and return the first
-     * one that is a different feed.
+     * A feed URL that answers 404 or 410, or a web page, has often moved.
+     * Look for the feeds its site advertises, or serves at common paths,
+     * and return the first one that is a different feed.
      */
-    const findMovedFeed = async (input: {
-        readonly feedUrl: string;
-        readonly siteUrl: string | null;
-    }): Promise<string | null> => {
+    const findMovedFeed = (input: FeedRefreshInput) => {
         let siteUrl: string;
         try {
             siteUrl = input.siteUrl ?? new URL(input.feedUrl).origin;
         } catch {
-            return null;
+            return Effect.succeed(null);
         }
-        const discovery = await Effect.runPromise(
-            feedService
-                .discoverCandidates(siteUrl)
-                .pipe(Effect.orElseSucceed(() => null)),
+        return feedService.discoverCandidates(siteUrl).pipe(
+            Effect.map(
+                ({ candidates }) =>
+                    candidates.find(
+                        ({ result }) =>
+                            !sameFeedUrl(result.finalUrl, input.feedUrl),
+                    )?.result.finalUrl ?? null,
+            ),
+            Effect.orElseSucceed(() => null),
         );
-        const candidate = discovery?.candidates.find(
-            ({ result }) => !sameFeedUrl(result.finalUrl, input.feedUrl),
-        );
-        return candidate?.result.finalUrl ?? null;
     };
 
-    return async (input) => {
-        const startedAt = now();
-        try {
-            const result = await Effect.runPromise(
-                feedService.refresh({
-                    url: input.feedUrl,
-                    etag: input.etag,
-                    lastModified: input.lastModified,
-                }),
-            );
-            const durationMs = Math.max(0, now() - startedAt);
-            if (result.kind === 'not-modified') {
-                return {
-                    type: 'not_modified',
-                    etag: result.etag,
-                    lastModified: result.lastModified,
-                    publisherRefreshIntervalMs:
-                        result.publisherRefreshIntervalMs,
-                    httpStatus: 304,
-                    durationMs,
-                };
-            }
-
-            const siteUrl = result.feed.siteUrl ?? input.siteUrl;
-            const subscriptionFilters = input.subscriptionFilters.map(
-                ({ userId, rules }) => ({
-                    userId,
-                    rules: compileFilterRules(rules),
-                }),
-            );
+    const refresh = Effect.fnUntraced(function* (
+        input: FeedRefreshInput,
+        elapsed: Effect.Effect<number>,
+    ) {
+        const result = yield* feedService.refresh({
+            url: input.feedUrl,
+            etag: input.etag,
+            lastModified: input.lastModified,
+        });
+        const durationMs = yield* elapsed;
+        if (result.kind === 'not-modified') {
             return {
-                type: 'success',
+                type: 'not_modified',
                 etag: result.etag,
                 lastModified: result.lastModified,
                 publisherRefreshIntervalMs: result.publisherRefreshIntervalMs,
-                httpStatus: result.httpStatus,
+                httpStatus: 304,
                 durationMs,
-                feedName: result.feed.title,
-                siteUrl,
-                faviconUrl: resolveFeedFaviconUrl(
-                    result.feed.faviconUrl,
-                    siteUrl,
-                ),
-                entries: await Effect.runPromise(
-                    Effect.forEach(result.entries, (entry) => {
-                        const candidate = {
-                            title: entry.title,
-                            author: entry.author,
-                            contentHtml: entry.contentHtml,
-                        };
-                        const filteredUserIds = subscriptionFilters
-                            .filter(({ rules }) =>
-                                matchesSubscriptionFilter(candidate, rules),
-                            )
-                            .map(({ userId }) => userId);
-                        return prepareRefreshEntry(entry, filteredUserIds);
-                    }),
-                ),
-            };
-        } catch (cause) {
-            const failure = classifiedFailure(
-                cause,
-                Math.max(0, now() - startedAt),
-            );
-            return failure.markGone === true || isHtmlPage(cause)
-                ? { ...failure, movedToUrl: await findMovedFeed(input) }
-                : failure;
+            } satisfies RefreshProcessorResult;
         }
-    };
-};
 
-export const makeRefreshRuntime = (
-    env: Env,
-    options: RefreshRuntimeOptions = {},
-): RefreshRuntime => {
-    const config = parseRefreshRuntimeConfig(env);
-    const d1 = makeD1(env.DB);
-    const repository = makeJobRepository(d1);
-    const favicon = faviconRefreshEnabled(env)
-        ? makeFaviconRuntime(env, options).orchestrator
-        : null;
-    const orchestrator = makeJobOrchestrator({
-        repository,
-        queue: {
-            send: async (message) => {
-                await env.FEED_REFRESH_QUEUE.send(message, {
-                    contentType: 'json',
-                });
-            },
-        },
-        processor: makeRefreshProcessor(options),
-        ...(favicon === null
-            ? {}
-            : {
-                  scheduleFavicon: (feedId: number) =>
-                      favicon.scheduleFeed(feedId),
-              }),
-        ...(options.now === undefined ? {} : { now: options.now }),
+        const siteUrl = result.feed.siteUrl ?? input.siteUrl;
+        const filters = input.subscriptionFilters.map(({ userId, rules }) => ({
+            userId,
+            rules: compileFilterRules(rules),
+        }));
+        const entries = yield* Effect.forEach(result.entries, (entry) => {
+            const candidate = {
+                title: entry.title,
+                author: entry.author,
+                contentHtml: entry.contentHtml,
+            };
+            const filteredUserIds = filters
+                .filter(({ rules }) =>
+                    matchesSubscriptionFilter(candidate, rules),
+                )
+                .map(({ userId }) => userId);
+            return prepareRefreshEntry(entry, filteredUserIds);
+        });
+        return {
+            type: 'success',
+            etag: result.etag,
+            lastModified: result.lastModified,
+            publisherRefreshIntervalMs: result.publisherRefreshIntervalMs,
+            httpStatus: result.httpStatus,
+            durationMs,
+            feedName: result.feed.title,
+            siteUrl,
+            faviconUrl: resolveFeedFaviconUrl(result.feed.faviconUrl, siteUrl),
+            entries,
+        } satisfies RefreshProcessorResult;
     });
 
-    return { config, orchestrator };
+    return Effect.fnUntraced(function* (input) {
+        const startedAt = yield* Clock.currentTimeMillis;
+        const elapsed = Clock.currentTimeMillis.pipe(
+            Effect.map((now) => Math.max(0, now - startedAt)),
+        );
+        return yield* refresh(input, elapsed).pipe(
+            Effect.catchCause(
+                (cause): Effect.Effect<RefreshProcessorResult> => {
+                    if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+                    const error = Cause.squash(cause);
+                    return elapsed.pipe(
+                        Effect.flatMap((durationMs) => {
+                            const failure = classifiedFailure(
+                                error,
+                                durationMs,
+                            );
+                            return failure.markGone === true ||
+                                isHtmlPage(error)
+                                ? findMovedFeed(input).pipe(
+                                      Effect.map((movedToUrl) => ({
+                                          ...failure,
+                                          movedToUrl,
+                                      })),
+                                  )
+                                : Effect.succeed(failure);
+                        }),
+                    );
+                },
+            ),
+        );
+    });
 };
+
+const orchestratorOptions = (env: Env) =>
+    Effect.try({
+        try: () => {
+            const favicon = faviconRefreshEnabled(env)
+                ? makeFaviconRuntime(env).orchestrator
+                : null;
+            return {
+                send: (message: RefreshQueueMessage) =>
+                    Effect.tryPromise({
+                        try: () =>
+                            env.FEED_REFRESH_QUEUE.send(message, {
+                                contentType: 'json',
+                            }),
+                        catch: (cause) => cause,
+                    }),
+                processor: makeRefreshProcessor(),
+                ...(favicon !== null && {
+                    scheduleFavicon: (feedId: number) =>
+                        Effect.tryPromise({
+                            try: () => favicon.scheduleFeed(feedId),
+                            catch: (cause) => cause,
+                        }),
+                }),
+            };
+        },
+        catch: (cause) => new RefreshUnavailable({ cause }),
+    });
+
+/** The refresh configuration and job services of `env`; needs `Database`. */
+export const refreshLayer = (env: Env) =>
+    Layer.merge(
+        Layer.effect(
+            RefreshConfig,
+            Effect.try({
+                try: () => parseRefreshRuntimeConfig(env),
+                catch: (cause) => new RefreshUnavailable({ cause }),
+            }),
+        ),
+        Layer.effect(
+            JobOrchestrator,
+            orchestratorOptions(env).pipe(Effect.flatMap(JobOrchestrator.make)),
+        ),
+    ).pipe(Layer.provide(JobRepository.layer));

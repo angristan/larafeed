@@ -9,8 +9,11 @@ import { Reader } from '../reader/service';
 import { SubscriptionRepository } from '../subscriptions/repository';
 import { atTime, buildService } from '../test/services';
 import { RefreshLeaseLostError } from './errors';
-import { makeJobOrchestrator } from './orchestration';
-import { makeJobRepository } from './repository';
+import {
+    type JobOrchestratorOptions,
+    makeJobOrchestrator,
+} from './orchestration';
+import { JobRepository } from './repository';
 import {
     DEFAULT_REFRESH_INTERVAL_MS,
     DEFAULT_REFRESH_REDRIVE_AGE_MS,
@@ -19,8 +22,40 @@ import {
     type RefreshJobClaim,
 } from './types';
 
+type Promised<S> = {
+    readonly [K in keyof S]: S[K] extends (
+        ...args: infer P
+    ) => Effect.Effect<infer A, infer _E>
+        ? (...args: P) => Promise<A>
+        : never;
+};
+
+/** Exposes each service method as a Promise, run at `now` when given. */
+const promised = <S extends object>(service: S, now?: number): Promised<S> =>
+    Object.fromEntries(
+        Object.entries(service).map(([name, method]) => [
+            name,
+            (...args: unknown[]) => {
+                const effect = method(...args);
+                return Effect.runPromise(
+                    now === undefined ? effect : atTime(now)(effect),
+                );
+            },
+        ]),
+    ) as Promised<S>;
+
 const d1 = makeD1(env.DB);
-const repository = makeJobRepository(d1);
+const jobRepository = buildService(JobRepository.make);
+const repository = promised(jobRepository);
+const orchestrator = (options: JobOrchestratorOptions, now: number) =>
+    promised(
+        Effect.runSync(
+            makeJobOrchestrator(options).pipe(
+                Effect.provideService(JobRepository, jobRepository),
+            ),
+        ),
+        now,
+    );
 const reader = buildService(Reader.make({ proxyImages: true }));
 const bytes = (value: number, length = 32) =>
     new Uint8Array(length).fill(value % 255 || 1);
@@ -736,7 +771,10 @@ describe('durable feed refresh jobs', () => {
         };
         await expect(
             repository.markDispatched(opmlMessage, now),
-        ).rejects.toThrow('dispatch lease was lost');
+        ).rejects.toMatchObject({
+            _tag: 'InvariantError',
+            operation: 'jobs.markDispatched',
+        });
         await expect(
             repository.releaseOutbox({
                 message: opmlMessage,
@@ -745,7 +783,10 @@ describe('durable feed refresh jobs', () => {
                 errorClass: 'queue_unavailable',
                 errorMessage: 'Refresh dispatcher must not release OPML work',
             }),
-        ).rejects.toThrow('outbox lease was lost');
+        ).rejects.toMatchObject({
+            _tag: 'InvariantError',
+            operation: 'jobs.releaseOutbox',
+        });
         await expect(
             first<{
                 job_state: string;
@@ -826,25 +867,24 @@ describe('durable feed refresh jobs', () => {
         const sent: { operationId: string }[] = [];
         let historyId = 323_200;
         let processorCalls = 0;
-        const service = makeJobOrchestrator({
-            repository,
-            queue: { send: async (body) => void sent.push(body) },
-            processor: async () => {
-                processorCalls += 1;
-                return {
-                    type: 'not_modified',
-                    etag: null,
-                    lastModified: null,
-                    httpStatus: 304,
-                };
+        const service = orchestrator(
+            {
+                send: (body) => Effect.sync(() => void sent.push(body)),
+                processor: () =>
+                    Effect.sync(() => {
+                        processorCalls += 1;
+                        return {
+                            type: 'not_modified',
+                            etag: null,
+                            lastModified: null,
+                            httpStatus: 304,
+                        };
+                    }),
+                generateId: () => Effect.sync(() => (historyId += 1)),
+                generateToken: () => Effect.succeed('recovery-owner'),
             },
-            now: () => recoveredAt,
-            generateId: async () => {
-                historyId += 1;
-                return historyId;
-            },
-            generateToken: async () => 'recovery-owner',
-        });
+            recoveredAt,
+        );
         await expect(service.dispatchOutbox(1)).resolves.toMatchObject({
             sent: 1,
         });
@@ -1145,23 +1185,22 @@ describe('durable feed refresh jobs', () => {
         );
 
         let nextId = 325_200;
-        const orchestrator = makeJobOrchestrator({
-            repository,
-            queue: { send: async () => undefined },
-            processor: async () => ({
-                type: 'not_modified',
-                etag: null,
-                lastModified: null,
-                httpStatus: 304,
-            }),
-            now: () => nextRefreshAt,
-            generateId: async () => {
-                nextId += 1;
-                return nextId;
+        const service = orchestrator(
+            {
+                send: () => Effect.void,
+                processor: () =>
+                    Effect.succeed({
+                        type: 'not_modified',
+                        etag: null,
+                        lastModified: null,
+                        httpStatus: 304,
+                    }),
+                generateId: () => Effect.sync(() => (nextId += 1)),
+                generateToken: () => Effect.succeed('token'),
             },
-            generateToken: async () => 'token',
-        });
-        const reserved = await orchestrator.reserveDueRefreshes(1);
+            nextRefreshAt,
+        );
+        const reserved = await service.reserveDueRefreshes(1);
         expect(reserved.reserved).toBe(1);
         expect(reserved.operations).toEqual([
             `feed-refresh:scheduled:${feedId}:${nextRefreshAt}`,
@@ -1344,31 +1383,30 @@ describe('durable feed refresh jobs', () => {
         await createJob(feedId, 341_001, now);
         let processorCalls = 0;
         let generatedId = 342_000;
-        const service = makeJobOrchestrator({
-            repository,
-            queue: { send: async () => undefined },
-            processor: async (input) => {
-                processorCalls += 1;
-                expect(input).toMatchObject({
-                    feedId,
-                    etag: null,
-                    lastModified: null,
-                });
-                return {
-                    type: 'not_modified',
-                    etag: 'etag-304',
-                    lastModified: 'Mon, 01 Jan 2024 00:00:00 GMT',
-                    httpStatus: 304,
-                    durationMs: 12,
-                };
+        const service = orchestrator(
+            {
+                send: () => Effect.void,
+                processor: (input) =>
+                    Effect.sync(() => {
+                        processorCalls += 1;
+                        expect(input).toMatchObject({
+                            feedId,
+                            etag: null,
+                            lastModified: null,
+                        });
+                        return {
+                            type: 'not_modified',
+                            etag: 'etag-304',
+                            lastModified: 'Mon, 01 Jan 2024 00:00:00 GMT',
+                            httpStatus: 304,
+                            durationMs: 12,
+                        };
+                    }),
+                generateId: () => Effect.sync(() => (generatedId += 1)),
+                generateToken: () => Effect.succeed('consumer-owner'),
             },
-            now: () => now + 10,
-            generateId: async () => {
-                generatedId += 1;
-                return generatedId;
-            },
-            generateToken: async () => 'consumer-owner',
-        });
+            now + 10,
+        );
 
         await expect(
             service.processQueueMessage({ operationId: 'operation-341001' }),

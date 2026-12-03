@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Cause, Clock, Context, Effect, Layer, Result } from 'effect';
 
 import { generateRandomToken, generateSafeId } from '../auth/crypto';
 import {
@@ -10,7 +10,7 @@ import {
     ManualRefreshCooldownError,
     RefreshAlreadyActiveError,
 } from './errors';
-import type { JobRepository } from './repository';
+import { JobRepository } from './repository';
 import {
     DEFAULT_JOB_LEASE_MS,
     DEFAULT_MAX_ATTEMPTS,
@@ -25,88 +25,39 @@ import {
     MAX_OUTBOX_MESSAGES,
     MAX_TERMINAL_JOB_CLEANUP,
     type QueueDecision,
-    type QueueSender,
-    type RefreshJob,
     type RefreshJobClaim,
     type RefreshProcessor,
     type RefreshProcessorResult,
     type RefreshQueueMessage,
+    type RefreshTrigger,
     TERMINAL_JOB_RETENTION_MS,
 } from './types';
 
-export interface JobOrchestratorDependencies {
-    readonly repository: JobRepository;
-    readonly queue: QueueSender;
+export interface JobOrchestratorOptions {
+    readonly send: (
+        message: RefreshQueueMessage,
+    ) => Effect.Effect<void, unknown>;
     readonly processor: RefreshProcessor;
-    readonly scheduleFavicon?: (feedId: number) => Promise<unknown>;
-    readonly now?: () => number;
-    readonly generateId?: () => Promise<number>;
-    readonly generateToken?: () => Promise<string>;
+    readonly scheduleFavicon?: (
+        feedId: number,
+    ) => Effect.Effect<unknown, unknown>;
+    readonly generateId?: () => Effect.Effect<number, unknown>;
+    readonly generateToken?: () => Effect.Effect<string, unknown>;
     readonly jobLeaseMs?: number;
     readonly outboxLeaseMs?: number;
     readonly maxAttempts?: number;
 }
 
-export interface DispatchResult {
-    readonly leased: number;
-    readonly sent: number;
-    readonly released: number;
-    readonly ambiguous: number;
+export interface CronOptions {
+    readonly reserve?: boolean;
+    readonly dispatch?: boolean;
+    readonly dueLimit?: number;
+    readonly dispatchLimit?: number;
+    readonly staleLeaseLimit?: number;
+    readonly redriveLimit?: number;
+    readonly cleanupLimit?: number;
+    readonly jobCleanupLimit?: number;
 }
-
-export interface CronResult {
-    readonly recoveredJobs: number;
-    readonly redrivenJobs: number;
-    readonly deadLetteredJobs: number;
-    readonly reservedJobs: number;
-    readonly dispatched: DispatchResult;
-    readonly refreshHistoryDeleted: number;
-    readonly terminalJobsDeleted: number;
-}
-
-export interface JobOrchestrator {
-    readonly createManualRefresh: (
-        feedId: number,
-        operationId?: string,
-    ) => Promise<{
-        readonly operationId: string;
-        readonly created: boolean;
-        readonly job: RefreshJob;
-    }>;
-    readonly requestManualRefresh: (
-        feedId: number,
-        operationId?: string,
-    ) => Promise<{
-        readonly operationId: string;
-        readonly created: boolean;
-        readonly job: RefreshJob;
-    }>;
-    readonly reserveDueRefreshes: (limit?: number) => Promise<{
-        readonly reserved: number;
-        readonly operations: readonly string[];
-    }>;
-    readonly dispatchOutbox: (limit?: number) => Promise<DispatchResult>;
-    readonly dispatchOperation: (
-        operationId: string,
-    ) => Promise<DispatchResult>;
-    readonly processQueueMessage: (
-        body: unknown,
-        owner?: string,
-    ) => Promise<QueueDecision>;
-    readonly runCron: (input?: {
-        readonly reserve?: boolean;
-        readonly dispatch?: boolean;
-        readonly dueLimit?: number;
-        readonly dispatchLimit?: number;
-        readonly staleLeaseLimit?: number;
-        readonly redriveLimit?: number;
-        readonly cleanupLimit?: number;
-        readonly jobCleanupLimit?: number;
-    }) => Promise<CronResult>;
-}
-
-const defaultGenerateId = () => Effect.runPromise(generateSafeId());
-const defaultGenerateToken = () => Effect.runPromise(generateRandomToken());
 
 const limit = (value: number | undefined, maximum: number): number =>
     Math.max(1, Math.min(maximum, Math.trunc(value ?? maximum)));
@@ -143,128 +94,154 @@ export const decodeRefreshQueueMessage = (
     return { operationId: body.operationId };
 };
 
-const processorFailure = (cause: unknown): RefreshProcessorResult => ({
-    type: 'failure',
-    retryable: true,
-    errorClass:
-        cause instanceof Error && cause.name ? cause.name : 'processor_error',
-    errorMessage:
-        cause instanceof Error
-            ? cause.message
-            : 'Feed refresh processor failed',
-});
+const errorDetails = (
+    cause: unknown,
+    fallbackClass: string,
+    fallback: string,
+) =>
+    cause instanceof Error
+        ? {
+              errorClass: cause.name || fallbackClass,
+              errorMessage: cause.message,
+          }
+        : { errorClass: fallbackClass, errorMessage: fallback };
 
-export const makeJobOrchestrator = (
-    dependencies: JobOrchestratorDependencies,
-): JobOrchestrator => {
+/** Recovers from failures and defects, but lets interruption through. */
+const catchAll =
+    <B, E2, R2>(
+        handler: (cause: Cause.Cause<unknown>) => Effect.Effect<B, E2, R2>,
+    ) =>
+    <A, E, R>(
+        effect: Effect.Effect<A, E, R>,
+    ): Effect.Effect<A | B, E | E2, R | R2> =>
+        Effect.catchCause(
+            effect,
+            (cause): Effect.Effect<B, E | E2, R2> =>
+                Cause.hasInterruptsOnly(cause)
+                    ? Effect.failCause(cause)
+                    : handler(cause),
+        );
+
+const refreshFailure = (
+    stage: string,
+    attributes: Record<string, number | undefined>,
+    cause: unknown,
+) =>
+    Effect.sync(() =>
+        recordHandledFailure(
+            spanNames.jobFailure,
+            { 'app.subsystem': 'refresh', ...attributes },
+            { errorClass: safeErrorClass(cause), stage, retryable: true },
+        ),
+    );
+
+export const makeJobOrchestrator = Effect.fnUntraced(function* (
+    options: JobOrchestratorOptions,
+) {
+    const repository = yield* JobRepository;
     const {
-        repository,
-        queue,
-        processor,
-        now = Date.now,
-        generateId = defaultGenerateId,
-        generateToken = defaultGenerateToken,
+        generateId = generateSafeId,
+        generateToken = generateRandomToken,
         jobLeaseMs = DEFAULT_JOB_LEASE_MS,
         outboxLeaseMs = DEFAULT_OUTBOX_LEASE_MS,
         maxAttempts = DEFAULT_MAX_ATTEMPTS,
-    } = dependencies;
+    } = options;
 
-    const createJob = async (
+    const createJob = Effect.fnUntraced(function* (
         feedId: number,
         operationId: string,
-        trigger: 'manual' | 'scheduled',
-        currentTime: number,
+        trigger: RefreshTrigger,
+        now: number,
         manualCooldownMs = 0,
-    ) => {
-        const [jobId, outboxId] = await Promise.all([
+    ) {
+        const [jobId, outboxId] = yield* Effect.all([
             generateId(),
             generateId(),
         ]);
-        return repository.createRefreshJob({
+        return yield* repository.createRefreshJob({
             jobId,
             outboxId,
             operationId,
             feedId,
             trigger,
             maxAttempts,
-            now: currentTime,
+            now,
             manualCooldownMs,
         });
-    };
+    });
 
-    const manualRefresh = async (
-        feedId: number,
-        requestedOperationId: string | undefined,
-        strict: boolean,
-    ) => {
-        const operationId =
-            requestedOperationId ??
-            `feed-refresh:manual:${await generateToken()}`;
-        const result = await createJob(
-            feedId,
-            operationId,
-            'manual',
-            now(),
-            strict ? MANUAL_REFRESH_COOLDOWN_MS : 0,
-        );
-        if (result.type === 'cooldown') {
-            throw new ManualRefreshCooldownError(feedId, result.retryAt);
-        }
-        if (result.type === 'active' && strict) {
-            throw new RefreshAlreadyActiveError(feedId);
-        }
-        const job = result.job;
-        return {
-            operationId: job.operationId,
-            created: result.type === 'created',
-            job,
-        };
-    };
-
-    const createManualRefresh = (
-        feedId: number,
-        requestedOperationId?: string,
-    ) => manualRefresh(feedId, requestedOperationId, false);
-
-    const requestManualRefresh = (
-        feedId: number,
-        requestedOperationId?: string,
-    ) => manualRefresh(feedId, requestedOperationId, true);
-
-    const reserveDueRefreshes = async (requestedLimit = MAX_DUE_FEEDS) => {
-        const currentTime = now();
-        const feeds = await repository.listDueFeeds(
-            currentTime,
-            limit(requestedLimit, MAX_DUE_FEEDS),
-        );
-        let reserved = 0;
-        const operations: string[] = [];
-        for (const feed of feeds) {
-            const operationId = `feed-refresh:scheduled:${feed.id}:${feed.nextRefreshAt}`;
-            const result = await createJob(
-                feed.id,
-                operationId,
-                'scheduled',
-                currentTime,
+    /**
+     * Creates a manual refresh job unless the feed refreshed in the last
+     * five minutes or another refresh is active. A repeated operation ID
+     * returns the job it created first.
+     */
+    const requestManualRefresh = Effect.fn('jobs.requestManualRefresh')(
+        function* (feedId: number, operationId?: string) {
+            const id =
+                operationId ?? `feed-refresh:manual:${yield* generateToken()}`;
+            const result = yield* createJob(
+                feedId,
+                id,
+                'manual',
+                yield* Clock.currentTimeMillis,
+                MANUAL_REFRESH_COOLDOWN_MS,
             );
             if (result.type === 'cooldown') {
-                continue;
+                return yield* new ManualRefreshCooldownError({
+                    feedId,
+                    retryAt: result.retryAt,
+                });
             }
-            if (result.type === 'created') reserved += 1;
-            operations.push(result.job.operationId);
-        }
-        return { reserved, operations };
-    };
+            if (result.type === 'active') {
+                return yield* new RefreshAlreadyActiveError({ feedId });
+            }
+            return {
+                operationId: result.job.operationId,
+                created: result.type === 'created',
+                job: result.job,
+            };
+        },
+    );
 
-    const dispatchOutbox = async (
-        requestedLimit = MAX_OUTBOX_MESSAGES,
+    /** Creates a scheduled job for each due feed, one operation per slot. */
+    const reserveDueRefreshes = Effect.fn('jobs.reserveDueRefreshes')(
+        function* (requestedLimit: number = MAX_DUE_FEEDS) {
+            const now = yield* Clock.currentTimeMillis;
+            const feeds = yield* repository.listDueFeeds(
+                now,
+                limit(requestedLimit, MAX_DUE_FEEDS),
+            );
+            let reserved = 0;
+            const operations: string[] = [];
+            for (const feed of feeds) {
+                const result = yield* createJob(
+                    feed.id,
+                    `feed-refresh:scheduled:${feed.id}:${feed.nextRefreshAt}`,
+                    'scheduled',
+                    now,
+                );
+                if (result.type === 'cooldown') continue;
+                if (result.type === 'created') reserved += 1;
+                operations.push(result.job.operationId);
+            }
+            return { reserved, operations };
+        },
+    );
+
+    /**
+     * Sends leased outbox messages to the queue. A failed send releases the
+     * message with a backoff. A send whose D1 update fails stays leased:
+     * the lease expires and the message is sent again with the same
+     * operation ID, which the consumer handles idempotently.
+     */
+    const dispatchOutbox = Effect.fn('jobs.dispatchOutbox')(function* (
+        requestedLimit: number = MAX_OUTBOX_MESSAGES,
         operationId?: string,
-    ): Promise<DispatchResult> => {
-        const currentTime = now();
-        const owner = `outbox:${await generateToken()}`;
-        const leased = await repository.leaseOutbox({
-            owner,
-            now: currentTime,
+    ) {
+        const now = yield* Clock.currentTimeMillis;
+        const leased = yield* repository.leaseOutbox({
+            owner: `outbox:${yield* generateToken()}`,
+            now,
             leaseMs: outboxLeaseMs,
             limit: limit(requestedLimit, MAX_OUTBOX_MESSAGES),
             ...(operationId === undefined ? {} : { operationId }),
@@ -273,9 +250,11 @@ export const makeJobOrchestrator = (
         let released = 0;
         let ambiguous = 0;
         for (const message of leased) {
-            try {
-                await queue.send({ operationId: message.operationId });
-            } catch (cause) {
+            const sendResult = yield* Effect.result(
+                options.send({ operationId: message.operationId }),
+            );
+            if (Result.isFailure(sendResult)) {
+                const cause = sendResult.failure;
                 recordHandledFailure(
                     spanNames.dispatchFailure,
                     {
@@ -289,292 +268,286 @@ export const makeJobOrchestrator = (
                         retryable: true,
                     },
                 );
-                const retryAt =
-                    currentTime + retryBackoffMs(message.attemptCount + 1);
-                await repository.releaseOutbox({
+                yield* repository.releaseOutbox({
                     message,
-                    now: currentTime,
-                    availableAt: retryAt,
-                    errorClass:
-                        cause instanceof Error
-                            ? cause.name
-                            : 'queue_send_error',
-                    errorMessage:
-                        cause instanceof Error
-                            ? cause.message
-                            : 'Queue send failed',
+                    now,
+                    availableAt: now + retryBackoffMs(message.attemptCount + 1),
+                    ...errorDetails(
+                        cause,
+                        'queue_send_error',
+                        'Queue send failed',
+                    ),
                 });
                 released += 1;
                 continue;
             }
-            try {
-                await repository.markDispatched(message, currentTime);
-                sent += 1;
-            } catch (cause) {
-                recordHandledFailure(
-                    spanNames.dispatchFailure,
-                    {
-                        'app.subsystem': 'refresh',
-                        'app.failure.stage': 'outbox_mark_dispatched',
-                    },
-                    {
-                        errorClass: safeErrorClass(cause),
-                        stage: 'outbox_mark_dispatched',
-                        retryable: true,
-                    },
-                );
-                // A send followed by an unknown D1 result is intentionally left
-                // leased. Expiry causes a safe duplicate send with the same
-                // operation ID; queue consumption is idempotent.
-                ambiguous += 1;
-            }
-        }
-        return { leased: leased.length, sent, released, ambiguous };
-    };
-
-    const dispatchOperation = (operationId: string) =>
-        dispatchOutbox(1, operationId);
-
-    const processQueueMessage = async (
-        body: unknown,
-        requestedOwner?: string,
-    ): Promise<QueueDecision> => {
-        const message = decodeRefreshQueueMessage(body);
-        if (message === null) {
-            return { action: 'dead', reason: 'invalid_message' };
-        }
-        const currentTime = now();
-        let activeClaim: RefreshJobClaim | undefined;
-        try {
-            const owner = requestedOwner ?? `refresh:${await generateToken()}`;
-            const claimed = await repository.claimRefreshJob({
-                operationId: message.operationId,
-                owner,
-                now: currentTime,
-                leaseMs: jobLeaseMs,
-            });
-            switch (claimed.type) {
-                case 'completed':
-                    return { action: 'ack', reason: claimed.state };
-                case 'dead':
-                    return { action: 'dead', reason: claimed.state };
-                case 'missing':
-                    return { action: 'dead', reason: 'missing_job' };
-                case 'busy':
-                    return retryDecision(
-                        'job_busy',
-                        currentTime,
-                        claimed.retryAt,
-                    );
-                case 'unavailable':
-                    return retryDecision(
-                        'job_unavailable',
-                        currentTime,
-                        claimed.retryAt,
-                    );
-                case 'claimed':
-                    activeClaim = claimed.claim;
-                    break;
-            }
-
-            const feed = await repository.loadFeedInput(
-                claimed.claim,
-                currentTime,
-            );
-            let result: RefreshProcessorResult;
-            try {
-                result = await processor(feed);
-            } catch (cause) {
-                result = processorFailure(cause);
-            }
-            const completedAt = now();
-            const historyId = await generateId();
-            if (result.type === 'failure') {
-                recordHandledFailure(
-                    spanNames.jobFailure,
-                    {
-                        'app.subsystem': 'refresh',
-                        'app.feed.id': claimed.claim.feedId,
-                        'app.job.attempt': claimed.claim.attemptCount,
-                        'app.job.max_attempts': claimed.claim.maxAttempts,
-                    },
-                    {
-                        errorClass: result.errorClass,
-                        stage: 'processor',
-                        retryable: result.retryable,
-                        ...(result.httpStatus === undefined
-                            ? {}
-                            : { httpStatus: result.httpStatus }),
-                        ...(result.retryAfterMs === undefined
-                            ? {}
-                            : { retryAfterMs: result.retryAfterMs }),
-                    },
-                );
-                await repository.recordRefreshFailure({
-                    claim: claimed.claim,
-                    historyId,
-                    failedAt: completedAt,
-                    markGone: result.markGone,
-                    ...(result.movedToUrl === undefined
-                        ? {}
-                        : { movedToUrl: result.movedToUrl }),
-                    errorClass: result.errorClass,
-                    errorMessage: result.errorMessage,
-                    httpStatus: result.httpStatus ?? null,
-                    durationMs: result.durationMs ?? null,
-                    retryAfterAt:
-                        result.retryAfterMs === undefined
-                            ? null
-                            : completedAt +
-                              Math.min(
-                                  MAX_FAILED_REFRESH_BACKOFF_MS,
-                                  result.retryAfterMs,
-                              ),
-                });
-                // The feed schedule retries the feed later.
-                return { action: 'dead', reason: 'terminal_failure' };
-            }
-
-            const entries = result.type === 'success' ? result.entries : [];
-            await repository.commitRefresh({
-                claim: claimed.claim,
-                subscriptionFilterRevisions: feed.subscriptionFilters.map(
-                    ({ userId, filterRevision }) => ({
-                        userId,
-                        filterRevision,
+            const marked = yield* repository.markDispatched(message, now).pipe(
+                Effect.as(true),
+                catchAll((cause) =>
+                    Effect.sync(() => {
+                        recordHandledFailure(
+                            spanNames.dispatchFailure,
+                            {
+                                'app.subsystem': 'refresh',
+                                'app.failure.stage': 'outbox_mark_dispatched',
+                            },
+                            {
+                                errorClass: safeErrorClass(Cause.squash(cause)),
+                                stage: 'outbox_mark_dispatched',
+                                retryable: true,
+                            },
+                        );
+                        return false;
                     }),
                 ),
-                historyId,
-                completedAt,
-                etag: result.etag,
-                lastModified: result.lastModified,
-                nextRefreshAt: result.nextRefreshAt ?? null,
-                publisherRefreshIntervalMs: result.publisherRefreshIntervalMs,
-                httpStatus: result.httpStatus,
-                durationMs: result.durationMs ?? null,
-                notModified: result.type === 'not_modified',
-                ...(result.type === 'success'
-                    ? {
-                          feedName: result.feedName,
-                          siteUrl: result.siteUrl,
-                          faviconUrl: result.faviconUrl,
-                      }
-                    : {}),
-                entries,
-            });
-            if (dependencies.scheduleFavicon !== undefined) {
-                try {
-                    await dependencies.scheduleFavicon(claimed.claim.feedId);
-                } catch (cause) {
-                    recordHandledFailure(
-                        spanNames.jobFailure,
-                        {
-                            'app.subsystem': 'refresh',
-                            'app.feed.id': claimed.claim.feedId,
-                        },
-                        {
-                            errorClass: safeErrorClass(cause),
-                            stage: 'schedule_favicon',
-                            retryable: true,
-                        },
-                    );
-                    // Post persistence is authoritative. The favicon job/outbox
-                    // or scheduled stale-feed discovery provides recovery.
-                }
-            }
-            return {
-                action: 'ack',
-                reason:
-                    result.type === 'not_modified'
-                        ? 'not_modified'
-                        : 'succeeded',
-            };
-        } catch (cause) {
+            );
+            if (marked) sent += 1;
+            else ambiguous += 1;
+        }
+        return { leased: leased.length, sent, released, ambiguous };
+    });
+
+    /** Fetches the feed and stores the outcome under the job's lease. */
+    const refresh = Effect.fnUntraced(function* (
+        claim: RefreshJobClaim,
+        now: number,
+    ) {
+        const feed = yield* repository.loadFeedInput(claim, now);
+        const result = yield* options.processor(feed).pipe(
+            Effect.catchDefect((cause) =>
+                Effect.succeed<RefreshProcessorResult>({
+                    type: 'failure',
+                    retryable: true,
+                    ...errorDetails(
+                        cause,
+                        'processor_error',
+                        'Feed refresh processor failed',
+                    ),
+                }),
+            ),
+        );
+        const completedAt = yield* Clock.currentTimeMillis;
+        const historyId = yield* generateId();
+        if (result.type === 'failure') {
             recordHandledFailure(
                 spanNames.jobFailure,
                 {
                     'app.subsystem': 'refresh',
-                    'app.feed.id': activeClaim?.feedId,
-                    'app.job.attempt': activeClaim?.attemptCount,
+                    'app.feed.id': claim.feedId,
+                    'app.job.attempt': claim.attemptCount,
+                    'app.job.max_attempts': claim.maxAttempts,
                 },
                 {
-                    errorClass: safeErrorClass(cause),
-                    stage: 'orchestration',
-                    retryable: true,
+                    errorClass: result.errorClass,
+                    stage: 'processor',
+                    retryable: result.retryable,
+                    ...(result.httpStatus === undefined
+                        ? {}
+                        : { httpStatus: result.httpStatus }),
+                    ...(result.retryAfterMs === undefined
+                        ? {}
+                        : { retryAfterMs: result.retryAfterMs }),
                 },
             );
-            const failedAt = now();
-            const retryAt = failedAt + 30_000;
-            if (activeClaim !== undefined) {
-                try {
-                    await repository.releaseRefreshJobLease({
-                        claim: activeClaim,
-                        now: failedAt,
-                        availableAt: retryAt,
-                        errorClass: 'orchestration_error',
-                        errorMessage: 'Refresh orchestration failed',
-                    });
-                } catch (releaseCause) {
-                    recordHandledFailure(
-                        spanNames.jobFailure,
-                        {
-                            'app.subsystem': 'refresh',
-                            'app.feed.id': activeClaim.feedId,
-                        },
-                        {
-                            errorClass: safeErrorClass(releaseCause),
-                            stage: 'lease_release',
-                            retryable: true,
-                        },
-                    );
-                    // Expiry recovery remains the fallback if D1 is unavailable.
-                }
-            }
-            return retryDecision('orchestration_error', failedAt, retryAt);
+            yield* repository.recordRefreshFailure({
+                claim,
+                historyId,
+                failedAt: completedAt,
+                markGone: result.markGone,
+                ...(result.movedToUrl === undefined
+                    ? {}
+                    : { movedToUrl: result.movedToUrl }),
+                errorClass: result.errorClass,
+                errorMessage: result.errorMessage,
+                httpStatus: result.httpStatus ?? null,
+                durationMs: result.durationMs ?? null,
+                retryAfterAt:
+                    result.retryAfterMs === undefined
+                        ? null
+                        : completedAt +
+                          Math.min(
+                              MAX_FAILED_REFRESH_BACKOFF_MS,
+                              result.retryAfterMs,
+                          ),
+            });
+            // The feed schedule retries the feed later.
+            return { action: 'dead', reason: 'terminal_failure' } as const;
         }
-    };
 
-    const runCron = async (
-        input: {
-            readonly reserve?: boolean;
-            readonly dispatch?: boolean;
-            readonly dueLimit?: number;
-            readonly dispatchLimit?: number;
-            readonly staleLeaseLimit?: number;
-            readonly redriveLimit?: number;
-            readonly cleanupLimit?: number;
-            readonly jobCleanupLimit?: number;
-        } = {},
-    ): Promise<CronResult> => {
-        const currentTime = now();
-        const recoveredJobs = await repository.recoverStaleJobLeases(
-            currentTime,
+        yield* repository.commitRefresh({
+            claim,
+            subscriptionFilterRevisions: feed.subscriptionFilters.map(
+                ({ userId, filterRevision }) => ({ userId, filterRevision }),
+            ),
+            historyId,
+            completedAt,
+            etag: result.etag,
+            lastModified: result.lastModified,
+            nextRefreshAt: result.nextRefreshAt ?? null,
+            publisherRefreshIntervalMs: result.publisherRefreshIntervalMs,
+            httpStatus: result.httpStatus,
+            durationMs: result.durationMs ?? null,
+            notModified: result.type === 'not_modified',
+            ...(result.type === 'success'
+                ? {
+                      feedName: result.feedName,
+                      siteUrl: result.siteUrl,
+                      faviconUrl: result.faviconUrl,
+                  }
+                : {}),
+            entries: result.type === 'success' ? result.entries : [],
+        });
+        if (options.scheduleFavicon !== undefined) {
+            // The commit stands. The favicon outbox or the favicon cron
+            // finds the feed again if scheduling fails.
+            yield* options
+                .scheduleFavicon(claim.feedId)
+                .pipe(
+                    catchAll((cause) =>
+                        refreshFailure(
+                            'schedule_favicon',
+                            { 'app.feed.id': claim.feedId },
+                            Cause.squash(cause),
+                        ),
+                    ),
+                );
+        }
+        return {
+            action: 'ack',
+            reason:
+                result.type === 'not_modified' ? 'not_modified' : 'succeeded',
+        } as const;
+    });
+
+    /**
+     * Claims the job a queue message names and runs it. Every failure
+     * becomes a queue decision: the message is never left unanswered.
+     */
+    const processQueueMessage = Effect.fn('jobs.processQueueMessage')(
+        function* (body: unknown, requestedOwner?: string) {
+            const message = decodeRefreshQueueMessage(body);
+            if (message === null) {
+                return { action: 'dead', reason: 'invalid_message' } as const;
+            }
+            const now = yield* Clock.currentTimeMillis;
+            let activeClaim: RefreshJobClaim | undefined;
+            const run = Effect.gen(function* () {
+                const claimed = yield* repository.claimRefreshJob({
+                    operationId: message.operationId,
+                    owner:
+                        requestedOwner ?? `refresh:${yield* generateToken()}`,
+                    now,
+                    leaseMs: jobLeaseMs,
+                });
+                switch (claimed.type) {
+                    case 'completed':
+                        return {
+                            action: 'ack',
+                            reason: claimed.state,
+                        } as const;
+                    case 'dead':
+                        return {
+                            action: 'dead',
+                            reason: claimed.state,
+                        } as const;
+                    case 'missing':
+                        return {
+                            action: 'dead',
+                            reason: 'missing_job',
+                        } as const;
+                    case 'busy':
+                        return retryDecision('job_busy', now, claimed.retryAt);
+                    case 'unavailable':
+                        return retryDecision(
+                            'job_unavailable',
+                            now,
+                            claimed.retryAt,
+                        );
+                }
+                activeClaim = claimed.claim;
+                return yield* refresh(claimed.claim, now);
+            });
+            return yield* run.pipe(
+                catchAll(
+                    Effect.fnUntraced(function* (cause) {
+                        const claim = activeClaim;
+                        yield* refreshFailure(
+                            'orchestration',
+                            {
+                                'app.feed.id': claim?.feedId,
+                                'app.job.attempt': claim?.attemptCount,
+                            },
+                            Cause.squash(cause),
+                        );
+                        const failedAt = yield* Clock.currentTimeMillis;
+                        const retryAt = failedAt + 30_000;
+                        if (claim !== undefined) {
+                            // Lease expiry recovers the job if D1 fails here.
+                            yield* repository
+                                .releaseRefreshJobLease({
+                                    claim,
+                                    now: failedAt,
+                                    availableAt: retryAt,
+                                    errorClass: 'orchestration_error',
+                                    errorMessage:
+                                        'Refresh orchestration failed',
+                                })
+                                .pipe(
+                                    catchAll((releaseCause) =>
+                                        refreshFailure(
+                                            'lease_release',
+                                            { 'app.feed.id': claim.feedId },
+                                            Cause.squash(releaseCause),
+                                        ),
+                                    ),
+                                );
+                        }
+                        return retryDecision(
+                            'orchestration_error',
+                            failedAt,
+                            retryAt,
+                        );
+                    }),
+                ),
+            );
+        },
+    );
+
+    /**
+     * The refresh cron: recovers expired leases, redrives lost queue
+     * messages, deletes old history, then reserves and dispatches due
+     * refreshes. Each step runs after the previous one; D1 serializes
+     * writes anyway.
+     */
+    const runCron = Effect.fn('jobs.runCron')(function* (
+        input: CronOptions = {},
+    ) {
+        const now = yield* Clock.currentTimeMillis;
+        const recoveredJobs = yield* repository.recoverStaleJobLeases(
+            now,
             limit(input.staleLeaseLimit, MAX_DUE_FEEDS),
         );
-        const reconciled = await repository.reconcileStrandedRefreshJobs({
-            now: currentTime,
-            staleBefore: Math.max(
-                0,
-                currentTime - DEFAULT_REFRESH_REDRIVE_AGE_MS,
-            ),
+        const reconciled = yield* repository.reconcileStrandedRefreshJobs({
+            now,
+            staleBefore: Math.max(0, now - DEFAULT_REFRESH_REDRIVE_AGE_MS),
             limit: limit(input.redriveLimit, MAX_DUE_FEEDS),
         });
-        const refreshHistoryDeleted = await repository.cleanupRefreshHistory(
-            Math.max(0, currentTime - FEED_REFRESH_RETENTION_MS),
+        const refreshHistoryDeleted = yield* repository.cleanupRefreshHistory(
+            Math.max(0, now - FEED_REFRESH_RETENTION_MS),
             limit(input.cleanupLimit, MAX_HISTORY_CLEANUP),
         );
-        const terminalJobsDeleted = await repository.cleanupTerminalJobs(
-            Math.max(0, currentTime - TERMINAL_JOB_RETENTION_MS),
+        const terminalJobsDeleted = yield* repository.cleanupTerminalJobs(
+            Math.max(0, now - TERMINAL_JOB_RETENTION_MS),
             limit(input.jobCleanupLimit, MAX_TERMINAL_JOB_CLEANUP),
         );
         const reserved =
             input.reserve === false
-                ? { reserved: 0, operations: [] }
-                : await reserveDueRefreshes(input.dueLimit);
+                ? { reserved: 0 }
+                : yield* reserveDueRefreshes(input.dueLimit);
         const dispatched =
             input.dispatch === false
                 ? { leased: 0, sent: 0, released: 0, ambiguous: 0 }
-                : await dispatchOutbox(input.dispatchLimit);
+                : yield* dispatchOutbox(input.dispatchLimit);
         return {
             recoveredJobs,
             redrivenJobs: reconciled.redriven,
@@ -584,15 +557,21 @@ export const makeJobOrchestrator = (
             refreshHistoryDeleted,
             terminalJobsDeleted,
         };
-    };
+    });
 
     return {
-        createManualRefresh,
         requestManualRefresh,
         reserveDueRefreshes,
         dispatchOutbox,
-        dispatchOperation,
         processQueueMessage,
         runCron,
     };
-};
+});
+
+export class JobOrchestrator extends Context.Service<JobOrchestrator>()(
+    'larafeed/JobOrchestrator',
+    { make: makeJobOrchestrator },
+) {
+    static readonly layer = (options: JobOrchestratorOptions) =>
+        Layer.effect(JobOrchestrator, makeJobOrchestrator(options));
+}

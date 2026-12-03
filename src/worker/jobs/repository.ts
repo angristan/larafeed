@@ -1,27 +1,51 @@
-import { Effect } from 'effect';
+import {
+    and,
+    count,
+    eq,
+    exists,
+    gte,
+    inArray,
+    isNotNull,
+    isNull,
+    lt,
+    lte,
+    max,
+    ne,
+    notExists,
+    or,
+    type SQL,
+    sql,
+} from 'drizzle-orm';
+import type { BatchItem } from 'drizzle-orm/batch';
+import { alias, type SQLiteColumn } from 'drizzle-orm/sqlite-core';
+import { Context, Effect, Layer, Schema } from 'effect';
 
+import { Database, inIds, insertRow, NULL, value } from '../db/database';
+import {
+    chartDailyRefreshes,
+    entries,
+    entryContents,
+    entryIdSequence,
+    entryInteractions,
+    feedRefreshes,
+    feedSubscriptions,
+    feeds,
+    jobs,
+    outboxMessages,
+} from '../db/schema';
+import { InvariantError, NotFound } from '../errors';
 import { MAX_PUBLISHER_REFRESH_INTERVAL_MS } from '../feeds/limits';
-import type { D1, D1Statement } from '../infrastructure/d1';
+import type { D1 } from '../infrastructure/d1';
 import { parseStoredFilterRules } from '../subscriptions/filter';
+import { RefreshLeaseLostError } from './errors';
 import {
-    FeedNotFoundError,
-    JobInvariantError,
-    JobStorageError,
-    RefreshLeaseLostError,
-} from './errors';
-import {
-    type ClaimRefreshJobResult,
     type CommitRefreshInput,
     type CreateRefreshJobInput,
-    type CreateRefreshJobResult,
     DEFAULT_REFRESH_INTERVAL_MS,
-    type DueFeed,
     FAILED_REFRESH_BACKOFF_MS,
     FEED_REFRESH_JOB_KIND,
     FEED_REFRESH_TOPIC,
-    type FeedRefreshInput,
     GONE_AFTER_NOT_FOUND_REFRESHES,
-    type JobState,
     type LeasedOutboxMessage,
     MAX_CONTENT_BYTES,
     MAX_DUE_FEEDS,
@@ -34,1940 +58,1870 @@ import {
     type RecordRefreshFailureInput,
     type RefreshJob,
     type RefreshJobClaim,
-    type RefreshRedriveResult,
-    type RefreshTrigger,
     UNCHANGED_REFRESH_INTERVALS_MS,
 } from './types';
 
-interface JobRow {
-    readonly id: number;
-    readonly operation_id: string;
-    readonly payload_json: string;
-    readonly state: JobState;
-    readonly attempt_count: number;
-    readonly max_attempts: number;
-    readonly available_at: number;
-    readonly lease_expires_at: number | null;
-}
+const SafeId = Schema.Int.check(
+    Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+);
+const JobPayload = Schema.fromJsonString(
+    Schema.Struct({
+        feedId: SafeId,
+        trigger: Schema.Literals(['manual', 'scheduled']),
+    }),
+);
+const QueuePayload = Schema.fromJsonString(
+    Schema.Struct({ operationId: Schema.NonEmptyString }),
+);
+const SubscriptionFilters = Schema.fromJsonString(
+    Schema.Array(
+        Schema.Struct({
+            userId: SafeId,
+            filterRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+            rulesJson: Schema.String,
+        }),
+    ),
+);
 
-interface DueFeedRow {
-    readonly id: number;
-    readonly next_refresh_at: number;
-}
+/** Decodes JSON the repository wrote itself; a mismatch is a bug. */
+const decode =
+    <S extends Schema.ConstraintDecoder<unknown>>(
+        schema: S,
+        operation: string,
+    ) =>
+    (json: string) =>
+        Schema.decodeUnknownEffect(schema)(json).pipe(
+            Effect.mapError(() => new InvariantError({ operation })),
+        );
 
-interface FeedAdmissionRow {
-    readonly last_successful_refresh_at: number | null;
-}
+const j = jobs;
+const o = outboxMessages;
+const f = feeds;
+const e = entries;
+const ec = entryContents;
+const ei = entryInteractions;
+const fr = feedRefreshes;
+const fs = feedSubscriptions;
+const daily = chartDailyRefreshes;
+/** The job whose lease a statement checks. */
+const lease = alias(jobs, 'j');
+const other = alias(jobs, 'other');
+const leased = alias(outboxMessages, 'o');
+const current = alias(feedSubscriptions, 'current_fs');
+const one = sql`1`;
 
-interface OutboxRow {
-    readonly id: number;
-    readonly job_id: number;
-    readonly payload_json: string;
-    readonly attempt_count: number;
-    readonly lease_owner: string;
-    readonly lease_expires_at: number;
-}
+/**
+ * A constant as SQL text instead of a bound value. The partial indexes on
+ * `jobs` and `outbox_messages` filter on `kind` and `state`, and SQLite uses
+ * them only when the query names the same constants.
+ */
+const literal = (text: string) => sql.raw(`'${text}'`);
+const KIND = literal(FEED_REFRESH_JOB_KIND);
+const isIn = (column: SQLiteColumn, values: readonly string[]) =>
+    inArray(column, values.map(literal));
+const ACTIVE_STATES = ['pending', 'queued', 'running', 'failed'];
+const TERMINAL_STATES = ['succeeded', 'dead_lettered', 'canceled'];
 
-interface FeedInputRow {
-    readonly feed_url: string;
-    readonly site_url: string | null;
-    readonly etag: string | null;
-    readonly last_modified: string | null;
-    readonly subscription_filters_json: string;
-}
+/** `jobs` or one of its aliases. */
+type Jobs = Record<keyof typeof jobs.$inferSelect, SQLiteColumn>;
+/** The expression of the jobs_feed_refresh_active_feed index. */
+const activeFeedId = (table: Jobs) =>
+    sql<number>`CAST(json_extract(${table.payloadJson}, '$.feedId') AS INTEGER)`;
+const payloadFeedId = (table: Jobs) =>
+    sql<number>`json_extract(${table.payloadJson}, '$.feedId')`;
+const isScheduled = (table: Jobs) =>
+    sql`json_extract(${table.payloadJson}, '$.trigger') = 'scheduled'`;
+const excluded = (column: string) => sql.raw(`excluded.${column}`);
+/**
+ * Drizzle drops the table name of the columns at the top level of a select
+ * field when the select reads one table. Nesting the SQL keeps them
+ * qualified, which a field that reads another table needs.
+ */
+const qualified = (expression: SQL) => sql`${expression}`;
+const differs = (column: string, stored: SQLiteColumn) =>
+    sql`${excluded(column)} IS NOT ${stored}`;
 
-interface StrandedOutboxRow {
-    readonly id: number;
-    readonly exhausted: number;
-}
+const jobFields = {
+    id: j.id,
+    operationId: j.operationId,
+    payloadJson: j.payloadJson,
+    state: j.state,
+    attemptCount: j.attemptCount,
+    maxAttempts: j.maxAttempts,
+    availableAt: j.availableAt,
+    leaseExpiresAt: j.leaseExpiresAt,
+};
+type JobRow = Pick<typeof jobs.$inferSelect, keyof typeof jobFields>;
 
-interface JobPayload {
-    readonly feedId: number;
-    readonly trigger: RefreshTrigger;
-}
+const boundedLimit = (limit: number, maximum: number) =>
+    Math.max(1, Math.min(maximum, Math.trunc(limit)));
+const boundedText = (text: string, maximum: number) =>
+    (text.trim() || 'unknown').slice(0, maximum);
+const errorFields = (errorClass: string, errorMessage: string) => ({
+    lastErrorClass: boundedText(errorClass, MAX_ERROR_CLASS_LENGTH),
+    lastErrorMessage: boundedText(errorMessage, MAX_ERROR_MESSAGE_LENGTH),
+});
+const changes = (result: D1Result) => result.meta.changes;
+const hex = (bytes: Uint8Array) =>
+    Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0'))
+        .join('')
+        .toUpperCase();
 
-export interface JobRepository {
-    readonly createRefreshJob: (
+/** The claim still holds the lease of the job in `table` at `now`. */
+const holdsLease = (
+    table: Jobs,
+    claim: Pick<RefreshJobClaim, 'operationId' | 'leaseOwner'>,
+    now: number,
+) =>
+    and(
+        eq(table.operationId, claim.operationId),
+        eq(table.kind, KIND),
+        eq(table.state, literal('running')),
+        eq(table.leaseOwner, claim.leaseOwner),
+        gte(table.leaseExpiresAt, now),
+    );
+
+const make = Effect.gen(function* () {
+    const { db, query, batch } = yield* Database;
+
+    const toJob = Effect.fnUntraced(function* (row: JobRow, operation: string) {
+        const payload = yield* decode(JobPayload, operation)(row.payloadJson);
+        return {
+            id: row.id,
+            operationId: row.operationId,
+            feedId: payload.feedId,
+            trigger: payload.trigger,
+            state: row.state,
+            attemptCount: row.attemptCount,
+            maxAttempts: row.maxAttempts,
+            availableAt: row.availableAt,
+        } satisfies RefreshJob;
+    });
+
+    /**
+     * Adds the history row the previous statement inserted to the daily
+     * counters. `changes() = 1` skips it when that insert changed nothing.
+     */
+    const countDailyRefresh = (historyId: number, successful: boolean) =>
+        db
+            .insert(daily)
+            .select(
+                db
+                    .select(
+                        insertRow({
+                            feedId: fr.feedId,
+                            dayStart: sql<number>`${fr.refreshedAt} - (${fr.refreshedAt} % 86400000)`,
+                            attemptsCount: value(1),
+                            successesCount: value(successful ? 1 : 0),
+                            failuresCount: value(successful ? 0 : 1),
+                            entriesCreatedCount: fr.entriesCreated,
+                            createdAt: fr.refreshedAt,
+                            updatedAt: fr.refreshedAt,
+                        }),
+                    )
+                    .from(fr)
+                    .where(and(eq(fr.id, historyId), sql`changes() = 1`)),
+            )
+            .onConflictDoUpdate({
+                target: [daily.feedId, daily.dayStart],
+                set: {
+                    attemptsCount: sql`${daily.attemptsCount} + 1`,
+                    successesCount: sql`${daily.successesCount} + ${excluded('successes_count')}`,
+                    failuresCount: sql`${daily.failuresCount} + ${excluded('failures_count')}`,
+                    entriesCreatedCount: sql`${daily.entriesCreatedCount} + ${excluded('entries_created_count')}`,
+                    updatedAt: excluded('updated_at'),
+                },
+            });
+
+    /**
+     * Creates the job and its outbox row unless the operation ID exists, the
+     * feed has an active refresh, or a manual refresh is in its cooldown.
+     */
+    const createRefreshJob = Effect.fn('jobs.createRefreshJob')(function* (
         input: CreateRefreshJobInput,
-    ) => Promise<CreateRefreshJobResult>;
-    readonly listDueFeeds: (
-        now: number,
-        limit: number,
-    ) => Promise<readonly DueFeed[]>;
-    readonly leaseOutbox: (input: {
+    ) {
+        const operation = 'jobs.createRefreshJob';
+        const { now } = input;
+        const cooldownMs = Math.max(0, Math.trunc(input.manualCooldownMs ?? 0));
+        const queuePayload = JSON.stringify({ operationId: input.operationId });
+        const active = alias(jobs, 'active');
+        const existing = alias(outboxMessages, 'existing');
+        const isActive = (table: Jobs) =>
+            and(eq(table.kind, KIND), isIn(table.state, ACTIVE_STATES));
+        const requested = and(
+            eq(j.operationId, input.operationId),
+            eq(j.kind, FEED_REFRESH_JOB_KIND),
+        );
+
+        const [created, , [requestedJob], [activeJob], [feed], [outbox]] =
+            yield* batch([
+                db
+                    .insert(j)
+                    .select(
+                        db
+                            .select(
+                                insertRow({
+                                    id: value(input.jobId),
+                                    operationId: value(input.operationId),
+                                    kind: value(FEED_REFRESH_JOB_KIND),
+                                    state: value('pending' as const),
+                                    payloadJson: value(
+                                        JSON.stringify({
+                                            feedId: input.feedId,
+                                            trigger: input.trigger,
+                                        }),
+                                    ),
+                                    attemptCount: value(0),
+                                    maxAttempts: value(input.maxAttempts),
+                                    availableAt: value(now),
+                                    leaseOwner: NULL,
+                                    leaseExpiresAt: NULL,
+                                    startedAt: NULL,
+                                    completedAt: NULL,
+                                    lastErrorClass: NULL,
+                                    lastErrorMessage: NULL,
+                                    createdAt: value(now),
+                                    updatedAt: value(now),
+                                }),
+                            )
+                            .from(f)
+                            .where(
+                                and(
+                                    eq(f.id, input.feedId),
+                                    cooldownMs === 0
+                                        ? undefined
+                                        : or(
+                                              isNull(f.lastSuccessfulRefreshAt),
+                                              lte(
+                                                  f.lastSuccessfulRefreshAt,
+                                                  Math.max(0, now - cooldownMs),
+                                              ),
+                                          ),
+                                    notExists(
+                                        db
+                                            .select({ one })
+                                            .from(active)
+                                            .where(
+                                                and(
+                                                    isActive(active),
+                                                    eq(
+                                                        activeFeedId(active),
+                                                        f.id,
+                                                    ),
+                                                ),
+                                            ),
+                                    ),
+                                ),
+                            ),
+                    )
+                    .onConflictDoNothing({ target: j.operationId }),
+                db.insert(o).select(
+                    db
+                        .select(
+                            insertRow({
+                                id: value(input.outboxId),
+                                jobId: j.id,
+                                topic: value(FEED_REFRESH_TOPIC),
+                                payloadJson: value(queuePayload),
+                                state: value('pending' as const),
+                                attemptCount: value(0),
+                                availableAt: value(now),
+                                leaseOwner: NULL,
+                                leaseExpiresAt: NULL,
+                                sentAt: NULL,
+                                lastErrorClass: NULL,
+                                lastErrorMessage: NULL,
+                                createdAt: value(now),
+                                updatedAt: value(now),
+                            }),
+                        )
+                        .from(j)
+                        .where(
+                            and(
+                                requested,
+                                notExists(
+                                    db
+                                        .select({ one })
+                                        .from(existing)
+                                        .where(eq(existing.jobId, j.id)),
+                                ),
+                            ),
+                        ),
+                ),
+                db.select(jobFields).from(j).where(requested),
+                db
+                    .select(jobFields)
+                    .from(j)
+                    .where(and(isActive(j), eq(activeFeedId(j), input.feedId)))
+                    .orderBy(j.updatedAt, j.id)
+                    .limit(1),
+                db
+                    .select({
+                        lastSuccessfulRefreshAt: f.lastSuccessfulRefreshAt,
+                    })
+                    .from(f)
+                    .where(eq(f.id, input.feedId)),
+                db
+                    .select({ count: count() })
+                    .from(leased)
+                    .innerJoin(j, eq(j.id, leased.jobId))
+                    .where(
+                        and(
+                            requested,
+                            eq(leased.topic, FEED_REFRESH_TOPIC),
+                            eq(leased.payloadJson, queuePayload),
+                        ),
+                    ),
+            ]);
+        if (feed === undefined) return yield* new NotFound();
+        if (requestedJob !== undefined) {
+            const job = yield* toJob(requestedJob, operation);
+            // The operation ID must name this command, with one outbox row.
+            if (
+                job.feedId !== input.feedId ||
+                job.trigger !== input.trigger ||
+                outbox?.count !== 1
+            ) {
+                return yield* new InvariantError({ operation });
+            }
+            return {
+                type: changes(created) === 1 ? 'created' : 'idempotent',
+                job,
+            } as const;
+        }
+        const lastSuccess = feed.lastSuccessfulRefreshAt;
+        if (
+            cooldownMs > 0 &&
+            lastSuccess !== null &&
+            lastSuccess > now - cooldownMs
+        ) {
+            return {
+                type: 'cooldown',
+                retryAt: lastSuccess + cooldownMs,
+            } as const;
+        }
+        if (activeJob !== undefined) {
+            return {
+                type: 'active',
+                job: yield* toJob(activeJob, operation),
+            } as const;
+        }
+        return yield* new InvariantError({ operation });
+    });
+
+    const listDueFeeds = (now: number, limit: number) =>
+        query(
+            db
+                .select({ id: f.id, nextRefreshAt: f.nextRefreshAt })
+                .from(f)
+                .where(lte(f.nextRefreshAt, now))
+                .orderBy(f.nextRefreshAt, f.id)
+                .limit(boundedLimit(limit, MAX_DUE_FEEDS)),
+        );
+
+    /**
+     * Returns expired outbox leases to the pending state, then leases the
+     * next due messages to `owner`, in one batch.
+     */
+    const leaseOutbox = Effect.fn('jobs.leaseOutbox')(function* (input: {
         readonly owner: string;
         readonly now: number;
         readonly leaseMs: number;
         readonly limit: number;
         readonly operationId?: string;
-    }) => Promise<readonly LeasedOutboxMessage[]>;
-    readonly markDispatched: (
+    }) {
+        const { now, owner } = input;
+        const leaseExpiresAt = now + Math.max(1, input.leaseMs);
+        const firstMessages = (where: SQL | undefined, order: SQLiteColumn) =>
+            inArray(
+                o.id,
+                db
+                    .select({ id: leased.id })
+                    .from(leased)
+                    .innerJoin(lease, eq(lease.id, leased.jobId))
+                    .where(
+                        and(
+                            eq(leased.topic, FEED_REFRESH_TOPIC),
+                            eq(lease.kind, FEED_REFRESH_JOB_KIND),
+                            input.operationId === undefined
+                                ? undefined
+                                : eq(lease.operationId, input.operationId),
+                            where,
+                        ),
+                    )
+                    .orderBy(order, leased.id)
+                    .limit(boundedLimit(input.limit, MAX_OUTBOX_MESSAGES)),
+            );
+
+        const [, rows] = yield* batch([
+            db
+                .update(o)
+                .set({
+                    state: 'pending',
+                    leaseOwner: null,
+                    leaseExpiresAt: null,
+                    availableAt: sql`MIN(${o.availableAt}, ${now})`,
+                    updatedAt: now,
+                })
+                .where(
+                    firstMessages(
+                        and(
+                            eq(leased.state, literal('leased')),
+                            lte(leased.leaseExpiresAt, now),
+                        ),
+                        leased.leaseExpiresAt,
+                    ),
+                ),
+            db
+                .update(o)
+                .set({
+                    state: 'leased',
+                    leaseOwner: owner,
+                    leaseExpiresAt,
+                    updatedAt: now,
+                })
+                .where(
+                    firstMessages(
+                        and(
+                            eq(leased.state, literal('pending')),
+                            lte(leased.availableAt, now),
+                        ),
+                        leased.availableAt,
+                    ),
+                )
+                .returning({
+                    id: o.id,
+                    jobId: o.jobId,
+                    payloadJson: o.payloadJson,
+                    attemptCount: o.attemptCount,
+                }),
+        ]);
+        return yield* Effect.forEach(
+            rows,
+            Effect.fnUntraced(function* (row) {
+                const { operationId } = yield* decode(
+                    QueuePayload,
+                    'jobs.leaseOutbox',
+                )(row.payloadJson);
+                return {
+                    id: row.id,
+                    jobId: row.jobId,
+                    operationId,
+                    attemptCount: row.attemptCount,
+                    leaseOwner: owner,
+                    leaseExpiresAt,
+                } satisfies LeasedOutboxMessage;
+            }),
+        );
+    });
+
+    /** The job of `message` and its outbox row, as `markDispatched` and `releaseOutbox` expect them. */
+    const ofMessage = (message: LeasedOutboxMessage) =>
+        and(
+            eq(j.id, message.jobId),
+            eq(j.operationId, message.operationId),
+            eq(j.kind, FEED_REFRESH_JOB_KIND),
+            isIn(j.state, ['pending', 'failed']),
+        );
+    const outboxRow = (message: LeasedOutboxMessage, state: SQL) =>
+        exists(
+            db
+                .select({ one })
+                .from(leased)
+                .where(
+                    and(
+                        eq(leased.id, message.id),
+                        eq(leased.jobId, j.id),
+                        eq(leased.topic, FEED_REFRESH_TOPIC),
+                        state,
+                    ),
+                ),
+        );
+    /** The outbox row of `message` is still leased by its owner at `now`. */
+    const stillLeased = (message: LeasedOutboxMessage, now: number) =>
+        and(
+            eq(o.id, message.id),
+            eq(o.jobId, message.jobId),
+            eq(o.topic, FEED_REFRESH_TOPIC),
+            eq(o.state, literal('leased')),
+            eq(o.leaseOwner, message.leaseOwner),
+            gte(o.leaseExpiresAt, now),
+            exists(
+                db
+                    .select({ one })
+                    .from(lease)
+                    .where(
+                        and(
+                            eq(lease.id, o.jobId),
+                            eq(lease.operationId, message.operationId),
+                            eq(lease.kind, FEED_REFRESH_JOB_KIND),
+                        ),
+                    ),
+            ),
+        );
+
+    const markDispatched = Effect.fn('jobs.markDispatched')(function* (
         message: LeasedOutboxMessage,
         now: number,
-    ) => Promise<void>;
-    readonly releaseOutbox: (input: {
+    ) {
+        const [, sent] = yield* batch([
+            db
+                .update(j)
+                .set({ state: 'queued', updatedAt: now })
+                .where(
+                    and(
+                        ofMessage(message),
+                        outboxRow(
+                            message,
+                            and(
+                                eq(leased.state, literal('leased')),
+                                eq(leased.leaseOwner, message.leaseOwner),
+                                gte(leased.leaseExpiresAt, now),
+                            ) as SQL,
+                        ),
+                    ),
+                ),
+            db
+                .update(o)
+                .set({
+                    state: 'sent',
+                    sentAt: now,
+                    leaseOwner: null,
+                    leaseExpiresAt: null,
+                    updatedAt: now,
+                })
+                .where(stillLeased(message, now)),
+        ]);
+        if (changes(sent) !== 1) {
+            return yield* new InvariantError({
+                operation: 'jobs.markDispatched',
+            });
+        }
+    });
+
+    /**
+     * Gives a message back after a failed send. At MAX_OUTBOX_ATTEMPTS the
+     * message and its job are dead-lettered, and a scheduled feed moves on
+     * to its next slot.
+     */
+    const releaseOutbox = Effect.fn('jobs.releaseOutbox')(function* (input: {
         readonly message: LeasedOutboxMessage;
         readonly now: number;
         readonly availableAt: number;
         readonly errorClass: string;
         readonly errorMessage: string;
-    }) => Promise<void>;
-    readonly claimRefreshJob: (input: {
-        readonly operationId: string;
-        readonly owner: string;
-        readonly now: number;
-        readonly leaseMs: number;
-    }) => Promise<ClaimRefreshJobResult>;
-    readonly loadFeedInput: (
+    }) {
+        const { message, now } = input;
+        const availableAt = Math.max(now, input.availableAt);
+        const errors = errorFields(input.errorClass, input.errorMessage);
+        const [released] = yield* batch([
+            db
+                .update(o)
+                .set({
+                    state: sql`CASE WHEN ${o.attemptCount} + 1 >= ${MAX_OUTBOX_ATTEMPTS} THEN 'dead_lettered' ELSE 'pending' END`,
+                    attemptCount: sql`${o.attemptCount} + 1`,
+                    availableAt,
+                    leaseOwner: null,
+                    leaseExpiresAt: null,
+                    ...errors,
+                    updatedAt: now,
+                })
+                .where(stillLeased(message, now)),
+            db
+                .update(j)
+                .set({
+                    state: 'dead_lettered',
+                    completedAt: now,
+                    ...errors,
+                    updatedAt: now,
+                })
+                .where(
+                    and(
+                        ofMessage(message),
+                        outboxRow(
+                            message,
+                            eq(leased.state, literal('dead_lettered')),
+                        ),
+                    ),
+                ),
+            db
+                .update(f)
+                .set({
+                    nextRefreshAt: sql`MAX(${f.nextRefreshAt} + 1, ${availableAt})`,
+                    updatedAt: sql`MAX(${f.updatedAt}, ${now})`,
+                })
+                .where(
+                    eq(
+                        f.id,
+                        db
+                            .select({ feedId: payloadFeedId(lease) })
+                            .from(lease)
+                            .innerJoin(leased, eq(leased.jobId, lease.id))
+                            .where(
+                                and(
+                                    eq(lease.id, message.jobId),
+                                    eq(lease.operationId, message.operationId),
+                                    eq(lease.kind, FEED_REFRESH_JOB_KIND),
+                                    eq(leased.id, message.id),
+                                    eq(leased.topic, FEED_REFRESH_TOPIC),
+                                    eq(lease.state, literal('dead_lettered')),
+                                    eq(leased.state, literal('dead_lettered')),
+                                    isScheduled(lease),
+                                ),
+                            ),
+                    ),
+                ),
+        ]);
+        if (changes(released) !== 1) {
+            return yield* new InvariantError({
+                operation: 'jobs.releaseOutbox',
+            });
+        }
+    });
+
+    const claimRefreshJob = Effect.fn('jobs.claimRefreshJob')(
+        function* (input: {
+            readonly operationId: string;
+            readonly owner: string;
+            readonly now: number;
+            readonly leaseMs: number;
+        }) {
+            const operation = 'jobs.claimRefreshJob';
+            const { now } = input;
+            const leaseExpiresAt = now + Math.max(1, input.leaseMs);
+            const thisJob = and(
+                eq(j.operationId, input.operationId),
+                eq(j.kind, FEED_REFRESH_JOB_KIND),
+            );
+            const [claimed] = yield* query(
+                db
+                    .update(j)
+                    .set({
+                        state: 'running',
+                        attemptCount: sql`${j.attemptCount} + 1`,
+                        leaseOwner: input.owner,
+                        leaseExpiresAt,
+                        startedAt: sql`COALESCE(${j.startedAt}, ${now})`,
+                        updatedAt: now,
+                    })
+                    .where(
+                        and(
+                            thisJob,
+                            isIn(j.state, ['pending', 'queued', 'failed']),
+                            lte(j.availableAt, now),
+                            lt(j.attemptCount, j.maxAttempts),
+                            // One refresh of a feed runs at a time.
+                            notExists(
+                                db
+                                    .select({ one })
+                                    .from(other)
+                                    .where(
+                                        and(
+                                            ne(other.id, j.id),
+                                            eq(
+                                                other.kind,
+                                                FEED_REFRESH_JOB_KIND,
+                                            ),
+                                            eq(other.state, literal('running')),
+                                            eq(
+                                                payloadFeedId(other),
+                                                payloadFeedId(j),
+                                            ),
+                                        ),
+                                    ),
+                            ),
+                        ),
+                    )
+                    .returning(jobFields),
+            );
+            if (claimed !== undefined) {
+                const job = yield* toJob(claimed, operation);
+                return {
+                    type: 'claimed',
+                    claim: {
+                        jobId: job.id,
+                        operationId: job.operationId,
+                        feedId: job.feedId,
+                        trigger: job.trigger,
+                        attemptCount: job.attemptCount,
+                        maxAttempts: job.maxAttempts,
+                        leaseOwner: input.owner,
+                        leaseExpiresAt,
+                    } satisfies RefreshJobClaim,
+                } as const;
+            }
+
+            const [row] = yield* query(
+                db.select(jobFields).from(j).where(thisJob),
+            );
+            if (row === undefined) return { type: 'missing' } as const;
+            const job = yield* toJob(row, operation);
+            switch (job.state) {
+                case 'succeeded':
+                case 'canceled':
+                    return { type: 'completed', state: job.state } as const;
+                case 'dead_lettered':
+                    return { type: 'dead', state: job.state } as const;
+                case 'running':
+                    return {
+                        type: 'busy',
+                        retryAt: row.leaseExpiresAt ?? now + 1_000,
+                    } as const;
+            }
+            const [competing] = yield* query(
+                db
+                    .select({ retryAt: max(j.leaseExpiresAt) })
+                    .from(j)
+                    .where(
+                        and(
+                            ne(j.id, job.id),
+                            eq(j.kind, FEED_REFRESH_JOB_KIND),
+                            eq(j.state, literal('running')),
+                            eq(payloadFeedId(j), job.feedId),
+                        ),
+                    ),
+            );
+            const retryAt = competing?.retryAt ?? null;
+            if (retryAt !== null && retryAt > now) {
+                return { type: 'busy', retryAt } as const;
+            }
+            return { type: 'unavailable', retryAt: job.availableAt } as const;
+        },
+    );
+
+    /** Reads what the processor needs, if the claim still holds the lease. */
+    const loadFeedInput = Effect.fn('jobs.loadFeedInput')(function* (
         claim: RefreshJobClaim,
         now: number,
-    ) => Promise<FeedRefreshInput>;
-    readonly releaseRefreshJobLease: (input: {
+    ) {
+        const filters = db
+            .select({
+                filters: sql`json_group_array(json_object('userId', ${fs.userId}, 'filterRevision', ${fs.filterRevision}, 'rulesJson', ${fs.filterRulesJson}))`,
+            })
+            .from(fs)
+            .where(and(eq(fs.feedId, f.id), isNotNull(fs.filterRulesJson)));
+        const [row] = yield* query(
+            db
+                .select({
+                    feedUrl: f.feedUrl,
+                    siteUrl: f.siteUrl,
+                    etag: f.etag,
+                    lastModified: f.lastModified,
+                    filtersJson: sql<string>`COALESCE(${filters}, '[]')`,
+                })
+                .from(lease)
+                .innerJoin(f, eq(f.id, payloadFeedId(lease)))
+                .where(
+                    and(holdsLease(lease, claim, now), eq(f.id, claim.feedId)),
+                ),
+        );
+        if (row === undefined) {
+            return yield* new RefreshLeaseLostError({
+                operationId: claim.operationId,
+            });
+        }
+        const subscriptionFilters = yield* decode(
+            SubscriptionFilters,
+            'jobs.loadFeedInput',
+        )(row.filtersJson);
+        return {
+            ...claim,
+            feedUrl: row.feedUrl,
+            siteUrl: row.siteUrl,
+            etag: row.etag,
+            lastModified: row.lastModified,
+            subscriptionFilters: subscriptionFilters.map((filter) => ({
+                userId: filter.userId,
+                filterRevision: filter.filterRevision,
+                rules: parseStoredFilterRules(filter.rulesJson),
+            })),
+        };
+    });
+
+    /** Returns whether the claim still held the lease it released. */
+    const releaseRefreshJobLease = (input: {
         readonly claim: RefreshJobClaim;
         readonly now: number;
         readonly availableAt: number;
         readonly errorClass: string;
         readonly errorMessage: string;
-    }) => Promise<boolean>;
-    readonly recoverStaleJobLeases: (
-        now: number,
-        limit: number,
-    ) => Promise<number>;
-    readonly reconcileStrandedRefreshJobs: (input: {
+    }) =>
+        query(
+            db
+                .update(j)
+                .set({
+                    state: 'failed',
+                    availableAt: input.availableAt,
+                    leaseOwner: null,
+                    leaseExpiresAt: null,
+                    ...errorFields(input.errorClass, input.errorMessage),
+                    updatedAt: input.now,
+                })
+                .where(
+                    and(
+                        eq(j.operationId, input.claim.operationId),
+                        eq(j.kind, FEED_REFRESH_JOB_KIND),
+                        eq(j.state, literal('running')),
+                        eq(j.leaseOwner, input.claim.leaseOwner),
+                    ),
+                ),
+        ).pipe(Effect.map((result) => changes(result) === 1));
+
+    /**
+     * Fails the jobs whose lease expired. A job out of attempts is
+     * dead-lettered with its outbox row, and its scheduled feed moves on.
+     */
+    const recoverStaleJobLeases = Effect.fn('jobs.recoverStaleJobLeases')(
+        function* (now: number, limit: number) {
+            const staleJobs = db
+                .select({ id: other.id })
+                .from(other)
+                .where(
+                    and(
+                        eq(other.kind, FEED_REFRESH_JOB_KIND),
+                        eq(other.state, literal('running')),
+                        lte(other.leaseExpiresAt, now),
+                    ),
+                )
+                .orderBy(other.leaseExpiresAt, other.id)
+                .limit(boundedLimit(limit, MAX_DUE_FEEDS));
+            const exhausted = sql`${j.attemptCount} >= ${j.maxAttempts}`;
+            const staleLease = {
+                lastErrorClass: 'stale_lease',
+                lastErrorMessage: 'Worker lease expired',
+            };
+            const [, recovered] = yield* batch([
+                db
+                    .update(f)
+                    .set({
+                        nextRefreshAt: sql`MAX(${f.nextRefreshAt} + 1, ${now + DEFAULT_REFRESH_INTERVAL_MS})`,
+                        updatedAt: sql`MAX(${f.updatedAt}, ${now})`,
+                    })
+                    .where(
+                        inArray(
+                            f.id,
+                            db
+                                .select({ feedId: payloadFeedId(j) })
+                                .from(j)
+                                .where(
+                                    and(
+                                        inArray(j.id, staleJobs),
+                                        exhausted,
+                                        isScheduled(j),
+                                    ),
+                                ),
+                        ),
+                    ),
+                db
+                    .update(j)
+                    .set({
+                        state: sql`CASE WHEN ${exhausted} THEN 'dead_lettered' ELSE 'failed' END`,
+                        availableAt: now,
+                        leaseOwner: null,
+                        leaseExpiresAt: null,
+                        completedAt: sql`CASE WHEN ${exhausted} THEN ${now} ELSE NULL END`,
+                        ...staleLease,
+                        updatedAt: now,
+                    })
+                    .where(inArray(j.id, staleJobs)),
+                db
+                    .update(o)
+                    .set({
+                        state: 'dead_lettered',
+                        sentAt: null,
+                        leaseOwner: null,
+                        leaseExpiresAt: null,
+                        ...staleLease,
+                        updatedAt: now,
+                    })
+                    .where(
+                        and(
+                            eq(o.topic, FEED_REFRESH_TOPIC),
+                            ne(o.state, literal('dead_lettered')),
+                            inArray(
+                                o.jobId,
+                                db
+                                    .select({ id: j.id })
+                                    .from(j)
+                                    .where(
+                                        and(
+                                            // The statement above sets
+                                            // completed_at = now on the jobs
+                                            // it dead-letters. The state list
+                                            // of jobs_terminal_completed lets
+                                            // SQLite use that index instead
+                                            // of reading every job.
+                                            isIn(j.state, TERMINAL_STATES),
+                                            eq(j.completedAt, now),
+                                            eq(j.kind, FEED_REFRESH_JOB_KIND),
+                                            eq(
+                                                j.state,
+                                                literal('dead_lettered'),
+                                            ),
+                                            eq(j.lastErrorClass, 'stale_lease'),
+                                            eq(j.updatedAt, now),
+                                        ),
+                                    ),
+                            ),
+                        ),
+                    ),
+            ]);
+            return changes(recovered);
+        },
+    );
+
+    /**
+     * Finds jobs whose queue message was sent long ago but never consumed.
+     * Each is sent again, or dead-lettered when out of attempts.
+     */
+    const reconcileStrandedRefreshJobs = Effect.fn(
+        'jobs.reconcileStrandedRefreshJobs',
+    )(function* (input: {
         readonly now: number;
         readonly staleBefore: number;
         readonly limit: number;
-    }) => Promise<RefreshRedriveResult>;
-    readonly cleanupRefreshHistory: (
-        cutoff: number,
-        limit: number,
-    ) => Promise<number>;
-    readonly cleanupTerminalJobs: (
-        cutoff: number,
-        limit: number,
-    ) => Promise<number>;
-    readonly commitRefresh: (input: CommitRefreshInput) => Promise<void>;
-    readonly recordRefreshFailure: (
-        input: RecordRefreshFailureInput,
-    ) => Promise<void>;
-}
-
-const run = async <A>(operation: string, effect: Effect.Effect<A, unknown>) => {
-    try {
-        return await Effect.runPromise(effect);
-    } catch (cause) {
-        if (
-            cause instanceof JobInvariantError ||
-            cause instanceof FeedNotFoundError ||
-            cause instanceof RefreshLeaseLostError
-        ) {
-            throw cause;
-        }
-        throw new JobStorageError(operation, cause);
-    }
-};
-
-const boundedLimit = (value: number, maximum: number): number =>
-    Math.max(1, Math.min(maximum, Math.trunc(value)));
-
-const boundedText = (value: string, maximum: number): string => {
-    const normalized = value.trim() || 'unknown';
-    return normalized.slice(0, maximum);
-};
-
-const errorClass = (value: string) =>
-    boundedText(value, MAX_ERROR_CLASS_LENGTH);
-const errorMessage = (value: string) =>
-    boundedText(value, MAX_ERROR_MESSAGE_LENGTH);
-
-const dailyRefreshAggregate = (
-    historyId: number,
-    successful: boolean,
-): D1Statement => ({
-    sql: `INSERT INTO chart_daily_refreshes (
-            feed_id, day_start, attempts_count, successes_count,
-            failures_count, entries_created_count, created_at, updated_at
-        )
-        SELECT feed_id,
-            refreshed_at - (refreshed_at % 86400000),
-            1, ?, ?, entries_created, refreshed_at, refreshed_at
-        FROM feed_refreshes
-        WHERE id = ? AND changes() = 1
-        ON CONFLICT(feed_id, day_start) DO UPDATE SET
-            attempts_count = attempts_count + 1,
-            successes_count = successes_count + excluded.successes_count,
-            failures_count = failures_count + excluded.failures_count,
-            entries_created_count = entries_created_count + excluded.entries_created_count,
-            updated_at = excluded.updated_at`,
-    bindings: [successful ? 1 : 0, successful ? 0 : 1, historyId],
-});
-
-const changeCount = (
-    operation: string,
-    result: D1Result<unknown> | undefined,
-): number => {
-    const value = result?.meta.changes;
-    if (typeof value !== 'number' || value < 0) {
-        throw new JobInvariantError(operation, 'missing D1 change metadata');
-    }
-    return value;
-};
-
-const resultRows = <T>(result: D1Result<unknown> | undefined): readonly T[] => {
-    if (result === undefined || !Array.isArray(result.results)) {
-        return [];
-    }
-    return result.results as T[];
-};
-
-const isSafeId = (value: unknown): value is number =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-const isTimestamp = (value: unknown): value is number =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const parseSubscriptionFilters = (
-    value: string,
-): FeedRefreshInput['subscriptionFilters'] => {
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(value);
-    } catch {
-        throw new JobInvariantError(
-            'loadFeedInput',
-            'invalid subscription filters JSON',
+    }) {
+        const { now, staleBefore } = input;
+        const candidates = yield* query(
+            db
+                .select({
+                    id: o.id,
+                    exhausted: sql<number>`CASE WHEN ${o.attemptCount} >= ${MAX_OUTBOX_ATTEMPTS} OR ${j.attemptCount} >= ${j.maxAttempts} THEN 1 ELSE 0 END`,
+                })
+                .from(sql`${j} INDEXED BY jobs_feed_refresh_reconcile`)
+                .innerJoin(o, eq(o.jobId, j.id))
+                .where(
+                    and(
+                        eq(j.kind, KIND),
+                        isIn(j.state, ['queued', 'failed']),
+                        lte(j.updatedAt, staleBefore),
+                        lte(j.availableAt, now),
+                        eq(o.topic, FEED_REFRESH_TOPIC),
+                        eq(o.state, literal('sent')),
+                        lte(o.updatedAt, staleBefore),
+                    ),
+                )
+                .orderBy(j.updatedAt, j.id)
+                .limit(boundedLimit(input.limit, MAX_DUE_FEEDS)),
         );
-    }
-    if (!Array.isArray(parsed)) {
-        throw new JobInvariantError(
-            'loadFeedInput',
-            'unexpected subscription filters',
-        );
-    }
-    return parsed.map((item) => {
-        if (
-            typeof item !== 'object' ||
-            item === null ||
-            !isSafeId(Reflect.get(item, 'userId')) ||
-            !isTimestamp(Reflect.get(item, 'filterRevision')) ||
-            typeof Reflect.get(item, 'rulesJson') !== 'string'
-        ) {
-            throw new JobInvariantError(
-                'loadFeedInput',
-                'unexpected subscription filter row',
+        const exhaustedIds = candidates
+            .filter((row) => row.exhausted === 1)
+            .map((row) => row.id);
+        const redriveIds = candidates
+            .filter((row) => row.exhausted !== 1)
+            .map((row) => row.id);
+
+        const selected = sql`json_each(${JSON.stringify(exhaustedIds)}) selected`;
+        const isSelected = sql`${leased.id} = CAST(selected.value AS INTEGER)`;
+        const redriveExhausted = {
+            lastErrorClass: 'queue_redrive_exhausted',
+            lastErrorMessage: 'Queue redrive attempts exhausted',
+        };
+        const deadLetteredNow = (table: Jobs) =>
+            and(
+                eq(table.kind, FEED_REFRESH_JOB_KIND),
+                eq(table.state, literal('dead_lettered')),
+                eq(table.lastErrorClass, 'queue_redrive_exhausted'),
+                eq(table.updatedAt, now),
             );
+        const deadLetter = [
+            db
+                .update(j)
+                .set({
+                    state: 'dead_lettered',
+                    completedAt: now,
+                    ...redriveExhausted,
+                    updatedAt: now,
+                })
+                .where(
+                    and(
+                        inArray(
+                            j.id,
+                            db
+                                .select({ jobId: leased.jobId })
+                                .from(leased)
+                                .innerJoin(selected, isSelected)
+                                .where(
+                                    and(
+                                        eq(leased.topic, FEED_REFRESH_TOPIC),
+                                        eq(leased.state, literal('sent')),
+                                        or(
+                                            gte(
+                                                leased.attemptCount,
+                                                MAX_OUTBOX_ATTEMPTS,
+                                            ),
+                                            gte(j.attemptCount, j.maxAttempts),
+                                        ),
+                                    ),
+                                ),
+                        ),
+                        eq(j.kind, FEED_REFRESH_JOB_KIND),
+                        isIn(j.state, ['queued', 'failed']),
+                        lte(j.updatedAt, staleBefore),
+                        lte(j.availableAt, now),
+                    ),
+                ),
+            db
+                .update(f)
+                .set({
+                    nextRefreshAt: sql`MAX(${f.nextRefreshAt} + 1, ${now + DEFAULT_REFRESH_INTERVAL_MS})`,
+                    updatedAt: sql`MAX(${f.updatedAt}, ${now})`,
+                })
+                .where(
+                    inArray(
+                        f.id,
+                        db
+                            .select({ feedId: payloadFeedId(lease) })
+                            .from(lease)
+                            .innerJoin(leased, eq(leased.jobId, lease.id))
+                            .innerJoin(selected, isSelected)
+                            .where(
+                                and(
+                                    eq(leased.topic, FEED_REFRESH_TOPIC),
+                                    eq(leased.state, literal('sent')),
+                                    deadLetteredNow(lease),
+                                    isScheduled(lease),
+                                ),
+                            ),
+                    ),
+                ),
+            db
+                .update(o)
+                .set({
+                    state: 'dead_lettered',
+                    sentAt: null,
+                    ...redriveExhausted,
+                    updatedAt: now,
+                })
+                .where(
+                    and(
+                        inIds(o.id, exhaustedIds),
+                        eq(o.topic, FEED_REFRESH_TOPIC),
+                        eq(o.state, literal('sent')),
+                        exists(
+                            db
+                                .select({ one })
+                                .from(lease)
+                                .where(
+                                    and(
+                                        eq(lease.id, o.jobId),
+                                        deadLetteredNow(lease),
+                                    ),
+                                ),
+                        ),
+                    ),
+                ),
+        ] as const;
+        const redrive = db
+            .update(o)
+            .set({
+                state: 'pending',
+                attemptCount: sql`${o.attemptCount} + 1`,
+                availableAt: now,
+                sentAt: null,
+                lastErrorClass: 'queue_delivery_lost',
+                lastErrorMessage: 'Queue delivery was not observed',
+                updatedAt: now,
+            })
+            .where(
+                and(
+                    inIds(o.id, redriveIds),
+                    eq(o.topic, FEED_REFRESH_TOPIC),
+                    eq(o.state, literal('sent')),
+                    lt(o.attemptCount, MAX_OUTBOX_ATTEMPTS),
+                    lte(o.updatedAt, staleBefore),
+                    exists(
+                        db
+                            .select({ one })
+                            .from(lease)
+                            .where(
+                                and(
+                                    eq(lease.id, o.jobId),
+                                    eq(lease.kind, FEED_REFRESH_JOB_KIND),
+                                    isIn(lease.state, ['queued', 'failed']),
+                                    lt(lease.attemptCount, lease.maxAttempts),
+                                    lte(lease.updatedAt, staleBefore),
+                                    lte(lease.availableAt, now),
+                                ),
+                            ),
+                    ),
+                ),
+            );
+
+        if (exhaustedIds.length === 0) {
+            const redriven =
+                redriveIds.length === 0 ? 0 : changes(yield* query(redrive));
+            return { redriven, deadLettered: 0 };
+        }
+        const [deadJobs, , deadOutbox, redrove] = yield* batch(
+            redriveIds.length === 0 ? deadLetter : [...deadLetter, redrive],
+        );
+        if (changes(deadOutbox) !== changes(deadJobs)) {
+            return yield* new InvariantError({
+                operation: 'jobs.reconcileStrandedRefreshJobs',
+            });
         }
         return {
-            userId: Reflect.get(item, 'userId') as number,
-            filterRevision: Reflect.get(item, 'filterRevision') as number,
-            rules: parseStoredFilterRules(
-                Reflect.get(item, 'rulesJson') as string,
-            ),
+            redriven: redrove === undefined ? 0 : changes(redrove),
+            deadLettered: changes(deadJobs),
         };
     });
-};
 
-const parsePayload = (operation: string, value: string): JobPayload => {
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(value);
-    } catch (cause) {
-        throw new JobInvariantError(
-            operation,
-            `invalid job payload: ${String(cause)}`,
-        );
-    }
-    if (
-        typeof parsed !== 'object' ||
-        parsed === null ||
-        !('feedId' in parsed) ||
-        !isSafeId(parsed.feedId) ||
-        !('trigger' in parsed) ||
-        (parsed.trigger !== 'manual' && parsed.trigger !== 'scheduled')
-    ) {
-        throw new JobInvariantError(operation, 'unexpected job payload');
-    }
-    return { feedId: parsed.feedId, trigger: parsed.trigger };
-};
-
-const parseQueuePayload = (operation: string, value: string): string => {
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(value);
-    } catch (cause) {
-        throw new JobInvariantError(
-            operation,
-            `invalid outbox payload: ${String(cause)}`,
-        );
-    }
-    if (
-        typeof parsed !== 'object' ||
-        parsed === null ||
-        !('operationId' in parsed) ||
-        typeof parsed.operationId !== 'string' ||
-        parsed.operationId.length === 0 ||
-        Object.keys(parsed).length !== 1
-    ) {
-        throw new JobInvariantError(operation, 'unexpected outbox payload');
-    }
-    return parsed.operationId;
-};
-
-const jobFromRow = (operation: string, row: JobRow): RefreshJob => {
-    if (
-        !isSafeId(row.id) ||
-        typeof row.operation_id !== 'string' ||
-        !isTimestamp(row.attempt_count) ||
-        !isSafeId(row.max_attempts) ||
-        !isTimestamp(row.available_at)
-    ) {
-        throw new JobInvariantError(operation, 'invalid job row');
-    }
-    const payload = parsePayload(operation, row.payload_json);
-    return {
-        id: row.id,
-        operationId: row.operation_id,
-        feedId: payload.feedId,
-        trigger: payload.trigger,
-        state: row.state,
-        attemptCount: row.attempt_count,
-        maxAttempts: row.max_attempts,
-        availableAt: row.available_at,
-    };
-};
-
-const leasePredicate = `j.operation_id = ?
-    AND j.kind = '${FEED_REFRESH_JOB_KIND}' AND j.state = 'running'
-    AND j.lease_owner = ? AND j.lease_expires_at >= ?`;
-const directLeasePredicate = `operation_id = ?
-    AND kind = '${FEED_REFRESH_JOB_KIND}' AND state = 'running'
-    AND lease_owner = ? AND lease_expires_at >= ?`;
-
-export const makeJobRepository = (d1: D1): JobRepository => ({
-    async createRefreshJob(input) {
-        const operation = 'createRefreshJob';
-        const cooldownMs = Math.max(0, Math.trunc(input.manualCooldownMs ?? 0));
-        const jobPayload = JSON.stringify({
-            feedId: input.feedId,
-            trigger: input.trigger,
-        });
-        const queuePayload = JSON.stringify({ operationId: input.operationId });
-        const activeRefresh = `kind = '${FEED_REFRESH_JOB_KIND}'
-            AND state IN ('pending', 'queued', 'running', 'failed')`;
-        const results = await run(
-            operation,
-            d1.batch<JobRow | FeedAdmissionRow>([
-                {
-                    sql: `INSERT INTO jobs (
-                            id, operation_id, kind, state, payload_json,
-                            max_attempts, available_at, created_at, updated_at
-                        )
-                        SELECT ?, ?, ?, 'pending', ?, ?, ?, ?, ?
-                        FROM feeds f WHERE f.id = ?
-                          AND (
-                            ? = 0 OR f.last_successful_refresh_at IS NULL
-                            OR f.last_successful_refresh_at <= ?
-                          )
-                          AND NOT EXISTS (
-                            SELECT 1 FROM jobs active
-                            WHERE ${activeRefresh}
-                              AND CAST(json_extract(
-                                active.payload_json, '$.feedId'
-                              ) AS INTEGER) = f.id
-                          )
-                        ON CONFLICT(operation_id) DO NOTHING`,
-                    bindings: [
-                        input.jobId,
-                        input.operationId,
-                        FEED_REFRESH_JOB_KIND,
-                        jobPayload,
-                        input.maxAttempts,
-                        input.now,
-                        input.now,
-                        input.now,
-                        input.feedId,
-                        cooldownMs,
-                        Math.max(0, input.now - cooldownMs),
-                    ],
-                },
-                {
-                    sql: `INSERT INTO outbox_messages (
-                            id, job_id, topic, payload_json, state, available_at,
-                            created_at, updated_at
-                        )
-                        SELECT ?, j.id, ?, ?, 'pending', ?, ?, ?
-                        FROM jobs j WHERE j.operation_id = ? AND j.kind = ?
-                            AND NOT EXISTS (
-                                SELECT 1 FROM outbox_messages o
-                                WHERE o.job_id = j.id
-                            )`,
-                    bindings: [
-                        input.outboxId,
-                        FEED_REFRESH_TOPIC,
-                        queuePayload,
-                        input.now,
-                        input.now,
-                        input.now,
-                        input.operationId,
-                        FEED_REFRESH_JOB_KIND,
-                    ],
-                },
-                {
-                    sql: `SELECT id, operation_id, payload_json, state,
-                            attempt_count, max_attempts, available_at,
-                            lease_expires_at
-                        FROM jobs WHERE operation_id = ? AND kind = ?`,
-                    bindings: [input.operationId, FEED_REFRESH_JOB_KIND],
-                },
-                {
-                    sql: `SELECT id, operation_id, payload_json, state,
-                            attempt_count, max_attempts, available_at,
-                            lease_expires_at
-                        FROM jobs
-                        WHERE ${activeRefresh}
-                          AND CAST(json_extract(
-                            payload_json, '$.feedId'
-                          ) AS INTEGER) = ?
-                        ORDER BY updated_at, id LIMIT 1`,
-                    bindings: [input.feedId],
-                },
-                {
-                    sql: `SELECT last_successful_refresh_at
-                        FROM feeds WHERE id = ?`,
-                    bindings: [input.feedId],
-                },
-                {
-                    sql: `SELECT COUNT(*) AS count FROM outbox_messages o
-                        JOIN jobs j ON j.id = o.job_id
-                        WHERE j.operation_id = ? AND j.kind = ?
-                            AND o.topic = ? AND o.payload_json = ?`,
-                    bindings: [
-                        input.operationId,
-                        FEED_REFRESH_JOB_KIND,
-                        FEED_REFRESH_TOPIC,
-                        queuePayload,
-                    ],
-                },
-            ]),
-        );
-        const jobChanges = changeCount(operation, results[0]);
-        if (jobChanges > 1) {
-            throw new JobInvariantError(operation, 'created multiple jobs');
-        }
-        const outboxChanges = changeCount(operation, results[1]);
-        if (outboxChanges > 1) {
-            throw new JobInvariantError(
-                operation,
-                'created multiple outbox rows',
-            );
-        }
-
-        const requestedRow = resultRows<JobRow>(results[2])[0];
-        const activeRow = resultRows<JobRow>(results[3])[0];
-        const feedRow = resultRows<FeedAdmissionRow>(results[4])[0];
-        const outboxCount = resultRows<{ readonly count: number }>(
-            results[5],
-        )[0]?.count;
-        if (feedRow === undefined) {
-            throw new FeedNotFoundError(input.feedId);
-        }
-        if (requestedRow !== undefined) {
-            const job = jobFromRow(operation, requestedRow);
-            if (job.feedId !== input.feedId || job.trigger !== input.trigger) {
-                throw new JobInvariantError(
-                    operation,
-                    'operation ID belongs to a different refresh command',
-                );
-            }
-            if (outboxCount !== 1) {
-                throw new JobInvariantError(
-                    operation,
-                    'job does not have one outbox row',
-                );
-            }
-            return {
-                type: jobChanges === 1 ? 'created' : 'idempotent',
-                job,
-            };
-        }
-        if (
-            cooldownMs > 0 &&
-            feedRow.last_successful_refresh_at !== null &&
-            feedRow.last_successful_refresh_at > input.now - cooldownMs
-        ) {
-            return {
-                type: 'cooldown',
-                retryAt: feedRow.last_successful_refresh_at + cooldownMs,
-            };
-        }
-        if (activeRow !== undefined) {
-            return { type: 'active', job: jobFromRow(operation, activeRow) };
-        }
-        throw new JobInvariantError(operation, 'refresh admission was lost');
-    },
-
-    async listDueFeeds(now, limit) {
-        const operation = 'listDueFeeds';
-        const result = await run(
-            operation,
-            d1.all<DueFeedRow>({
-                sql: `SELECT id, next_refresh_at FROM feeds
-                    WHERE next_refresh_at <= ?
-                    ORDER BY next_refresh_at, id LIMIT ?`,
-                bindings: [now, boundedLimit(limit, MAX_DUE_FEEDS)],
-            }),
-        );
-        return result.results.map((row) => {
-            if (!isSafeId(row.id) || !isTimestamp(row.next_refresh_at)) {
-                throw new JobInvariantError(operation, 'invalid due feed row');
-            }
-            return { id: row.id, nextRefreshAt: row.next_refresh_at };
-        });
-    },
-
-    async leaseOutbox(input) {
-        const operation = 'leaseOutbox';
-        const leaseExpiresAt = input.now + Math.max(1, input.leaseMs);
-        const operationScope =
-            input.operationId === undefined ? '' : ' AND j.operation_id = ?';
-        const operationBindings =
-            input.operationId === undefined ? [] : [input.operationId];
-        const results = await run(
-            operation,
-            d1.batch<OutboxRow>([
-                {
-                    sql: `UPDATE outbox_messages
-                        SET state = 'pending', lease_owner = NULL,
-                            lease_expires_at = NULL,
-                            available_at = MIN(available_at, ?), updated_at = ?
-                        WHERE id IN (
-                            SELECT o.id FROM outbox_messages o
-                            JOIN jobs j ON j.id = o.job_id
-                            WHERE o.topic = ? AND j.kind = ?${operationScope}
-                              AND o.state = 'leased'
-                              AND o.lease_expires_at <= ?
-                            ORDER BY o.lease_expires_at, o.id LIMIT ?
-                        )`,
-                    bindings: [
-                        input.now,
-                        input.now,
-                        FEED_REFRESH_TOPIC,
-                        FEED_REFRESH_JOB_KIND,
-                        ...operationBindings,
-                        input.now,
-                        boundedLimit(input.limit, MAX_OUTBOX_MESSAGES),
-                    ],
-                },
-                {
-                    sql: `UPDATE outbox_messages
-                        SET state = 'leased', lease_owner = ?,
-                            lease_expires_at = ?, updated_at = ?
-                        WHERE id IN (
-                            SELECT o.id FROM outbox_messages o
-                            JOIN jobs j ON j.id = o.job_id
-                            WHERE o.topic = ? AND j.kind = ?${operationScope}
-                              AND o.state = 'pending' AND o.available_at <= ?
-                            ORDER BY o.available_at, o.id LIMIT ?
-                        )
-                        RETURNING id, job_id, payload_json, attempt_count,
-                            lease_owner, lease_expires_at`,
-                    bindings: [
-                        input.owner,
-                        leaseExpiresAt,
-                        input.now,
-                        FEED_REFRESH_TOPIC,
-                        FEED_REFRESH_JOB_KIND,
-                        ...operationBindings,
-                        input.now,
-                        boundedLimit(input.limit, MAX_OUTBOX_MESSAGES),
-                    ],
-                },
-            ]),
-        );
-        const recoveredChanges = changeCount(operation, results[0]);
-        if (recoveredChanges > boundedLimit(input.limit, MAX_OUTBOX_MESSAGES)) {
-            throw new JobInvariantError(
-                operation,
-                'recovered beyond lease limit',
-            );
-        }
-        const leasedChanges = changeCount(operation, results[1]);
-        const rows = resultRows<OutboxRow>(results[1]);
-        if (leasedChanges !== rows.length || rows.length > input.limit) {
-            throw new JobInvariantError(
-                operation,
-                'invalid leased outbox batch',
-            );
-        }
-        return rows.map((row) => {
-            if (
-                !isSafeId(row.id) ||
-                !isSafeId(row.job_id) ||
-                !isTimestamp(row.attempt_count) ||
-                row.lease_owner !== input.owner ||
-                !isTimestamp(row.lease_expires_at)
-            ) {
-                throw new JobInvariantError(
-                    operation,
-                    'invalid outbox lease row',
-                );
-            }
-            return {
-                id: row.id,
-                jobId: row.job_id,
-                operationId: parseQueuePayload(operation, row.payload_json),
-                attemptCount: row.attempt_count,
-                leaseOwner: row.lease_owner,
-                leaseExpiresAt: row.lease_expires_at,
-            };
-        });
-    },
-
-    async markDispatched(message, now) {
-        const operation = 'markDispatched';
-        const results = await run(
-            operation,
-            d1.batch([
-                {
-                    sql: `UPDATE jobs SET state = 'queued', updated_at = ?
-                        WHERE id = ? AND operation_id = ? AND kind = ?
-                            AND state IN ('pending', 'failed')
-                            AND EXISTS (
-                                SELECT 1 FROM outbox_messages o
-                                WHERE o.id = ? AND o.job_id = jobs.id
-                                  AND o.topic = ? AND o.state = 'leased'
-                                  AND o.lease_owner = ?
-                                  AND o.lease_expires_at >= ?
-                            )`,
-                    bindings: [
-                        now,
-                        message.jobId,
-                        message.operationId,
-                        FEED_REFRESH_JOB_KIND,
-                        message.id,
-                        FEED_REFRESH_TOPIC,
-                        message.leaseOwner,
-                        now,
-                    ],
-                },
-                {
-                    sql: `UPDATE outbox_messages
-                        SET state = 'sent', sent_at = ?, lease_owner = NULL,
-                            lease_expires_at = NULL, updated_at = ?
-                        WHERE id = ? AND job_id = ? AND topic = ?
-                            AND state = 'leased' AND lease_owner = ?
-                            AND lease_expires_at >= ?
-                            AND EXISTS (
-                                SELECT 1 FROM jobs j
-                                WHERE j.id = outbox_messages.job_id
-                                  AND j.operation_id = ? AND j.kind = ?
-                            )`,
-                    bindings: [
-                        now,
-                        now,
-                        message.id,
-                        message.jobId,
-                        FEED_REFRESH_TOPIC,
-                        message.leaseOwner,
-                        now,
-                        message.operationId,
-                        FEED_REFRESH_JOB_KIND,
-                    ],
-                },
-            ]),
-        );
-        const jobChanges = changeCount(operation, results[0]);
-        const outboxChanges = changeCount(operation, results[1]);
-        if (jobChanges > 1 || outboxChanges !== 1) {
-            throw new JobInvariantError(operation, 'dispatch lease was lost');
-        }
-    },
-
-    async releaseOutbox(input) {
-        const operation = 'releaseOutbox';
-        const klass = errorClass(input.errorClass);
-        const message = errorMessage(input.errorMessage);
-        const results = await run(
-            operation,
-            d1.batch([
-                {
-                    sql: `UPDATE outbox_messages
-                        SET state = CASE
-                                WHEN attempt_count + 1 >= ?
-                                THEN 'dead_lettered' ELSE 'pending' END,
-                            attempt_count = attempt_count + 1,
-                            available_at = ?, lease_owner = NULL,
-                            lease_expires_at = NULL, last_error_class = ?,
-                            last_error_message = ?, updated_at = ?
-                        WHERE id = ? AND job_id = ? AND topic = ?
-                            AND state = 'leased' AND lease_owner = ?
-                            AND lease_expires_at >= ?
-                            AND EXISTS (
-                                SELECT 1 FROM jobs j
-                                WHERE j.id = outbox_messages.job_id
-                                  AND j.operation_id = ? AND j.kind = ?
-                            )`,
-                    bindings: [
-                        MAX_OUTBOX_ATTEMPTS,
-                        Math.max(input.now, input.availableAt),
-                        klass,
-                        message,
-                        input.now,
-                        input.message.id,
-                        input.message.jobId,
-                        FEED_REFRESH_TOPIC,
-                        input.message.leaseOwner,
-                        input.now,
-                        input.message.operationId,
-                        FEED_REFRESH_JOB_KIND,
-                    ],
-                },
-                {
-                    sql: `UPDATE jobs
-                        SET state = 'dead_lettered', completed_at = ?,
-                            last_error_class = ?, last_error_message = ?,
-                            updated_at = ?
-                        WHERE id = ? AND operation_id = ? AND kind = ?
-                          AND state IN ('pending', 'failed')
-                          AND EXISTS (
-                              SELECT 1 FROM outbox_messages
-                              WHERE id = ? AND job_id = jobs.id AND topic = ?
-                                AND state = 'dead_lettered'
-                          )`,
-                    bindings: [
-                        input.now,
-                        klass,
-                        message,
-                        input.now,
-                        input.message.jobId,
-                        input.message.operationId,
-                        FEED_REFRESH_JOB_KIND,
-                        input.message.id,
-                        FEED_REFRESH_TOPIC,
-                    ],
-                },
-                {
-                    sql: `UPDATE feeds
-                        SET next_refresh_at = MAX(next_refresh_at + 1, ?),
-                            updated_at = MAX(updated_at, ?)
-                        WHERE id = (
-                            SELECT json_extract(j.payload_json, '$.feedId')
-                            FROM jobs j
-                            JOIN outbox_messages o ON o.job_id = j.id
-                            WHERE j.id = ? AND j.operation_id = ?
-                              AND j.kind = ? AND o.id = ? AND o.topic = ?
-                              AND j.state = 'dead_lettered'
-                              AND o.state = 'dead_lettered'
-                              AND json_extract(j.payload_json, '$.trigger') = 'scheduled'
-                        )`,
-                    bindings: [
-                        Math.max(input.now, input.availableAt),
-                        input.now,
-                        input.message.jobId,
-                        input.message.operationId,
-                        FEED_REFRESH_JOB_KIND,
-                        input.message.id,
-                        FEED_REFRESH_TOPIC,
-                    ],
-                },
-            ]),
-        );
-        if (changeCount(operation, results[0]) !== 1) {
-            throw new JobInvariantError(operation, 'outbox lease was lost');
-        }
-        if (
-            changeCount(operation, results[1]) > 1 ||
-            changeCount(operation, results[2]) > 1
-        ) {
-            throw new JobInvariantError(
-                operation,
-                'updated multiple jobs or feeds',
-            );
-        }
-    },
-
-    async claimRefreshJob(input) {
-        const operation = 'claimRefreshJob';
-        const leaseExpiresAt = input.now + Math.max(1, input.leaseMs);
-        const result = await run(
-            operation,
-            d1.run<JobRow>({
-                sql: `UPDATE jobs
-                    SET state = 'running', attempt_count = attempt_count + 1,
-                        lease_owner = ?, lease_expires_at = ?,
-                        started_at = COALESCE(started_at, ?), updated_at = ?
-                    WHERE operation_id = ? AND kind = ?
-                        AND state IN ('pending', 'queued', 'failed')
-                        AND available_at <= ? AND attempt_count < max_attempts
-                        AND NOT EXISTS (
-                            SELECT 1 FROM jobs other
-                            WHERE other.id <> jobs.id
-                              AND other.kind = ? AND other.state = 'running'
-                              AND json_extract(other.payload_json, '$.feedId') =
-                                  json_extract(jobs.payload_json, '$.feedId')
-                        )
-                    RETURNING id, operation_id, payload_json, state,
-                        attempt_count, max_attempts, available_at,
-                        lease_expires_at`,
-                bindings: [
-                    input.owner,
-                    leaseExpiresAt,
-                    input.now,
-                    input.now,
-                    input.operationId,
-                    FEED_REFRESH_JOB_KIND,
-                    input.now,
-                    FEED_REFRESH_JOB_KIND,
-                ],
-            }),
-        );
-        const claimedChanges = changeCount(operation, result);
-        const row = result.results[0];
-        if (claimedChanges === 1 && row !== undefined) {
-            const job = jobFromRow(operation, row);
-            return {
-                type: 'claimed',
-                claim: {
-                    jobId: job.id,
-                    operationId: job.operationId,
-                    feedId: job.feedId,
-                    trigger: job.trigger,
-                    attemptCount: job.attemptCount,
-                    maxAttempts: job.maxAttempts,
-                    leaseOwner: input.owner,
-                    leaseExpiresAt,
-                },
-            };
-        }
-        if (claimedChanges !== 0) {
-            throw new JobInvariantError(operation, 'claimed multiple jobs');
-        }
-        const existing = await run(
-            operation,
-            d1.first<JobRow>({
-                sql: `SELECT id, operation_id, payload_json, state,
-                        attempt_count, max_attempts, available_at,
-                        lease_expires_at
-                    FROM jobs WHERE operation_id = ? AND kind = ?`,
-                bindings: [input.operationId, FEED_REFRESH_JOB_KIND],
-            }),
-        );
-        if (existing === null) return { type: 'missing' };
-        const job = jobFromRow(operation, existing);
-        if (job.state === 'succeeded' || job.state === 'canceled') {
-            return { type: 'completed', state: job.state };
-        }
-        if (job.state === 'dead_lettered') {
-            return { type: 'dead', state: job.state };
-        }
-        if (job.state === 'running') {
-            return {
-                type: 'busy',
-                retryAt: existing.lease_expires_at ?? input.now + 1_000,
-            };
-        }
-        const competingLease = await run(
-            operation,
-            d1.first<number>(
-                {
-                    sql: `SELECT MAX(lease_expires_at) AS retry_at
-                        FROM jobs
-                        WHERE id <> ? AND kind = ? AND state = 'running'
-                          AND json_extract(payload_json, '$.feedId') = ?`,
-                    bindings: [job.id, FEED_REFRESH_JOB_KIND, job.feedId],
-                },
-                'retry_at',
-            ),
-        );
-        if (competingLease !== null && competingLease > input.now) {
-            return { type: 'busy', retryAt: competingLease };
-        }
-        return { type: 'unavailable', retryAt: job.availableAt };
-    },
-
-    async loadFeedInput(claim, now) {
-        const operation = 'loadFeedInput';
-        const row = await run(
-            operation,
-            d1.first<FeedInputRow>({
-                sql: `SELECT f.feed_url, f.site_url, f.etag, f.last_modified,
-                    COALESCE((
-                        SELECT json_group_array(json_object(
-                            'userId', fs.user_id,
-                            'filterRevision', fs.filter_revision,
-                            'rulesJson', fs.filter_rules_json
-                        ))
-                        FROM feed_subscriptions fs
-                        WHERE fs.feed_id = f.id
-                          AND fs.filter_rules_json IS NOT NULL
-                    ), '[]') AS subscription_filters_json
-                    FROM jobs j
-                    JOIN feeds f ON f.id = json_extract(j.payload_json, '$.feedId')
-                    WHERE ${leasePredicate} AND f.id = ?`,
-                bindings: [
-                    claim.operationId,
-                    claim.leaseOwner,
-                    now,
-                    claim.feedId,
-                ],
-            }),
-        );
-        if (row === null) {
-            throw new RefreshLeaseLostError(claim.operationId);
-        }
-        return {
-            ...claim,
-            feedUrl: row.feed_url,
-            siteUrl: row.site_url,
-            etag: row.etag,
-            lastModified: row.last_modified,
-            subscriptionFilters: parseSubscriptionFilters(
-                row.subscription_filters_json,
-            ),
-        };
-    },
-
-    async releaseRefreshJobLease(input) {
-        const operation = 'releaseRefreshJobLease';
-        const result = await run(
-            operation,
-            d1.run({
-                sql: `UPDATE jobs
-                    SET state = 'failed', available_at = ?,
-                        lease_owner = NULL, lease_expires_at = NULL,
-                        last_error_class = ?, last_error_message = ?,
-                        updated_at = ?
-                    WHERE operation_id = ? AND kind = ?
-                      AND state = 'running' AND lease_owner = ?`,
-                bindings: [
-                    input.availableAt,
-                    errorClass(input.errorClass),
-                    errorMessage(input.errorMessage),
-                    input.now,
-                    input.claim.operationId,
-                    FEED_REFRESH_JOB_KIND,
-                    input.claim.leaseOwner,
-                ],
-            }),
-        );
-        const changed = changeCount(operation, result);
-        if (changed > 1) {
-            throw new JobInvariantError(operation, 'released multiple jobs');
-        }
-        return changed === 1;
-    },
-
-    async recoverStaleJobLeases(now, limit) {
-        const operation = 'recoverStaleJobLeases';
-        const bounded = boundedLimit(limit, MAX_DUE_FEEDS);
-        const staleJobs = `SELECT id FROM jobs
-            WHERE kind = ? AND state = 'running' AND lease_expires_at <= ?
-            ORDER BY lease_expires_at, id LIMIT ?`;
-        const results = await run(
-            operation,
-            d1.batch([
-                {
-                    sql: `UPDATE feeds
-                        SET next_refresh_at = MAX(
-                                next_refresh_at + 1,
-                                ? + ${DEFAULT_REFRESH_INTERVAL_MS}
+    /** Deletes old refresh history, keeping each feed's latest refresh. */
+    const cleanupRefreshHistory = (cutoff: number, limit: number) => {
+        const old = alias(feedRefreshes, 'old');
+        const newer = alias(feedRefreshes, 'newer');
+        const hasNewer = exists(
+            db
+                .select({ one })
+                .from(newer)
+                .where(
+                    and(
+                        eq(newer.feedId, old.feedId),
+                        or(
+                            sql`${newer.refreshedAt} > ${old.refreshedAt}`,
+                            and(
+                                eq(newer.refreshedAt, old.refreshedAt),
+                                sql`${newer.id} > ${old.id}`,
                             ),
-                            updated_at = MAX(updated_at, ?)
-                        WHERE id IN (
-                            SELECT json_extract(payload_json, '$.feedId')
-                            FROM jobs
-                            WHERE id IN (${staleJobs})
-                              AND attempt_count >= max_attempts
-                              AND json_extract(payload_json, '$.trigger') = 'scheduled'
-                        )`,
-                    bindings: [now, now, FEED_REFRESH_JOB_KIND, now, bounded],
-                },
-                {
-                    sql: `UPDATE jobs
-                        SET state = CASE WHEN attempt_count >= max_attempts
-                                THEN 'dead_lettered' ELSE 'failed' END,
-                            available_at = ?, lease_owner = NULL,
-                            lease_expires_at = NULL,
-                            completed_at = CASE WHEN attempt_count >= max_attempts
-                                THEN ? ELSE NULL END,
-                            last_error_class = 'stale_lease',
-                            last_error_message = 'Worker lease expired',
-                            updated_at = ?
-                        WHERE id IN (
-                            SELECT id FROM jobs
-                            WHERE kind = ? AND state = 'running'
-                              AND lease_expires_at <= ?
-                            ORDER BY lease_expires_at, id LIMIT ?
-                        )`,
-                    bindings: [
-                        now,
-                        now,
-                        now,
-                        FEED_REFRESH_JOB_KIND,
-                        now,
-                        bounded,
-                    ],
-                },
-                {
-                    sql: `UPDATE outbox_messages
-                        SET state = 'dead_lettered', sent_at = NULL,
-                            lease_owner = NULL, lease_expires_at = NULL,
-                            last_error_class = 'stale_lease',
-                            last_error_message = 'Worker lease expired',
-                            updated_at = ?
-                        WHERE topic = ? AND state <> 'dead_lettered'
-                          AND job_id IN (
-                            -- The statement above sets completed_at = now
-                            -- on the jobs it dead-letters. Repeating the
-                            -- state list of jobs_terminal_completed lets
-                            -- SQLite use that index; otherwise this reads
-                            -- every job on each cron run.
-                            SELECT id FROM jobs
-                            WHERE state IN ('succeeded', 'dead_lettered', 'canceled')
-                              AND completed_at = ?
-                              AND kind = ? AND state = 'dead_lettered'
-                              AND last_error_class = 'stale_lease'
-                              AND updated_at = ?
-                          )`,
-                    bindings: [
-                        now,
-                        FEED_REFRESH_TOPIC,
-                        now,
-                        FEED_REFRESH_JOB_KIND,
-                        now,
-                    ],
-                },
-            ]),
+                        ),
+                    ),
+                ),
         );
-        if (changeCount(operation, results[0]) > bounded) {
-            throw new JobInvariantError(operation, 'advanced beyond job limit');
-        }
-        const recovered = changeCount(operation, results[1]);
-        const terminalOutbox = changeCount(operation, results[2]);
-        if (
-            recovered > boundedLimit(limit, MAX_DUE_FEEDS) ||
-            terminalOutbox > recovered
-        ) {
-            throw new JobInvariantError(
-                operation,
-                'recovered beyond job limit',
-            );
-        }
-        return recovered;
-    },
-
-    async reconcileStrandedRefreshJobs(input) {
-        const operation = 'reconcileStrandedRefreshJobs';
-        const bounded = boundedLimit(input.limit, MAX_DUE_FEEDS);
-        const candidates = await run(
-            operation,
-            d1.all<StrandedOutboxRow>({
-                sql: `SELECT o.id,
-                        CASE WHEN o.attempt_count >= ?
-                                  OR j.attempt_count >= j.max_attempts
-                            THEN 1 ELSE 0 END AS exhausted
-                    FROM jobs j INDEXED BY jobs_feed_refresh_reconcile
-                    JOIN outbox_messages o ON o.job_id = j.id
-                    WHERE j.kind = 'feed_refresh'
-                      AND j.state IN ('queued', 'failed')
-                      AND j.updated_at <= ? AND j.available_at <= ?
-                      AND o.topic = ? AND o.state = 'sent'
-                      AND o.updated_at <= ?
-                    ORDER BY j.updated_at, j.id LIMIT ?`,
-                bindings: [
-                    MAX_OUTBOX_ATTEMPTS,
-                    input.staleBefore,
-                    input.now,
-                    FEED_REFRESH_TOPIC,
-                    input.staleBefore,
-                    bounded,
-                ],
-            }),
-        );
-        const redriveIds: number[] = [];
-        const exhaustedIds: number[] = [];
-        for (const row of candidates.results) {
-            if (
-                !isSafeId(row.id) ||
-                (row.exhausted !== 0 && row.exhausted !== 1)
-            ) {
-                throw new JobInvariantError(
-                    operation,
-                    'invalid stranded outbox row',
-                );
-            }
-            (row.exhausted === 1 ? exhaustedIds : redriveIds).push(row.id);
-        }
-        if (redriveIds.length + exhaustedIds.length > bounded) {
-            throw new JobInvariantError(
-                operation,
-                'selected beyond redrive limit',
-            );
-        }
-        if (candidates.results.length === 0) {
-            return { redriven: 0, deadLettered: 0 };
-        }
-
-        const redriveJson = JSON.stringify(redriveIds);
-        const exhaustedJson = JSON.stringify(exhaustedIds);
-        const terminalMutationCount = 3;
-        const results = await run(
-            operation,
-            d1.batch(
-                [
-                    {
-                        sql: `UPDATE jobs
-                        SET state = 'dead_lettered', completed_at = ?,
-                            last_error_class = 'queue_redrive_exhausted',
-                            last_error_message = 'Queue redrive attempts exhausted',
-                            updated_at = ?
-                        WHERE id IN (
-                            SELECT o.job_id FROM outbox_messages o
-                            JOIN json_each(?) selected
-                              ON o.id = CAST(selected.value AS INTEGER)
-                            WHERE o.topic = ? AND o.state = 'sent'
-                              AND (
-                                o.attempt_count >= ?
-                                OR jobs.attempt_count >= jobs.max_attempts
-                              )
-                        ) AND kind = ? AND state IN ('queued', 'failed')
-                          AND updated_at <= ? AND available_at <= ?`,
-                        bindings: [
-                            input.now,
-                            input.now,
-                            exhaustedJson,
-                            FEED_REFRESH_TOPIC,
-                            MAX_OUTBOX_ATTEMPTS,
-                            FEED_REFRESH_JOB_KIND,
-                            input.staleBefore,
-                            input.now,
-                        ],
-                    },
-                    {
-                        sql: `UPDATE feeds
-                        SET next_refresh_at = MAX(
-                                next_refresh_at + 1,
-                                ? + ${DEFAULT_REFRESH_INTERVAL_MS}
-                            ),
-                            updated_at = MAX(updated_at, ?)
-                        WHERE id IN (
-                            SELECT json_extract(j.payload_json, '$.feedId')
-                            FROM jobs j
-                            JOIN outbox_messages o ON o.job_id = j.id
-                            JOIN json_each(?) selected
-                              ON o.id = CAST(selected.value AS INTEGER)
-                            WHERE o.topic = ? AND o.state = 'sent'
-                              AND j.kind = ? AND j.state = 'dead_lettered'
-                              AND j.last_error_class = 'queue_redrive_exhausted'
-                              AND j.updated_at = ?
-                              AND json_extract(j.payload_json, '$.trigger') = 'scheduled'
-                        )`,
-                        bindings: [
-                            input.now,
-                            input.now,
-                            exhaustedJson,
-                            FEED_REFRESH_TOPIC,
-                            FEED_REFRESH_JOB_KIND,
-                            input.now,
-                        ],
-                    },
-                    {
-                        sql: `UPDATE outbox_messages
-                        SET state = 'dead_lettered', sent_at = NULL,
-                            last_error_class = 'queue_redrive_exhausted',
-                            last_error_message = 'Queue redrive attempts exhausted',
-                            updated_at = ?
-                        WHERE id IN (
-                            SELECT CAST(value AS INTEGER) FROM json_each(?)
-                        ) AND topic = ? AND state = 'sent'
-                          AND EXISTS (
-                            SELECT 1 FROM jobs j
-                            WHERE j.id = outbox_messages.job_id
-                              AND j.kind = ? AND j.state = 'dead_lettered'
-                              AND j.last_error_class = 'queue_redrive_exhausted'
-                              AND j.updated_at = ?
-                          )`,
-                        bindings: [
-                            input.now,
-                            exhaustedJson,
-                            FEED_REFRESH_TOPIC,
-                            FEED_REFRESH_JOB_KIND,
-                            input.now,
-                        ],
-                    },
-                    {
-                        sql: `UPDATE outbox_messages
-                        SET state = 'pending',
-                            attempt_count = attempt_count + 1,
-                            available_at = ?, sent_at = NULL,
-                            last_error_class = 'queue_delivery_lost',
-                            last_error_message = 'Queue delivery was not observed',
-                            updated_at = ?
-                        WHERE id IN (
-                            SELECT CAST(value AS INTEGER) FROM json_each(?)
-                        ) AND topic = ? AND state = 'sent'
-                          AND attempt_count < ? AND updated_at <= ?
-                          AND EXISTS (
-                            SELECT 1 FROM jobs j
-                            WHERE j.id = outbox_messages.job_id
-                              AND j.kind = ?
-                              AND j.state IN ('queued', 'failed')
-                              AND j.attempt_count < j.max_attempts
-                              AND j.updated_at <= ? AND j.available_at <= ?
-                          )`,
-                        bindings: [
-                            input.now,
-                            input.now,
-                            redriveJson,
-                            FEED_REFRESH_TOPIC,
-                            MAX_OUTBOX_ATTEMPTS,
-                            input.staleBefore,
-                            FEED_REFRESH_JOB_KIND,
-                            input.staleBefore,
-                            input.now,
-                        ],
-                    },
-                ].filter((_, index) =>
-                    index < terminalMutationCount
-                        ? exhaustedIds.length > 0
-                        : redriveIds.length > 0,
+        return query(
+            db.delete(fr).where(
+                inArray(
+                    fr.id,
+                    db
+                        .select({ id: old.id })
+                        .from(old)
+                        .where(and(lt(old.refreshedAt, cutoff), hasNewer))
+                        .orderBy(old.refreshedAt, old.id)
+                        .limit(boundedLimit(limit, MAX_HISTORY_CLEANUP)),
                 ),
             ),
-        );
-        const hasTerminalMutations = exhaustedIds.length > 0;
-        const terminalJobs = hasTerminalMutations
-            ? changeCount(operation, results[0])
-            : 0;
-        const advancedFeeds = hasTerminalMutations
-            ? changeCount(operation, results[1])
-            : 0;
-        const terminalOutbox = hasTerminalMutations
-            ? changeCount(operation, results[2])
-            : 0;
-        const redriven =
-            redriveIds.length === 0
-                ? 0
-                : changeCount(
-                      operation,
-                      results[hasTerminalMutations ? terminalMutationCount : 0],
-                  );
-        if (
-            terminalJobs > exhaustedIds.length ||
-            advancedFeeds > terminalJobs ||
-            terminalOutbox !== terminalJobs ||
-            redriven > redriveIds.length ||
-            terminalJobs + redriven > bounded
-        ) {
-            throw new JobInvariantError(
-                operation,
-                'invalid redrive reconciliation',
-            );
-        }
-        return { redriven, deadLettered: terminalJobs };
-    },
+        ).pipe(Effect.map(changes));
+    };
 
-    async cleanupRefreshHistory(cutoff, limit) {
-        const operation = 'cleanupRefreshHistory';
-        const result = await run(
-            operation,
-            d1.run({
-                sql: `DELETE FROM feed_refreshes
-                    WHERE id IN (
-                        SELECT old.id FROM feed_refreshes old
-                        WHERE old.refreshed_at < ?
-                            AND EXISTS (
-                                SELECT 1 FROM feed_refreshes newer
-                                WHERE newer.feed_id = old.feed_id
-                                    AND (
-                                        newer.refreshed_at > old.refreshed_at
-                                        OR (
-                                            newer.refreshed_at = old.refreshed_at
-                                            AND newer.id > old.id
-                                        )
-                                    )
+    /**
+     * Deletes terminal jobs of every kind, with their outbox rows, unless a
+     * dispatcher still holds the outbox lease.
+     */
+    const cleanupTerminalJobs = (cutoff: number, limit: number) =>
+        query(
+            db
+                .delete(j)
+                .where(
+                    inArray(
+                        j.id,
+                        db
+                            .select({ id: lease.id })
+                            .from(lease)
+                            .where(
+                                and(
+                                    isIn(lease.state, TERMINAL_STATES),
+                                    lt(lease.completedAt, cutoff),
+                                    notExists(
+                                        db
+                                            .select({ one })
+                                            .from(leased)
+                                            .where(
+                                                and(
+                                                    eq(leased.jobId, lease.id),
+                                                    eq(
+                                                        leased.state,
+                                                        literal('leased'),
+                                                    ),
+                                                ),
+                                            ),
+                                    ),
+                                ),
                             )
-                        ORDER BY old.refreshed_at, old.id LIMIT ?
-                    )`,
-                bindings: [cutoff, boundedLimit(limit, MAX_HISTORY_CLEANUP)],
-            }),
-        );
-        const deleted = changeCount(operation, result);
-        if (deleted > boundedLimit(limit, MAX_HISTORY_CLEANUP)) {
-            throw new JobInvariantError(
-                operation,
-                'deleted beyond cleanup limit',
-            );
-        }
-        return deleted;
-    },
-
-    async cleanupTerminalJobs(cutoff, limit) {
-        const operation = 'cleanupTerminalJobs';
-        const bounded = boundedLimit(limit, MAX_TERMINAL_JOB_CLEANUP);
-        const result = await run(
-            operation,
-            d1.run({
-                sql: `DELETE FROM jobs
-                    WHERE id IN (
-                        SELECT j.id FROM jobs j
-                        WHERE j.state IN (
-                            'succeeded', 'dead_lettered', 'canceled'
-                        )
-                          AND j.completed_at < ?
-                          AND NOT EXISTS (
-                            SELECT 1 FROM outbox_messages o
-                            WHERE o.job_id = j.id AND o.state = 'leased'
-                          )
-                        ORDER BY j.completed_at, j.id LIMIT ?
-                    )
-                    RETURNING id`,
-                bindings: [cutoff, bounded],
-            }),
-        );
-        const deleted = resultRows<{ readonly id: number }>(result);
-        if (
-            deleted.length > bounded ||
-            deleted.some(({ id }) => !isSafeId(id))
-        ) {
-            throw new JobInvariantError(
-                operation,
-                'deleted beyond terminal job cleanup limit',
-            );
-        }
-        return deleted.length;
-    },
-
-    async commitRefresh(input) {
-        const operation = 'commitRefresh';
-        const filterRevisionMappings = JSON.stringify(
-            input.subscriptionFilterRevisions,
-        );
-        const commitPredicate = `${leasePredicate}
-            AND NOT EXISTS (
-                SELECT 1 FROM feed_subscriptions current_fs
-                WHERE current_fs.feed_id = ?
-                  AND current_fs.filter_rules_json IS NOT NULL
-                  AND NOT EXISTS (
-                    SELECT 1 FROM json_each(?) snapshot
-                    WHERE CAST(json_extract(snapshot.value, '$.userId') AS INTEGER)
-                            = current_fs.user_id
-                      AND CAST(json_extract(snapshot.value, '$.filterRevision') AS INTEGER)
-                            = current_fs.filter_revision
-                  )
-            )
-            AND NOT EXISTS (
-                SELECT 1 FROM json_each(?) snapshot
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM feed_subscriptions current_fs
-                    WHERE current_fs.feed_id = ?
-                      AND current_fs.filter_rules_json IS NOT NULL
-                      AND current_fs.user_id = CAST(
-                        json_extract(snapshot.value, '$.userId') AS INTEGER
-                      )
-                      AND current_fs.filter_revision = CAST(
-                        json_extract(snapshot.value, '$.filterRevision') AS INTEGER
-                      )
+                            .orderBy(lease.completedAt, lease.id)
+                            .limit(
+                                boundedLimit(limit, MAX_TERMINAL_JOB_CLEANUP),
+                            ),
+                    ),
                 )
-            )`;
-        const conditionBindings = [
-            input.claim.operationId,
-            input.claim.leaseOwner,
-            input.completedAt,
-            input.claim.feedId,
-            filterRevisionMappings,
-            filterRevisionMappings,
-            input.claim.feedId,
-        ] as const;
-        const statements: D1Statement[] = [];
-        const mutationKinds: (
-            | 'exactlyOne'
-            | 'oneOrTwo'
-            | 'atMostOne'
-            | 'entryUpsert'
-            | 'any'
-        )[] = [];
+                // D1's change count would include the outbox rows the
+                // cascade deletes; RETURNING counts the jobs only.
+                .returning({ id: j.id }),
+        ).pipe(Effect.map((deleted) => deleted.length));
+
+    /**
+     * Stores a successful refresh in one batch. Every statement checks that
+     * the claim still holds the lease and that no subscriber changed their
+     * filter since the processor read it. If a check fails, a statement
+     * changes fewer rows than expected and the commit reports a lost lease.
+     */
+    const commitRefresh = Effect.fn('jobs.commitRefresh')(function* (
+        input: CommitRefreshInput,
+    ) {
+        const operation = 'jobs.commitRefresh';
+        const { claim, completedAt: now } = input;
+        const { feedId } = claim;
+        const hint = input.publisherRefreshIntervalMs;
+        if (
+            hint != null &&
+            (!Number.isSafeInteger(hint) ||
+                hint < 1 ||
+                hint > MAX_PUBLISHER_REFRESH_INTERVAL_MS)
+        ) {
+            return yield* new InvariantError({ operation });
+        }
+
+        const snapshot = JSON.stringify(input.subscriptionFilterRevisions);
+        const snapshotRows = sql`json_each(${snapshot}) snapshot`;
+        const snapshotUser = sql`CAST(json_extract(snapshot.value, '$.userId') AS INTEGER)`;
+        const snapshotRevision = sql`CAST(json_extract(snapshot.value, '$.filterRevision') AS INTEGER)`;
+        const currentFilter = and(
+            eq(current.feedId, feedId),
+            isNotNull(current.filterRulesJson),
+        );
+        const committable = and(
+            holdsLease(lease, claim, now),
+            // Every current filter is in the snapshot...
+            notExists(
+                db
+                    .select({ one })
+                    .from(current)
+                    .where(
+                        and(
+                            currentFilter,
+                            notExists(
+                                db
+                                    .select({ one })
+                                    .from(snapshotRows)
+                                    .where(
+                                        and(
+                                            eq(snapshotUser, current.userId),
+                                            eq(
+                                                snapshotRevision,
+                                                current.filterRevision,
+                                            ),
+                                        ),
+                                    ),
+                            ),
+                        ),
+                    ),
+            ),
+            // ...and every snapshot filter is still current.
+            notExists(
+                db
+                    .select({ one })
+                    .from(snapshotRows)
+                    .where(
+                        notExists(
+                            db
+                                .select({ one })
+                                .from(current)
+                                .where(
+                                    and(
+                                        currentFilter,
+                                        eq(current.userId, snapshotUser),
+                                        eq(
+                                            current.filterRevision,
+                                            snapshotRevision,
+                                        ),
+                                    ),
+                                ),
+                        ),
+                    ),
+            ),
+        );
+        const canCommit = exists(
+            db.select({ one }).from(lease).where(committable),
+        );
+
+        // The statements, each with the change counts that mean it ran
+        // under the lease.
+        const statements: BatchItem<'sqlite'>[] = [];
+        const expected: ((changed: number) => boolean)[] = [];
+        const add = (
+            statement: BatchItem<'sqlite'>,
+            check: (changed: number) => boolean,
+        ) => {
+            statements.push(statement);
+            expected.push(check);
+        };
+        const exactlyOne = (changed: number) => changed === 1;
+        const atMostOne = (changed: number) => changed <= 1;
+        const anyCount = () => true;
+
         const latestEntryAt = input.entries.reduce<number | null>(
-            (latest, entry) =>
-                latest === null
-                    ? entry.publishedAt
-                    : Math.max(latest, entry.publishedAt),
+            (latest, entry) => Math.max(latest ?? 0, entry.publishedAt),
             null,
         );
-        const publisherHint = input.publisherRefreshIntervalMs;
-        if (
-            publisherHint !== undefined &&
-            publisherHint !== null &&
-            (!Number.isSafeInteger(publisherHint) ||
-                publisherHint < 1 ||
-                publisherHint > MAX_PUBLISHER_REFRESH_INTERVAL_MS)
-        ) {
-            throw new JobInvariantError(
-                operation,
-                'invalid publisher refresh interval',
+        const sourceChanged = or(
+            input.siteUrl === undefined
+                ? undefined
+                : sql`${f.siteUrl} IS NOT ${input.siteUrl}`,
+            input.faviconUrl === undefined
+                ? undefined
+                : sql`${f.feedFaviconUrl} IS NOT ${input.faviconUrl}`,
+        );
+        add(
+            db
+                .update(f)
+                .set({
+                    name: input.feedName,
+                    siteUrl: input.siteUrl,
+                    // A new site or icon URL makes the favicon cron look
+                    // again.
+                    faviconUpdatedAt:
+                        sourceChanged === undefined
+                            ? undefined
+                            : sql`CASE WHEN ${sourceChanged} THEN NULL ELSE ${f.faviconUpdatedAt} END`,
+                    feedFaviconUrl: input.faviconUrl,
+                    etag: input.etag,
+                    lastModified: input.lastModified,
+                    publisherRefreshIntervalMs: hint,
+                    consecutiveFailures: 0,
+                    consecutiveNotFoundFailures: 0,
+                    isGone: false,
+                    movedToUrl: null,
+                    lastAttemptAt: now,
+                    lastSuccessfulRefreshAt: now,
+                    latestEntryAt:
+                        latestEntryAt === null
+                            ? undefined
+                            : sql`CASE WHEN ${f.latestEntryAt} IS NULL THEN ${latestEntryAt} ELSE MAX(${f.latestEntryAt}, ${latestEntryAt}) END`,
+                    lastErrorClass: null,
+                    lastErrorMessage: null,
+                    updatedAt: now,
+                })
+                .where(and(eq(f.id, feedId), canCommit)),
+            exactlyOne,
+        );
+
+        const currentContent = alias(entryContents, 'current_content');
+        for (const entry of input.entries) {
+            const { content, updateMask: mask } = entry;
+            const ofEntry = eq(currentContent.entryId, e.id);
+            const contentDiffers =
+                content.type === 'stored'
+                    ? notExists(
+                          db
+                              .select({ one })
+                              .from(currentContent)
+                              .where(
+                                  and(
+                                      ofEntry,
+                                      sql`${currentContent.contentHash} IS ${content.hash}`,
+                                  ),
+                              ),
+                      )
+                    : exists(
+                          db
+                              .select({ one })
+                              .from(currentContent)
+                              .where(ofEntry),
+                      );
+            add(
+                db
+                    .insert(e)
+                    .select(
+                        db
+                            .select(
+                                insertRow({
+                                    id: entryIdSequence.nextId,
+                                    feedId: value(feedId),
+                                    deduplicationKey: value(
+                                        entry.deduplicationKey,
+                                    ),
+                                    sourceId: value(entry.sourceId),
+                                    title: value(entry.title),
+                                    url: value(entry.url),
+                                    author: value(entry.author),
+                                    publishedAt: value(entry.publishedAt),
+                                    sourceUpdatedAt: value(
+                                        entry.sourceUpdatedAt,
+                                    ),
+                                    contentStatus: value(content.type),
+                                    createdAt: value(now),
+                                    updatedAt: value(now),
+                                    searchIndexedAt: NULL,
+                                }),
+                            )
+                            .from(entryIdSequence)
+                            .where(
+                                and(
+                                    eq(entryIdSequence.singleton, 1),
+                                    canCommit,
+                                ),
+                            ),
+                    )
+                    // The mask names the fields the feed provided; the
+                    // others keep their stored value.
+                    .onConflictDoUpdate({
+                        target: [e.feedId, e.deduplicationKey],
+                        set: {
+                            sourceId: sql`COALESCE(${excluded('source_id')}, ${e.sourceId})`,
+                            title: mask.title ? excluded('title') : undefined,
+                            url: mask.url ? excluded('url') : undefined,
+                            author: mask.author
+                                ? excluded('author')
+                                : undefined,
+                            publishedAt: mask.publishedAt
+                                ? excluded('published_at')
+                                : undefined,
+                            sourceUpdatedAt: mask.sourceUpdatedAt
+                                ? excluded('source_updated_at')
+                                : undefined,
+                            contentStatus: mask.content
+                                ? excluded('content_status')
+                                : undefined,
+                            updatedAt: excluded('updated_at'),
+                        },
+                        setWhere: or(
+                            and(
+                                isNotNull(excluded('source_id')),
+                                differs('source_id', e.sourceId),
+                            ),
+                            mask.title ? differs('title', e.title) : undefined,
+                            mask.url ? differs('url', e.url) : undefined,
+                            mask.author
+                                ? differs('author', e.author)
+                                : undefined,
+                            mask.publishedAt
+                                ? differs('published_at', e.publishedAt)
+                                : undefined,
+                            mask.sourceUpdatedAt
+                                ? differs(
+                                      'source_updated_at',
+                                      e.sourceUpdatedAt,
+                                  )
+                                : undefined,
+                            mask.content
+                                ? or(
+                                      differs(
+                                          'content_status',
+                                          e.contentStatus,
+                                      ),
+                                      contentDiffers,
+                                  )
+                                : undefined,
+                        ),
+                    }),
+                // D1 counts the rows triggers change too: a new entry also
+                // advances the ID sequence and the feed's entry count.
+                (changed) => changed <= 3,
             );
+
+            const thisEntry = and(
+                eq(e.feedId, feedId),
+                eq(e.deduplicationKey, entry.deduplicationKey),
+            );
+            if (mask.content && content.type === 'stored') {
+                const size = new TextEncoder().encode(content.html).byteLength;
+                if (size > MAX_CONTENT_BYTES) {
+                    return yield* new InvariantError({ operation });
+                }
+                add(
+                    db
+                        .insert(ec)
+                        .select(
+                            db
+                                .select(
+                                    insertRow({
+                                        entryId: e.id,
+                                        contentHtml: value(content.html),
+                                        contentHash: value(content.hash),
+                                        encodedSizeBytes: value(size),
+                                        createdAt: value(now),
+                                        updatedAt: value(now),
+                                    }),
+                                )
+                                .from(e)
+                                .where(and(thisEntry, canCommit)),
+                        )
+                        .onConflictDoUpdate({
+                            target: ec.entryId,
+                            set: {
+                                contentHtml: excluded('content_html'),
+                                contentHash: excluded('content_hash'),
+                                encodedSizeBytes:
+                                    excluded('encoded_size_bytes'),
+                                updatedAt: excluded('updated_at'),
+                            },
+                            setWhere: or(
+                                differs('content_html', ec.contentHtml),
+                                differs('content_hash', ec.contentHash),
+                                differs(
+                                    'encoded_size_bytes',
+                                    ec.encodedSizeBytes,
+                                ),
+                            ),
+                        }),
+                    atMostOne,
+                );
+            } else if (mask.content) {
+                add(
+                    db
+                        .delete(ec)
+                        .where(
+                            and(
+                                eq(
+                                    ec.entryId,
+                                    db
+                                        .select({ id: e.id })
+                                        .from(e)
+                                        .where(thisEntry),
+                                ),
+                                canCommit,
+                            ),
+                        ),
+                    atMostOne,
+                );
+            }
         }
-        const publisherHintProvided = publisherHint !== undefined;
-        const filterMappings = JSON.stringify(
+
+        // Each refreshed entry with the users whose filter hides it. The
+        // keys travel as hex and unhex() restores the blob, so each key is
+        // one (feed_id, deduplication_key) index lookup; hex() on the column
+        // would read the feed's whole history.
+        const mappings = JSON.stringify(
             input.entries.map((entry) => ({
-                deduplicationKey: Array.from(entry.deduplicationKey, (byte) =>
-                    byte.toString(16).padStart(2, '0'),
-                )
-                    .join('')
-                    .toUpperCase(),
+                deduplicationKey: hex(entry.deduplicationKey),
                 filteredUserIds: entry.filteredUserIds,
             })),
         );
-
-        statements.push({
-            sql: `UPDATE feeds
-                SET name = COALESCE(?, name),
-                    site_url = CASE WHEN ? = 1 THEN ? ELSE site_url END,
-                    favicon_updated_at = CASE
-                        WHEN (? = 1 AND site_url IS NOT ?)
-                          OR (? = 1 AND feed_favicon_url IS NOT ?)
-                        THEN NULL ELSE favicon_updated_at END,
-                    feed_favicon_url = CASE
-                        WHEN ? = 1 THEN ? ELSE feed_favicon_url END,
-                    etag = ?, last_modified = ?,
-                    publisher_refresh_interval_ms = CASE
-                        WHEN ? = 1 THEN ? ELSE publisher_refresh_interval_ms END,
-                    consecutive_failures = 0,
-                    consecutive_not_found_failures = 0, is_gone = 0,
-                    moved_to_url = NULL,
-                    last_attempt_at = ?, last_successful_refresh_at = ?,
-                    latest_entry_at = CASE
-                        WHEN ? IS NULL THEN latest_entry_at
-                        WHEN latest_entry_at IS NULL THEN ?
-                        ELSE MAX(latest_entry_at, ?) END,
-                    last_error_class = NULL, last_error_message = NULL,
-                    updated_at = ?
-                WHERE id = ? AND EXISTS (
-                    SELECT 1 FROM jobs j WHERE ${commitPredicate}
-                )`,
-            bindings: [
-                input.feedName ?? null,
-                input.siteUrl === undefined ? 0 : 1,
-                input.siteUrl ?? null,
-                input.siteUrl === undefined ? 0 : 1,
-                input.siteUrl ?? null,
-                input.faviconUrl === undefined ? 0 : 1,
-                input.faviconUrl ?? null,
-                input.faviconUrl === undefined ? 0 : 1,
-                input.faviconUrl ?? null,
-                input.etag,
-                input.lastModified,
-                publisherHintProvided ? 1 : 0,
-                publisherHint ?? null,
-                input.completedAt,
-                input.completedAt,
-                latestEntryAt,
-                latestEntryAt,
-                latestEntryAt,
-                input.completedAt,
-                input.claim.feedId,
-                ...conditionBindings,
-            ],
-        });
-        mutationKinds.push('exactlyOne');
-
-        for (const entry of input.entries) {
-            const contentStatus = entry.content.type;
-            const updateMaskBindings = [
-                entry.updateMask.title ? 1 : 0,
-                entry.updateMask.url ? 1 : 0,
-                entry.updateMask.author ? 1 : 0,
-                entry.updateMask.publishedAt ? 1 : 0,
-                entry.updateMask.sourceUpdatedAt ? 1 : 0,
-                entry.updateMask.content ? 1 : 0,
-            ] as const;
-            const contentDifferenceSql =
-                entry.content.type === 'stored'
-                    ? `NOT EXISTS (
-                        SELECT 1 FROM entry_contents current_content
-                        WHERE current_content.entry_id = entries.id
-                          AND current_content.content_hash IS ?
-                    )`
-                    : `EXISTS (
-                        SELECT 1 FROM entry_contents current_content
-                        WHERE current_content.entry_id = entries.id
-                    )`;
-            const contentDifferenceBindings =
-                entry.content.type === 'stored'
-                    ? ([entry.content.hash] as const)
-                    : ([] as const);
-            statements.push({
-                sql: `INSERT INTO entries (
-                        id, feed_id, deduplication_key, source_id, title, url,
-                        author, published_at, source_updated_at, content_status,
-                        created_at, updated_at
-                    )
-                    SELECT sequence.next_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-                    FROM entry_id_sequence sequence
-                    WHERE sequence.singleton = 1 AND EXISTS (
-                        SELECT 1 FROM jobs j WHERE ${commitPredicate}
-                    )
-                    ON CONFLICT(feed_id, deduplication_key) DO UPDATE SET
-                        source_id = COALESCE(excluded.source_id, entries.source_id),
-                        title = CASE WHEN ? = 1
-                            THEN excluded.title ELSE entries.title END,
-                        url = CASE WHEN ? = 1
-                            THEN excluded.url ELSE entries.url END,
-                        author = CASE WHEN ? = 1
-                            THEN excluded.author ELSE entries.author END,
-                        published_at = CASE WHEN ? = 1
-                            THEN excluded.published_at ELSE entries.published_at END,
-                        source_updated_at = CASE WHEN ? = 1
-                            THEN excluded.source_updated_at ELSE entries.source_updated_at END,
-                        content_status = CASE WHEN ? = 1
-                            THEN excluded.content_status ELSE entries.content_status END,
-                        updated_at = excluded.updated_at
-                    WHERE (excluded.source_id IS NOT NULL
-                            AND excluded.source_id IS NOT entries.source_id)
-                       OR (? = 1 AND excluded.title IS NOT entries.title)
-                       OR (? = 1 AND excluded.url IS NOT entries.url)
-                       OR (? = 1 AND excluded.author IS NOT entries.author)
-                       OR (? = 1
-                            AND excluded.published_at IS NOT entries.published_at)
-                       OR (? = 1 AND excluded.source_updated_at
-                            IS NOT entries.source_updated_at)
-                       OR (? = 1 AND (
-                            excluded.content_status IS NOT entries.content_status
-                            OR ${contentDifferenceSql}
-                       ))`,
-                bindings: [
-                    input.claim.feedId,
-                    entry.deduplicationKey,
-                    entry.sourceId,
-                    entry.title,
-                    entry.url,
-                    entry.author,
-                    entry.publishedAt,
-                    entry.sourceUpdatedAt,
-                    contentStatus,
-                    input.completedAt,
-                    input.completedAt,
-                    ...conditionBindings,
-                    ...updateMaskBindings,
-                    ...updateMaskBindings,
-                    ...contentDifferenceBindings,
-                ],
-            });
-            mutationKinds.push('entryUpsert');
-
-            if (entry.updateMask.content && entry.content.type === 'stored') {
-                const encodedSize = new TextEncoder().encode(
-                    entry.content.html,
-                ).byteLength;
-                if (encodedSize > MAX_CONTENT_BYTES) {
-                    throw new JobInvariantError(
-                        operation,
-                        'stored entry content exceeds D1 limit',
-                    );
-                }
-                statements.push({
-                    sql: `INSERT INTO entry_contents (
-                            entry_id, content_html, content_hash,
-                            encoded_size_bytes, created_at, updated_at
-                        )
-                        SELECT e.id, ?, ?, ?, ?, ? FROM entries e
-                        WHERE e.feed_id = ? AND e.deduplication_key = ?
-                            AND EXISTS (
-                                SELECT 1 FROM jobs j WHERE ${commitPredicate}
-                            )
-                        ON CONFLICT(entry_id) DO UPDATE SET
-                            content_html = excluded.content_html,
-                            content_hash = excluded.content_hash,
-                            encoded_size_bytes = excluded.encoded_size_bytes,
-                            updated_at = excluded.updated_at
-                        WHERE excluded.content_html IS NOT entry_contents.content_html
-                           OR excluded.content_hash IS NOT entry_contents.content_hash
-                           OR excluded.encoded_size_bytes
-                                IS NOT entry_contents.encoded_size_bytes`,
-                    bindings: [
-                        entry.content.html,
-                        entry.content.hash,
-                        encodedSize,
-                        input.completedAt,
-                        input.completedAt,
-                        input.claim.feedId,
-                        entry.deduplicationKey,
-                        ...conditionBindings,
-                    ],
-                });
-                mutationKinds.push('atMostOne');
-            } else if (entry.updateMask.content) {
-                statements.push({
-                    sql: `DELETE FROM entry_contents
-                        WHERE entry_id = (
-                            SELECT id FROM entries
-                            WHERE feed_id = ? AND deduplication_key = ?
-                        ) AND EXISTS (
-                            SELECT 1 FROM jobs j WHERE ${commitPredicate}
-                        )`,
-                    bindings: [
-                        input.claim.feedId,
-                        entry.deduplicationKey,
-                        ...conditionBindings,
-                    ],
-                });
-                mutationKinds.push('atMostOne');
-            }
-        }
-
+        const mappedEntries = sql`json_each(${mappings}) mapping CROSS JOIN ${e} ON ${e.feedId} = ${feedId} AND ${e.deduplicationKey} = unhex(json_extract(mapping.value, '$.deduplicationKey'))`;
         if (input.entries.length > 0) {
-            // The mapping drives each join and unhex() restores the stored
-            // blob, so every key is one (feed_id, deduplication_key) index
-            // lookup. hex() on the column would read the feed's whole history.
-            const refreshedEntryIds = `SELECT e.id
-                FROM json_each(?) mapping
-                CROSS JOIN entries e
-                  ON e.feed_id = ?
-                 AND e.deduplication_key = unhex(json_extract(mapping.value, '$.deduplicationKey'))`;
             // Repeats the snapshot users as a plain list, so the primary key
             // (user_id, entry_id) finds the rows. Without it, the feed_id and
             // entry_id filters match no index and every interaction is read.
-            const snapshotUsers = `user_id IN (
-                SELECT CAST(json_extract(value, '$.userId') AS INTEGER)
-                FROM json_each(?)
-            )`;
-            const currentFilterRevision = `EXISTS (
-                SELECT 1 FROM json_each(?) snapshot
-                JOIN feed_subscriptions fs
-                  ON fs.user_id = entry_interactions.user_id
-                 AND fs.feed_id = entry_interactions.feed_id
-                 AND fs.filter_revision = CAST(
-                    json_extract(snapshot.value, '$.filterRevision') AS INTEGER
-                 )
-                WHERE CAST(json_extract(snapshot.value, '$.userId') AS INTEGER)
-                    = entry_interactions.user_id
-            )`;
-            statements.push({
-                sql: `DELETE FROM entry_interactions
-                    WHERE feed_id = ? AND filtered_at IS NOT NULL
-                      AND read_override IS NULL AND starred_at IS NULL
-                      AND archived_at IS NULL
-                      AND ${snapshotUsers}
-                      AND entry_id IN (${refreshedEntryIds})
-                      AND ${currentFilterRevision}
-                      AND EXISTS (
-                        SELECT 1 FROM jobs j WHERE ${commitPredicate}
-                      )`,
-                bindings: [
-                    input.claim.feedId,
-                    filterRevisionMappings,
-                    filterMappings,
-                    input.claim.feedId,
-                    filterRevisionMappings,
-                    ...conditionBindings,
-                ],
-            });
-            mutationKinds.push('any');
-            statements.push({
-                sql: `UPDATE entry_interactions
-                    SET filtered_at = NULL, updated_at = ?
-                    WHERE feed_id = ? AND filtered_at IS NOT NULL
-                      AND ${snapshotUsers}
-                      AND entry_id IN (${refreshedEntryIds})
-                      AND ${currentFilterRevision}
-                      AND EXISTS (
-                        SELECT 1 FROM jobs j WHERE ${commitPredicate}
-                      )`,
-                bindings: [
-                    input.completedAt,
-                    input.claim.feedId,
-                    filterRevisionMappings,
-                    filterMappings,
-                    input.claim.feedId,
-                    filterRevisionMappings,
-                    ...conditionBindings,
-                ],
-            });
-            mutationKinds.push('any');
-            statements.push({
-                sql: `INSERT INTO entry_interactions (
-                        user_id, feed_id, entry_id, read_override,
-                        read_changed_at, starred_at, archived_at,
-                        filtered_at, created_at, updated_at
+            const ofSnapshotUsers = sql`${ei.userId} IN (SELECT CAST(json_extract(value, '$.userId') AS INTEGER) FROM json_each(${snapshot}))`;
+            const ofRefreshedEntries = sql`${ei.entryId} IN (SELECT ${e.id} FROM ${mappedEntries})`;
+            const filterUnchanged = sql`EXISTS (SELECT 1 FROM ${snapshotRows} JOIN ${fs} ON ${fs.userId} = ${ei.userId} AND ${fs.feedId} = ${ei.feedId} AND ${fs.filterRevision} = ${snapshotRevision} WHERE ${snapshotUser} = ${ei.userId})`;
+            const unfiltered = and(
+                eq(ei.feedId, feedId),
+                isNotNull(ei.filteredAt),
+                ofSnapshotUsers,
+                ofRefreshedEntries,
+                filterUnchanged,
+                canCommit,
+            );
+            // Entries the filter no longer hides lose their mark; a row with
+            // nothing else in it goes.
+            add(
+                db
+                    .delete(ei)
+                    .where(
+                        and(
+                            unfiltered,
+                            isNull(ei.readOverride),
+                            isNull(ei.starredAt),
+                            isNull(ei.archivedAt),
+                        ),
+                    ),
+                anyCount,
+            );
+            add(
+                db
+                    .update(ei)
+                    .set({ filteredAt: null, updatedAt: now })
+                    .where(unfiltered),
+                anyCount,
+            );
+            const user = sql<number>`CAST(users.value AS INTEGER)`;
+            add(
+                db
+                    .insert(ei)
+                    .select(
+                        db
+                            .select(
+                                insertRow({
+                                    userId: user,
+                                    feedId: value(feedId),
+                                    // The FROM clause is SQL, so Drizzle
+                                    // cannot see that it joins entries.
+                                    entryId: qualified(sql<number>`${e.id}`),
+                                    readOverride: NULL,
+                                    readChangedAt: NULL,
+                                    starredAt: NULL,
+                                    archivedAt: NULL,
+                                    filteredAt: value(now),
+                                    createdAt: value(now),
+                                    updatedAt: value(now),
+                                }),
+                            )
+                            .from(
+                                sql`${mappedEntries} JOIN json_each(mapping.value, '$.filteredUserIds') users JOIN ${snapshotRows} ON ${snapshotUser} = ${user} JOIN ${fs} ON ${fs.userId} = ${user} AND ${fs.feedId} = ${e.feedId} AND ${fs.filterRevision} = ${snapshotRevision}`,
+                            )
+                            .where(canCommit),
                     )
-                    SELECT CAST(users.value AS INTEGER), ?, e.id,
-                        NULL, NULL, NULL, NULL, ?, ?, ?
-                    FROM json_each(?) mapping
-                    CROSS JOIN entries e
-                      ON e.feed_id = ?
-                     AND e.deduplication_key = unhex(json_extract(mapping.value, '$.deduplicationKey'))
-                    JOIN json_each(mapping.value, '$.filteredUserIds') users
-                    JOIN json_each(?) snapshot
-                      ON CAST(json_extract(snapshot.value, '$.userId') AS INTEGER)
-                       = CAST(users.value AS INTEGER)
-                    JOIN feed_subscriptions fs
-                      ON fs.user_id = CAST(users.value AS INTEGER)
-                     AND fs.feed_id = e.feed_id
-                     AND fs.filter_revision = CAST(
-                        json_extract(snapshot.value, '$.filterRevision') AS INTEGER
-                     )
-                    WHERE EXISTS (
-                        SELECT 1 FROM jobs j WHERE ${commitPredicate}
-                    )
-                    ON CONFLICT(user_id, entry_id) DO UPDATE SET
-                        filtered_at = excluded.filtered_at,
-                        updated_at = excluded.updated_at`,
-                bindings: [
-                    input.claim.feedId,
-                    input.completedAt,
-                    input.completedAt,
-                    input.completedAt,
-                    filterMappings,
-                    input.claim.feedId,
-                    filterRevisionMappings,
-                    ...conditionBindings,
-                ],
-            });
-            mutationKinds.push('any');
+                    .onConflictDoUpdate({
+                        target: [ei.userId, ei.entryId],
+                        set: {
+                            filteredAt: excluded('filtered_at'),
+                            updatedAt: excluded('updated_at'),
+                        },
+                    }),
+                anyCount,
+            );
         }
 
-        statements.push({
-            sql: `INSERT INTO feed_refreshes (
-                    id, feed_id, job_id, refreshed_at, was_successful,
-                    was_not_modified, http_status, entries_seen,
-                    entries_created, entries_updated, duration_ms, created_at
-                )
-                SELECT ?, ?, j.id, ?, 1, ?, ?, ?,
-                    (SELECT COUNT(*) FROM json_each(?) mapping
-                     CROSS JOIN entries refreshed
-                       ON refreshed.feed_id = ?
-                      AND refreshed.deduplication_key =
-                          unhex(json_extract(mapping.value, '$.deduplicationKey'))
-                     WHERE refreshed.created_at = ?
-                       AND refreshed.updated_at = ?),
-                    (SELECT COUNT(*) FROM json_each(?) mapping
-                     CROSS JOIN entries refreshed
-                       ON refreshed.feed_id = ?
-                      AND refreshed.deduplication_key =
-                          unhex(json_extract(mapping.value, '$.deduplicationKey'))
-                     WHERE refreshed.created_at IS NOT ?
-                       AND refreshed.updated_at = ?),
-                    ?, ?
-                FROM jobs j WHERE ${commitPredicate}`,
-            bindings: [
-                input.historyId,
-                input.claim.feedId,
-                input.completedAt,
-                input.notModified ? 1 : 0,
-                input.httpStatus,
-                input.entries.length,
-                filterMappings,
-                input.claim.feedId,
-                input.completedAt,
-                input.completedAt,
-                filterMappings,
-                input.claim.feedId,
-                input.completedAt,
-                input.completedAt,
-                input.durationMs,
-                input.completedAt,
-                ...conditionBindings,
-            ],
-        });
-        mutationKinds.push('exactlyOne');
-        statements.push(dailyRefreshAggregate(input.historyId, true));
-        mutationKinds.push('exactlyOne');
-
-        const createdDuringRefresh = `EXISTS (
-            SELECT 1 FROM feed_refreshes
-            WHERE id = ? AND feed_id = ? AND entries_created > 0
-        )`;
-        statements.push({
-            sql: `UPDATE feeds
-                SET consecutive_unchanged_refreshes = CASE
-                        WHEN ${createdDuringRefresh} THEN 0
-                        ELSE MIN(consecutive_unchanged_refreshes + 1, 5)
-                    END,
-                    next_refresh_at = CASE
-                        WHEN ? IS NOT NULL THEN MAX(?, ?)
-                        ELSE ? + MAX(
-                            CASE
-                                WHEN ${createdDuringRefresh} THEN ?
-                                WHEN consecutive_unchanged_refreshes <= 0 THEN ?
-                                WHEN consecutive_unchanged_refreshes = 1 THEN ?
-                                WHEN consecutive_unchanged_refreshes = 2 THEN ?
-                                WHEN consecutive_unchanged_refreshes = 3 THEN ?
-                                ELSE ?
-                            END,
-                            COALESCE(publisher_refresh_interval_ms, 0)
-                        )
-                    END,
-                    updated_at = MAX(updated_at, ?)
-                WHERE id = ? AND EXISTS (
-                    SELECT 1 FROM jobs j WHERE ${commitPredicate}
-                )`,
-            bindings: [
-                input.historyId,
-                input.claim.feedId,
-                input.nextRefreshAt,
-                input.completedAt,
-                input.nextRefreshAt,
-                input.completedAt,
-                input.historyId,
-                input.claim.feedId,
-                DEFAULT_REFRESH_INTERVAL_MS,
-                ...UNCHANGED_REFRESH_INTERVALS_MS,
-                input.completedAt,
-                input.claim.feedId,
-                ...conditionBindings,
-            ],
-        });
-        mutationKinds.push('exactlyOne');
-
-        statements.push({
-            sql: `UPDATE jobs
-                SET state = 'succeeded', lease_owner = NULL,
-                    lease_expires_at = NULL, completed_at = ?, updated_at = ?
-                WHERE id = (
-                    SELECT j.id FROM jobs j WHERE ${commitPredicate}
-                )`,
-            bindings: [
-                input.completedAt,
-                input.completedAt,
-                ...conditionBindings,
-            ],
-        });
-        mutationKinds.push('exactlyOne');
-
-        const results = await run(operation, d1.batch(statements));
-        results.forEach((result, index) => {
-            const changes = changeCount(operation, result);
-            const kind = mutationKinds[index];
-            if (
-                (kind === 'exactlyOne' && changes !== 1) ||
-                (kind === 'oneOrTwo' && (changes < 1 || changes > 2)) ||
-                (kind === 'atMostOne' && changes > 1) ||
-                // D1 counts rows changed by triggers too: an inserted entry
-                // also advances the ID sequence and the feed's entry count.
-                (kind === 'entryUpsert' && changes > 3)
-            ) {
-                throw new RefreshLeaseLostError(input.claim.operationId);
-            }
-        });
-    },
-
-    async recordRefreshFailure(input) {
-        // A failed refresh ends its job. The feed schedule retries it with a
-        // growing backoff instead of quick retries inside the job.
-        const operation = 'recordRefreshFailure';
-        const klass = errorClass(input.errorClass);
-        const message = errorMessage(input.errorMessage);
-        const markGone = input.markGone === true ? 1 : 0;
-        const conditionBindings = [
-            input.claim.operationId,
-            input.claim.leaseOwner,
-            input.failedAt,
-        ] as const;
-        const backoff = FAILED_REFRESH_BACKOFF_MS.slice(0, -1)
-            .map((_, index) => `WHEN consecutive_failures = ${index} THEN ?`)
-            .join(' ');
-        const statements: D1Statement[] = [
-            {
-                sql: `UPDATE feeds
-                    SET consecutive_failures = consecutive_failures + 1,
-                        consecutive_not_found_failures = CASE
-                            WHEN ? = 1 THEN consecutive_not_found_failures + 1
-                            ELSE 0 END,
-                        is_gone = CASE
-                            WHEN ? = 1 AND consecutive_not_found_failures + 1 >= ?
-                            THEN 1 ELSE 0 END,
-                        moved_to_url = CASE WHEN ? = 1 THEN ? ELSE moved_to_url END,
-                        last_attempt_at = ?, last_failed_refresh_at = ?,
-                        next_refresh_at = MAX(?, ? + CASE ${backoff} ELSE ? END),
-                        last_error_class = ?, last_error_message = ?,
-                        updated_at = ?
-                    WHERE id = ? AND EXISTS (
-                        SELECT 1 FROM jobs j WHERE ${leasePredicate}
-                    )`,
-                bindings: [
-                    markGone,
-                    markGone,
-                    GONE_AFTER_NOT_FOUND_REFRESHES,
-                    input.movedToUrl === undefined ? 0 : 1,
-                    input.movedToUrl ?? null,
-                    input.failedAt,
-                    input.failedAt,
-                    input.retryAfterAt ?? input.failedAt,
-                    input.failedAt,
-                    ...FAILED_REFRESH_BACKOFF_MS,
-                    klass,
-                    message,
-                    input.failedAt,
-                    input.claim.feedId,
-                    ...conditionBindings,
-                ],
-            },
-            {
-                sql: `INSERT INTO feed_refreshes (
-                        id, feed_id, job_id, refreshed_at, was_successful,
-                        was_not_modified, http_status, duration_ms,
-                        error_class, error_message, created_at
+        const refreshedEntries = (created: boolean) =>
+            qualified(
+                sql<number>`(SELECT COUNT(*) FROM ${mappedEntries} WHERE ${e.createdAt} ${created ? sql`=` : sql`IS NOT`} ${now} AND ${e.updatedAt} = ${now})`,
+            );
+        add(
+            db.insert(fr).select(
+                db
+                    .select(
+                        insertRow({
+                            id: value(input.historyId),
+                            feedId: value(feedId),
+                            jobId: lease.id,
+                            refreshedAt: value(now),
+                            wasSuccessful: value(1),
+                            wasNotModified: value(input.notModified ? 1 : 0),
+                            httpStatus: value(input.httpStatus),
+                            entriesSeen: value(input.entries.length),
+                            entriesCreated: refreshedEntries(true),
+                            entriesUpdated: refreshedEntries(false),
+                            durationMs: value(input.durationMs),
+                            errorClass: NULL,
+                            errorMessage: NULL,
+                            createdAt: value(now),
+                        }),
                     )
-                    SELECT ?, ?, j.id, ?, 0, 0, ?, ?, ?, ?, ?
-                    FROM jobs j WHERE ${leasePredicate}`,
-                bindings: [
-                    input.historyId,
-                    input.claim.feedId,
-                    input.failedAt,
-                    input.httpStatus,
-                    input.durationMs,
-                    klass,
-                    message,
-                    input.failedAt,
-                    ...conditionBindings,
-                ],
-            },
-            dailyRefreshAggregate(input.historyId, false),
-            {
-                sql: `UPDATE outbox_messages
-                    SET state = 'dead_lettered', sent_at = NULL,
-                        lease_owner = NULL, lease_expires_at = NULL,
-                        last_error_class = ?, last_error_message = ?,
-                        updated_at = ?
-                    WHERE job_id = ? AND topic = ?
-                      AND state <> 'dead_lettered'
-                      AND EXISTS (
-                        SELECT 1 FROM jobs j
-                        WHERE j.id = outbox_messages.job_id
-                          AND ${leasePredicate}
-                      )`,
-                bindings: [
-                    klass,
-                    message,
-                    input.failedAt,
-                    input.claim.jobId,
-                    FEED_REFRESH_TOPIC,
-                    ...conditionBindings,
-                ],
-            },
-            {
-                sql: `UPDATE jobs
-                    SET state = 'dead_lettered', available_at = ?,
-                        lease_owner = NULL, lease_expires_at = NULL,
-                        completed_at = ?, last_error_class = ?,
-                        last_error_message = ?, updated_at = ?
-                    WHERE ${directLeasePredicate}`,
-                bindings: [
-                    input.failedAt,
-                    input.failedAt,
-                    klass,
-                    message,
-                    input.failedAt,
-                    ...conditionBindings,
-                ],
-            },
-        ];
-        const results = await run(operation, d1.batch(statements));
+                    .from(lease)
+                    .where(committable),
+            ),
+            exactlyOne,
+        );
+        add(countDailyRefresh(input.historyId, true), exactlyOne);
+
+        const createdEntries = exists(
+            db
+                .select({ one })
+                .from(fr)
+                .where(
+                    and(
+                        eq(fr.id, input.historyId),
+                        eq(fr.feedId, feedId),
+                        sql`${fr.entriesCreated} > 0`,
+                    ),
+                ),
+        );
+        const unchanged = f.consecutiveUnchangedRefreshes;
+        const [first, second, third, fourth, last] =
+            UNCHANGED_REFRESH_INTERVALS_MS;
+        // New entries keep the default interval; each unchanged refresh in a
+        // row waits longer. The publisher's interval is the minimum.
+        const adaptiveInterval = sql`MAX(CASE WHEN ${createdEntries} THEN ${DEFAULT_REFRESH_INTERVAL_MS} WHEN ${unchanged} <= 0 THEN ${first} WHEN ${unchanged} = 1 THEN ${second} WHEN ${unchanged} = 2 THEN ${third} WHEN ${unchanged} = 3 THEN ${fourth} ELSE ${last} END, COALESCE(${f.publisherRefreshIntervalMs}, 0))`;
+        add(
+            db
+                .update(f)
+                .set({
+                    consecutiveUnchangedRefreshes: sql`CASE WHEN ${createdEntries} THEN 0 ELSE MIN(${unchanged} + 1, 5) END`,
+                    nextRefreshAt:
+                        input.nextRefreshAt === null
+                            ? sql`${now} + ${adaptiveInterval}`
+                            : Math.max(now, input.nextRefreshAt),
+                    updatedAt: sql`MAX(${f.updatedAt}, ${now})`,
+                })
+                .where(and(eq(f.id, feedId), canCommit)),
+            exactlyOne,
+        );
+        add(
+            db
+                .update(j)
+                .set({
+                    state: 'succeeded',
+                    leaseOwner: null,
+                    leaseExpiresAt: null,
+                    completedAt: now,
+                    updatedAt: now,
+                })
+                .where(
+                    eq(
+                        j.id,
+                        db
+                            .select({ id: lease.id })
+                            .from(lease)
+                            .where(committable),
+                    ),
+                ),
+            exactlyOne,
+        );
+
+        const [head, ...rest] = statements;
+        if (head === undefined) return yield* new InvariantError({ operation });
+        const results = yield* batch([head, ...rest]);
         if (
-            changeCount(operation, results[0]) !== 1 ||
-            changeCount(operation, results[1]) !== 1 ||
-            changeCount(operation, results[2]) !== 1 ||
-            changeCount(operation, results[3]) !== 1 ||
-            changeCount(operation, results[4]) !== 1
+            results.some(
+                (result, index) => expected[index]?.(changes(result)) !== true,
+            )
         ) {
-            throw new RefreshLeaseLostError(input.claim.operationId);
+            return yield* new RefreshLeaseLostError({
+                operationId: claim.operationId,
+            });
         }
-    },
+    });
+
+    /**
+     * Ends the job of a failed refresh. The feed schedule retries the feed
+     * later with a growing backoff instead of quick retries inside the job.
+     */
+    const recordRefreshFailure = Effect.fn('jobs.recordRefreshFailure')(
+        function* (input: RecordRefreshFailureInput) {
+            const { claim, failedAt: now } = input;
+            const errors = errorFields(input.errorClass, input.errorMessage);
+            const claimed = holdsLease(lease, claim, now);
+            const failures = f.consecutiveFailures;
+            const notFound = f.consecutiveNotFoundFailures;
+            const backoff = FAILED_REFRESH_BACKOFF_MS.slice(0, -1).map(
+                (delay, failuresSoFar) =>
+                    sql`WHEN ${failures} = ${failuresSoFar} THEN ${delay}`,
+            );
+            const results = yield* batch([
+                db
+                    .update(f)
+                    .set({
+                        consecutiveFailures: sql`${failures} + 1`,
+                        consecutiveNotFoundFailures: input.markGone
+                            ? sql`${notFound} + 1`
+                            : 0,
+                        isGone: input.markGone
+                            ? sql`${notFound} + 1 >= ${GONE_AFTER_NOT_FOUND_REFRESHES}`
+                            : false,
+                        movedToUrl: input.movedToUrl,
+                        lastAttemptAt: now,
+                        lastFailedRefreshAt: now,
+                        nextRefreshAt: sql`MAX(${input.retryAfterAt ?? now}, ${now} + CASE ${sql.join(backoff, sql` `)} ELSE ${FAILED_REFRESH_BACKOFF_MS.at(-1)} END)`,
+                        ...errors,
+                        updatedAt: now,
+                    })
+                    .where(
+                        and(
+                            eq(f.id, claim.feedId),
+                            exists(
+                                db.select({ one }).from(lease).where(claimed),
+                            ),
+                        ),
+                    ),
+                db.insert(fr).select(
+                    db
+                        .select(
+                            insertRow({
+                                id: value(input.historyId),
+                                feedId: value(claim.feedId),
+                                jobId: lease.id,
+                                refreshedAt: value(now),
+                                wasSuccessful: value(0),
+                                wasNotModified: value(0),
+                                httpStatus: value(input.httpStatus),
+                                entriesSeen: value(0),
+                                entriesCreated: value(0),
+                                entriesUpdated: value(0),
+                                durationMs: value(input.durationMs),
+                                errorClass: value(errors.lastErrorClass),
+                                errorMessage: value(errors.lastErrorMessage),
+                                createdAt: value(now),
+                            }),
+                        )
+                        .from(lease)
+                        .where(claimed),
+                ),
+                countDailyRefresh(input.historyId, false),
+                db
+                    .update(o)
+                    .set({
+                        state: 'dead_lettered',
+                        sentAt: null,
+                        leaseOwner: null,
+                        leaseExpiresAt: null,
+                        ...errors,
+                        updatedAt: now,
+                    })
+                    .where(
+                        and(
+                            eq(o.jobId, claim.jobId),
+                            eq(o.topic, FEED_REFRESH_TOPIC),
+                            ne(o.state, literal('dead_lettered')),
+                            exists(
+                                db
+                                    .select({ one })
+                                    .from(lease)
+                                    .where(and(eq(lease.id, o.jobId), claimed)),
+                            ),
+                        ),
+                    ),
+                db
+                    .update(j)
+                    .set({
+                        state: 'dead_lettered',
+                        availableAt: now,
+                        leaseOwner: null,
+                        leaseExpiresAt: null,
+                        completedAt: now,
+                        ...errors,
+                        updatedAt: now,
+                    })
+                    .where(holdsLease(j, claim, now)),
+            ]);
+            if (results.some((result) => changes(result) !== 1)) {
+                return yield* new RefreshLeaseLostError({
+                    operationId: claim.operationId,
+                });
+            }
+        },
+    );
+
+    return {
+        createRefreshJob,
+        listDueFeeds,
+        leaseOutbox,
+        markDispatched,
+        releaseOutbox,
+        claimRefreshJob,
+        loadFeedInput,
+        releaseRefreshJobLease,
+        recoverStaleJobLeases,
+        reconcileStrandedRefreshJobs,
+        cleanupRefreshHistory,
+        cleanupTerminalJobs,
+        commitRefresh,
+        recordRefreshFailure,
+    };
+});
+
+export class JobRepository extends Context.Service<JobRepository>()(
+    'larafeed/JobRepository',
+    { make },
+) {
+    static readonly layer = Layer.effect(JobRepository, make);
+}
+
+/**
+ * The Promise API that favicons/job-repository.worker.test.ts still calls.
+ * New code uses JobRepository.
+ */
+export const makeJobRepository = (d1: D1) => ({
+    cleanupTerminalJobs: (cutoff: number, limit: number) =>
+        Effect.runPromise(
+            d1
+                .run({
+                    sql: `DELETE FROM jobs
+                        WHERE id IN (
+                            SELECT j.id FROM jobs j
+                            WHERE j.state IN ('succeeded', 'dead_lettered', 'canceled')
+                              AND j.completed_at < ?
+                              AND NOT EXISTS (
+                                SELECT 1 FROM outbox_messages o
+                                WHERE o.job_id = j.id AND o.state = 'leased'
+                              )
+                            ORDER BY j.completed_at, j.id LIMIT ?
+                        )
+                        RETURNING id`,
+                    bindings: [
+                        cutoff,
+                        boundedLimit(limit, MAX_TERMINAL_JOB_CLEANUP),
+                    ],
+                })
+                .pipe(Effect.map((result) => result.results.length)),
+        ),
 });

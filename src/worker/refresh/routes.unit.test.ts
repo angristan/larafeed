@@ -1,13 +1,13 @@
-import { Effect } from 'effect';
+import { Effect, Layer } from 'effect';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AuthConfig } from '../auth/config';
 import type { AuthService } from '../auth/service';
-import type { D1 } from '../infrastructure/d1';
+import { Auth } from '../http/route';
 import { ManualRefreshCooldownError, RefreshAlreadyActiveError } from '../jobs';
+import { ManualRefresh } from './manual';
 import { registerRefreshRoutes } from './routes';
-import type { RefreshRuntime } from './runtime';
 
 const origin = 'https://larafeed-test.stanislas.cloud';
 const config: AuthConfig = {
@@ -36,116 +36,106 @@ const config: AuthConfig = {
     },
 };
 
-describe('manual refresh route', () => {
-    it('checks ownership, CSRF, rate limit, and returns durable identity', async () => {
-        const session = {
-            sessionId: 1,
-            user: {
-                id: 2,
-                username: 'owner',
-                displayName: 'Owner',
-                isAdmin: true,
-            },
-            expiresAt: 2_000_000_000_000,
-            csrfTokenHash: new Uint8Array(32),
-        };
-        const authenticateSession = vi.fn(() => Effect.succeed(session));
-        const authorizeMutation = vi.fn(() => Effect.void);
-        const requestManualRefresh = vi.fn(
-            (_feedId: number, operationId?: string) =>
-                Promise.resolve({
-                    operationId: operationId ?? 'generated',
-                    created: true,
-                    job: {
-                        id: 3,
-                        operationId: operationId ?? 'generated',
-                        feedId: 4,
-                        trigger: 'manual' as const,
-                        state: 'pending' as const,
-                        attemptCount: 0,
-                        maxAttempts: 8,
-                        availableAt: 1,
-                    },
-                }),
-        );
-        const dispatchOutbox = vi.fn(() =>
-            Promise.resolve({
-                leased: 1,
-                sent: 1,
-                released: 0,
-                ambiguous: 0,
-            }),
-        );
-        const app = new Hono<{ Bindings: Env }>();
-        registerRefreshRoutes(app, {
-            runtimeFactory: () =>
-                Effect.succeed({
-                    auth: {
-                        config,
-                        service: {
-                            authenticateSession,
-                            authorizeMutation,
-                        } as unknown as AuthService,
-                    },
-                    refresh: {
-                        config: {
-                            schedulerEnabled: true,
-                            dispatchEnabled: true,
-                            dueLimit: 5,
-                        },
-                        orchestrator: {
-                            requestManualRefresh,
-                            dispatchOutbox,
-                        },
-                    } as unknown as RefreshRuntime,
-                    d1: {
-                        first: () => Effect.succeed({ owned: 1 }),
-                    } as unknown as D1,
-                }),
-        });
-        const limit = vi.fn(() => Promise.resolve({ success: true }));
+const session = {
+    sessionId: 1,
+    user: {
+        id: 2,
+        username: 'owner',
+        displayName: 'Owner',
+        isAdmin: true,
+    },
+    expiresAt: 2_000_000_000_000,
+    csrfTokenHash: new Uint8Array(32),
+};
 
-        const response = await app.request(
-            '/api/feeds/4/refresh',
-            {
-                method: 'POST',
-                headers: {
-                    Origin: origin,
-                    'Content-Type': 'application/json',
-                    'X-CSRF-Token': 'csrf',
-                    'Idempotency-Key': 'manual-click-1',
-                    Cookie: `${config.sessionCookie.name}=session; ${config.csrfCookie.name}=csrf`,
-                },
-                body: '{}',
-            },
-            { AUTH_RATE_LIMITER: { limit } } as unknown as Env,
+const command = {
+    operationId: 'feed-refresh:manual:generated',
+    created: true,
+    job: {
+        id: 3,
+        operationId: 'feed-refresh:manual:generated',
+        feedId: 4,
+        trigger: 'manual' as const,
+        state: 'pending' as const,
+        attemptCount: 0,
+        maxAttempts: 8,
+        availableAt: 1,
+    },
+};
+
+const app = (
+    request: ManualRefresh['Service']['request'],
+    auth: Partial<AuthService> = {},
+) => {
+    const hono = new Hono<{ Bindings: Env }>();
+    const service = {
+        authenticateSession: () => Effect.succeed(session),
+        authorizeMutation: () => Effect.void,
+        ...auth,
+    } as unknown as AuthService;
+    registerRefreshRoutes(hono, {
+        services: () =>
+            Layer.merge(
+                Layer.succeed(Auth, { config, service }),
+                Layer.succeed(ManualRefresh, { request }),
+            ),
+    });
+    return hono;
+};
+
+const post = (
+    hono: Hono<{ Bindings: Env }>,
+    path = '/api/feeds/4/refresh',
+    { body = '{}', headers = {} as Record<string, string> } = {},
+) =>
+    hono.request(path, {
+        method: 'POST',
+        headers: {
+            Origin: origin,
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': 'csrf',
+            Cookie: `${config.sessionCookie.name}=session; ${config.csrfCookie.name}=csrf`,
+            ...headers,
+        },
+        body,
+    });
+
+describe('manual refresh route', () => {
+    it('checks the session and CSRF, and returns the durable identity', async () => {
+        const authenticateSession = vi.fn(() => Effect.succeed(session));
+        const authorizeMutation = vi.fn(() => Effect.succeed(undefined));
+        const request = vi.fn(() => Effect.succeed(command));
+
+        const response = await post(
+            app(request, { authenticateSession, authorizeMutation }),
+            undefined,
+            { headers: { 'Idempotency-Key': 'manual-click-1' } },
         );
 
         expect(response.status).toBe(202);
         expect(response.headers.get('cache-control')).toBe('no-store');
-        await expect(response.json()).resolves.toMatchObject({
+        await expect(response.json()).resolves.toEqual({
             jobId: 3,
+            operationId: 'feed-refresh:manual:generated',
             state: 'pending',
         });
         expect(authenticateSession).toHaveBeenCalledWith('session');
         expect(authorizeMutation).toHaveBeenCalled();
-        expect(limit).toHaveBeenCalledWith({ key: 'refresh:2' });
-        expect(requestManualRefresh).toHaveBeenCalledWith(
-            4,
-            expect.stringMatching(/^feed-refresh:manual:2:4:[a-f0-9]{64}$/u),
-        );
-        expect(dispatchOutbox).toHaveBeenCalledWith(1);
+        expect(request).toHaveBeenCalledWith(2, 4, 'manual-click-1');
     });
 
     it.each([
         {
-            error: new RefreshAlreadyActiveError(4),
+            error: new RefreshAlreadyActiveError({ feedId: 4 }),
             status: 409,
             code: 'conflict',
             retry: false,
         },
         {
-            error: new ManualRefreshCooldownError(4, Date.now() + 60_000),
+            error: new ManualRefreshCooldownError({
+                feedId: 4,
+                retryAt: Date.now() + 60_000,
+            }),
             status: 429,
             code: 'rate_limited',
             retry: true,
@@ -153,62 +143,7 @@ describe('manual refresh route', () => {
     ])(
         'returns typed $status admission failures',
         async ({ error, status, code, retry }) => {
-            const session = {
-                sessionId: 11,
-                user: {
-                    id: 12,
-                    username: 'owner-errors',
-                    displayName: 'Owner Errors',
-                    isAdmin: false,
-                },
-                expiresAt: 2_000_000_000_000,
-                csrfTokenHash: new Uint8Array(32),
-            };
-            const requestManualRefresh = vi.fn(() => Promise.reject(error));
-            const app = new Hono<{ Bindings: Env }>();
-            registerRefreshRoutes(app, {
-                runtimeFactory: () =>
-                    Effect.succeed({
-                        auth: {
-                            config,
-                            service: {
-                                authenticateSession: () =>
-                                    Effect.succeed(session),
-                                authorizeMutation: () => Effect.void,
-                            } as unknown as AuthService,
-                        },
-                        refresh: {
-                            config: {
-                                schedulerEnabled: false,
-                                dispatchEnabled: false,
-                                dueLimit: 5,
-                            },
-                            orchestrator: { requestManualRefresh },
-                        } as unknown as RefreshRuntime,
-                        d1: {
-                            first: () => Effect.succeed({ owned: 1 }),
-                        } as unknown as D1,
-                    }),
-            });
-
-            const response = await app.request(
-                '/api/feeds/4/refresh',
-                {
-                    method: 'POST',
-                    headers: {
-                        Origin: origin,
-                        'Content-Type': 'application/json',
-                        'X-CSRF-Token': 'csrf',
-                        Cookie: `${config.sessionCookie.name}=session; ${config.csrfCookie.name}=csrf`,
-                    },
-                    body: '{}',
-                },
-                {
-                    AUTH_RATE_LIMITER: {
-                        limit: () => Promise.resolve({ success: true }),
-                    },
-                } as unknown as Env,
-            );
+            const response = await post(app(() => Effect.fail(error)));
 
             expect(response.status).toBe(status);
             await expect(response.json()).resolves.toMatchObject({
@@ -217,4 +152,19 @@ describe('manual refresh route', () => {
             expect(response.headers.has('retry-after')).toBe(retry);
         },
     );
+
+    it.each([
+        { body: '[]', status: 400 },
+        { body: '{"force":true}', status: 400 },
+        { body: `{"padding":"${'x'.repeat(2_000)}"}`, status: 413 },
+    ])('accepts only an empty JSON object: $body', async ({ body, status }) => {
+        const request = vi.fn(() => Effect.succeed(command));
+
+        const response = await post(app(request), '/api/feeds/0/refresh', {
+            body,
+        });
+
+        expect(response.status).toBe(status);
+        expect(request).not.toHaveBeenCalled();
+    });
 });
