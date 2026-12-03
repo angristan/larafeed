@@ -1,5 +1,14 @@
 import type { EntrySummary } from '@shared/schemas/summaries';
-import { and, desc, eq, isNull, notExists, sql } from 'drizzle-orm';
+import {
+    and,
+    desc,
+    eq,
+    isNull,
+    notExists,
+    type Placeholder,
+    type SQL,
+    sql,
+} from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { Context, Effect, Layer } from 'effect';
 
@@ -75,7 +84,7 @@ const toHash = (value: unknown): Uint8Array | null | undefined => {
 const make = Effect.gen(function* () {
     const { db, query } = yield* Database;
 
-    const ownerJoin = (userId: number) =>
+    const ownerJoin = (userId: number | Placeholder) =>
         and(eq(fs.feedId, e.feedId), eq(fs.userId, userId));
     const interactionJoin = and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id));
     const keyMatches = (
@@ -87,31 +96,63 @@ const make = Effect.gen(function* () {
             eq(table.promptVersion, key.promptVersion),
         );
 
-    /**
-     * Without a key, the latest summary of the current content, whatever
-     * its model; with one, the summary for exactly that model and prompt.
-     */
-    const summaryJoin = (key: SummaryCacheKey | undefined) =>
-        key === undefined
-            ? eq(
-                  es.id,
-                  db
-                      .select({ id: candidate.id })
-                      .from(candidate)
-                      .where(
-                          and(
-                              eq(candidate.entryId, e.id),
-                              eq(candidate.contentHash, currentHash),
-                          ),
-                      )
-                      .orderBy(desc(candidate.createdAt), desc(candidate.id))
-                      .limit(1),
-              )
-            : and(
-                  eq(es.entryId, e.id),
-                  eq(es.contentHash, currentHash),
-                  keyMatches(es, key),
-              );
+    // Built once with placeholders: opening an entry reads its summary, and
+    // building the query costs more CPU than running it.
+    const findQuery = (summaryJoin: SQL | undefined) =>
+        db
+            .select({
+                entryId: e.id,
+                title: e.title,
+                url: e.url,
+                contentStatus: e.contentStatus,
+                contentHtml: sql<
+                    string | null
+                >`CASE WHEN ${e.contentStatus} = 'stored' THEN ${ec.contentHtml} ELSE NULL END`,
+                contentHash: currentHash,
+                summaryId: es.id,
+                summaryHtml: es.summaryHtml,
+                summaryModel: es.model,
+                summaryPromptVersion: es.promptVersion,
+                summaryCreatedAt: es.createdAt,
+            })
+            .from(e)
+            .innerJoin(fs, ownerJoin(sql.placeholder('userId')))
+            .leftJoin(ei, interactionJoin)
+            .leftJoin(ec, eq(ec.entryId, e.id))
+            .leftJoin(es, summaryJoin)
+            .where(
+                and(
+                    eq(e.id, sql.placeholder('entryId')),
+                    isNull(ei.filteredAt),
+                ),
+            )
+            .prepare();
+    /** The summary for exactly one model and prompt. */
+    const findWithKey = findQuery(
+        and(
+            eq(es.entryId, e.id),
+            eq(es.contentHash, currentHash),
+            eq(es.model, sql.placeholder('model')),
+            eq(es.promptVersion, sql.placeholder('promptVersion')),
+        ),
+    );
+    /** The latest summary of the current content, whatever its model. */
+    const findLatest = findQuery(
+        eq(
+            es.id,
+            db
+                .select({ id: candidate.id })
+                .from(candidate)
+                .where(
+                    and(
+                        eq(candidate.entryId, e.id),
+                        eq(candidate.contentHash, currentHash),
+                    ),
+                )
+                .orderBy(desc(candidate.createdAt), desc(candidate.id))
+                .limit(1),
+        ),
+    );
 
     const findOwnedEntry = Effect.fn('summaries.entry.find')(function* (
         userId: number,
@@ -119,28 +160,9 @@ const make = Effect.gen(function* () {
         key?: SummaryCacheKey,
     ) {
         const [row] = yield* query(
-            db
-                .select({
-                    entryId: e.id,
-                    title: e.title,
-                    url: e.url,
-                    contentStatus: e.contentStatus,
-                    contentHtml: sql<
-                        string | null
-                    >`CASE WHEN ${e.contentStatus} = 'stored' THEN ${ec.contentHtml} ELSE NULL END`,
-                    contentHash: currentHash,
-                    summaryId: es.id,
-                    summaryHtml: es.summaryHtml,
-                    summaryModel: es.model,
-                    summaryPromptVersion: es.promptVersion,
-                    summaryCreatedAt: es.createdAt,
-                })
-                .from(e)
-                .innerJoin(fs, ownerJoin(userId))
-                .leftJoin(ei, interactionJoin)
-                .leftJoin(ec, eq(ec.entryId, e.id))
-                .leftJoin(es, summaryJoin(key))
-                .where(and(eq(e.id, entryId), isNull(ei.filteredAt))),
+            key === undefined
+                ? findLatest.all({ userId, entryId })
+                : findWithKey.all({ userId, entryId, ...key }),
         );
         if (row === undefined) return yield* new NotFound();
 

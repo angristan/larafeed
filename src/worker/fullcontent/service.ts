@@ -1,5 +1,5 @@
 import { EntryFullContentResponse } from '@shared/schemas/fullContent';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { Clock, Context, Effect, Layer } from 'effect';
 
 import { Database } from '../db/database';
@@ -132,26 +132,35 @@ const make = (options: FullContentOptions) =>
             options.rewriteImages ??
             ((_entryId: number, html: string) => Promise.resolve(html));
 
+        // Built once with placeholders: opening an entry checks for its
+        // full article, and building the query costs more CPU than running
+        // it.
+        const ownedEntry = db
+            .select({ title: e.title, url: e.url })
+            .from(e)
+            .innerJoin(
+                fs,
+                and(
+                    eq(fs.feedId, e.feedId),
+                    eq(fs.userId, sql.placeholder('userId')),
+                ),
+            )
+            .leftJoin(ei, and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)))
+            .where(
+                and(
+                    eq(e.id, sql.placeholder('entryId')),
+                    isNull(ei.filteredAt),
+                ),
+            )
+            .limit(1)
+            .prepare();
+
         /** The entry, if the user follows its feed and did not filter it. */
         const findOwnedEntry = Effect.fn('fullContent.entry.find')(function* (
             userId: number,
             entryId: number,
         ) {
-            const [entry] = yield* query(
-                db
-                    .select({ title: e.title, url: e.url })
-                    .from(e)
-                    .innerJoin(
-                        fs,
-                        and(eq(fs.feedId, e.feedId), eq(fs.userId, userId)),
-                    )
-                    .leftJoin(
-                        ei,
-                        and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)),
-                    )
-                    .where(and(eq(e.id, entryId), isNull(ei.filteredAt)))
-                    .limit(1),
-            );
+            const entry = yield* query(ownedEntry.get({ userId, entryId }));
             return entry ?? (yield* new NotFound());
         });
 
