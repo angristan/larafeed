@@ -8,15 +8,17 @@ import type { ManagedSubscription } from '../api/subscriptions';
 import { buildAddFeedBookmarklet } from '../bookmarklet';
 import { subscriptionManagementKeys } from '../queries/subscriptions';
 import {
-    compareSubscriptions,
-    getSubscriptionStatus,
-    MoveFeedSection,
-    nextSubscriptionSortDirection,
     SubscriptionOverviewPage,
     SubscriptionsPage,
+} from './SubscriptionsPage';
+import { MoveFeedSection } from './subscriptions/MoveFeedSection';
+import {
+    compareSubscriptions,
+    getSubscriptionStatus,
+    nextSubscriptionSortDirection,
     subscriptionIssue,
     subscriptionStatusFilterOptions,
-} from './SubscriptionsPage';
+} from './subscriptions/subscriptionStatus';
 
 const subscription: ManagedSubscription = {
     feedId: 7,
