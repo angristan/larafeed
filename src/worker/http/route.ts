@@ -5,7 +5,7 @@ import { getCookie } from 'hono/cookie';
 
 import { Auth, type AuthenticatedSession } from '../auth/service';
 import { Database } from '../db/database';
-import { ValidationError } from '../errors';
+import { errorTag, ValidationError } from '../errors';
 import { recoverHttpCause } from './failures';
 import { isRequestBodyTooLarge, readBoundedJsonBody } from './request-body';
 
@@ -68,13 +68,7 @@ export interface ApiFailure {
     readonly headers?: Readonly<Record<string, string>>;
 }
 
-const tagOf = (error: unknown): string | undefined => {
-    if (typeof error !== 'object' || error === null) return undefined;
-    const tag = Reflect.get(error, '_tag');
-    return typeof tag === 'string' ? tag : undefined;
-};
-
-const failure = (
+export const failure = (
     code: ApiErrorCode,
     message: string,
     status: number,
@@ -85,7 +79,7 @@ export const apiFailure = (error: unknown): ApiFailure => {
     if (isRequestBodyTooLarge(error)) {
         return failure('payload_too_large', 'Request body is too large', 413);
     }
-    switch (tagOf(error)) {
+    switch (errorTag(error)) {
         case 'ValidationError':
             return failure('validation_error', 'Invalid request', 400);
         case 'Unauthenticated':

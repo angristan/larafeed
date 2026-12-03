@@ -1,6 +1,7 @@
 import type { ReaderEntryDetail } from '@shared/schemas/reader';
 import { Effect } from 'effect';
 
+import { errorTag } from '../errors';
 import { htmlToText, truncateText } from './content';
 import type { McpToolServices } from './server';
 
@@ -50,11 +51,6 @@ const fullContentErrors: Readonly<Record<string, string>> = {
     FullContentFetchError: 'the website could not be fetched',
 };
 
-const errorTag = (error: unknown): string =>
-    typeof error === 'object' && error !== null
-        ? String(Reflect.get(error, '_tag') ?? 'Unknown')
-        : 'Unknown';
-
 /**
  * Returns the fetched article HTML, or the reason it is unavailable. Fetching
  * failures never fail the tool: the feed's own content is still useful.
@@ -81,7 +77,7 @@ const fetchArticleHtml = (
         Effect.catch((error: unknown) =>
             Effect.succeed({
                 error:
-                    fullContentErrors[errorTag(error)] ??
+                    fullContentErrors[errorTag(error) ?? ''] ??
                     'the article could not be fetched',
             }),
         ),

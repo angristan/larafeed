@@ -12,6 +12,7 @@ import {
     type ShowEntriesData,
     VIEW_URI,
 } from '../../mcp-app/contract';
+import { errorTag } from '../errors';
 import { FullContent, fullContentOptions } from '../fullcontent/service';
 import { safeErrorClass, spanNames, traceAsync } from '../observability';
 import { Reader, type ReaderEntryScope } from '../reader/service';
@@ -251,12 +252,6 @@ class ToolInputError extends Schema.TaggedError<ToolInputError>()(
     'ToolInputError',
     { message: Schema.String },
 ) {}
-
-const errorTag = (error: unknown): string | undefined => {
-    if (typeof error !== 'object' || error === null) return undefined;
-    const tag = Reflect.get(error, '_tag');
-    return typeof tag === 'string' ? tag : undefined;
-};
 
 const feedErrorMessages: Readonly<Record<string, string>> = {
     invalid_url: 'The URL is not a valid public http(s) URL.',

@@ -25,3 +25,10 @@ export class InvariantError extends Schema.TaggedError<InvariantError>()(
     'InvariantError',
     { operation: Schema.String },
 ) {}
+
+/** The `_tag` of a tagged error, or undefined for anything else. */
+export const errorTag = (error: unknown): string | undefined => {
+    if (typeof error !== 'object' || error === null) return undefined;
+    const tag = Reflect.get(error, '_tag');
+    return typeof tag === 'string' ? tag : undefined;
+};

@@ -3,6 +3,7 @@ import type { Hono, Context as HonoContext } from 'hono';
 import { getCookie } from 'hono/cookie';
 
 import type { AuthenticatedSession } from '../auth/service';
+import { errorTag } from '../errors';
 import { type FullContentStore, makeKvFullContentStore } from '../fullcontent';
 import { reportUnexpectedHttpError } from '../http/failures';
 import { Auth, requestLayer, runRequest, servicesPerEnv } from '../http/route';
@@ -126,9 +127,7 @@ const jsonError = (status: number, code: string, message: string): Response =>
 const notFound = () => jsonError(404, 'not_found', 'Not found');
 
 const errorResponse = (error: unknown): Response =>
-    typeof error === 'object' &&
-    error !== null &&
-    Reflect.get(error, '_tag') === 'Unauthenticated'
+    errorTag(error) === 'Unauthenticated'
         ? jsonError(401, 'unauthenticated', 'Authentication required')
         : jsonError(503, 'service_unavailable', 'Service unavailable');
 

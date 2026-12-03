@@ -2,11 +2,13 @@ import { EntrySummaryResponse } from '@shared/http';
 import { Effect, Layer } from 'effect';
 import type { Hono } from 'hono';
 
+import { errorTag } from '../errors';
 import {
     type ApiFailure,
     type Auth,
     apiRoutes,
     EmptyJsonObject,
+    failure,
     requestLayer,
 } from '../http/route';
 import { Summaries, summaryOptions } from './service';
@@ -20,43 +22,38 @@ export const summaryServices = (env: Env) =>
         Layer.provideMerge(requestLayer(env)),
     );
 
-const conflict = (message: string): ApiFailure => ({
-    code: 'conflict',
-    message,
-    status: 409,
-});
-
 const summaryFailure = (error: unknown): ApiFailure | undefined => {
-    if (typeof error !== 'object' || error === null) return undefined;
-    switch (Reflect.get(error, '_tag')) {
+    switch (errorTag(error)) {
         case 'SummaryContentUnavailable':
-            return conflict('Article content is unavailable');
+            return failure('conflict', 'Article content is unavailable', 409);
         case 'SummaryGenerationInProgress':
-            return conflict('Summary generation is already in progress');
+            return failure(
+                'conflict',
+                'Summary generation is already in progress',
+                409,
+            );
         case 'SummaryContentChanged':
-            return conflict(
+            return failure(
+                'conflict',
                 'Article content changed; retry summary generation',
+                409,
             );
         case 'RateLimited':
-            return {
-                code: 'rate_limited',
-                message: 'Too many summary requests',
-                status: 429,
-            };
+            return failure('rate_limited', 'Too many summary requests', 429);
         case 'SummaryFeatureDisabled':
-            return {
-                code: 'service_unavailable',
-                message: 'AI summaries are disabled',
-                status: 503,
-            };
+            return failure(
+                'service_unavailable',
+                'AI summaries are disabled',
+                503,
+            );
         case 'SummaryConfigError':
         case 'SummaryProviderError':
         case 'StorageError':
-            return {
-                code: 'service_unavailable',
-                message: 'Summary service unavailable',
-                status: 503,
-            };
+            return failure(
+                'service_unavailable',
+                'Summary service unavailable',
+                503,
+            );
         default:
             return undefined;
     }

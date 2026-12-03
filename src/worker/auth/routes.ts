@@ -25,7 +25,7 @@ import { Effect, type Layer, Schema } from 'effect';
 import type { Hono, Context as HonoContext } from 'hono';
 import { generateCookie, getCookie } from 'hono/cookie';
 
-import { type RateLimited, ValidationError } from '../errors';
+import { errorTag, type RateLimited, ValidationError } from '../errors';
 import {
     type ApiFailure,
     apiErrorResponse,
@@ -33,6 +33,7 @@ import {
     apiRoutes,
     decodeJsonBody,
     EmptyJsonObject,
+    failure,
     jsonResponse,
     requestLayer,
     runRequest,
@@ -95,16 +96,9 @@ export interface AuthRouteDependencies {
     ) => Effect.Effect<void, RateLimited>;
 }
 
-const failure = (
-    code: ApiFailure['code'],
-    message: string,
-    status: number,
-): ApiFailure => ({ code, message, status });
-
 /** The JSON error for the auth-specific errors. */
 const authFailure = (error: unknown): ApiFailure | undefined => {
-    if (typeof error !== 'object' || error === null) return undefined;
-    switch (Reflect.get(error, '_tag')) {
+    switch (errorTag(error)) {
         case 'AuthenticationFailed':
             return failure(
                 'authentication_failed',

@@ -2,11 +2,13 @@ import { EntryFullContentResponse } from '@shared/http';
 import { Effect, Layer } from 'effect';
 import type { Hono } from 'hono';
 
+import { errorTag } from '../errors';
 import {
     type ApiFailure,
     type Auth,
     apiRoutes,
     EmptyJsonObject,
+    failure,
     type RouteInput,
     requestLayer,
 } from '../http/route';
@@ -47,15 +49,8 @@ const fetchErrorMessage = (error: FullContentFetchError): string => {
     }
 };
 
-const failure = (
-    code: ApiFailure['code'],
-    message: string,
-    status: number,
-): ApiFailure => ({ code, message, status });
-
 const fullContentFailure = (error: unknown): ApiFailure | undefined => {
-    if (typeof error !== 'object' || error === null) return undefined;
-    switch (Reflect.get(error, '_tag')) {
+    switch (errorTag(error)) {
         case 'FullContentSourceMissing':
             return failure(
                 'conflict',

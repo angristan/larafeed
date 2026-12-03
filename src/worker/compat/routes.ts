@@ -2,7 +2,12 @@ import { Clock, Effect, Layer } from 'effect';
 import type { Context, Hono } from 'hono';
 
 import type { AppTokenAuthenticationResult } from '../auth/service';
-import { RateLimited, StorageError, ValidationError } from '../errors';
+import {
+    errorTag,
+    RateLimited,
+    StorageError,
+    ValidationError,
+} from '../errors';
 import {
     isRequestBodyTooLarge,
     type RequestBodyError,
@@ -90,11 +95,6 @@ const text = (body: string, status = 200): Response =>
         status,
         headers: headers('text/plain; charset=UTF-8'),
     });
-const errorTag = (error: unknown): string | undefined => {
-    if (typeof error !== 'object' || error === null) return undefined;
-    const tag = Reflect.get(error, '_tag');
-    return typeof tag === 'string' ? tag : undefined;
-};
 const googleFailure = (
     error: unknown,
     authenticationError: string,
