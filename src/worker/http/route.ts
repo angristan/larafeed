@@ -75,6 +75,7 @@ export interface ApiFailure {
     readonly code: ApiErrorCode;
     readonly message: string;
     readonly status: number;
+    readonly headers?: Readonly<Record<string, string>>;
 }
 
 const tagOf = (error: unknown): string | undefined => {
@@ -132,7 +133,10 @@ const apiErrorResponse = (safe: ApiFailure): Response => {
         );
         return new Response(JSON.stringify(body), {
             status: safe.status,
-            headers: JSON_HEADERS,
+            headers:
+                safe.headers === undefined
+                    ? JSON_HEADERS
+                    : { ...JSON_HEADERS, ...safe.headers },
         });
     } catch {
         return new Response(
@@ -160,7 +164,8 @@ export const runRequest = (
         { signal: request.signal },
     );
 
-const parseId = (value: string | undefined) => {
+/** A path ID: a positive safe integer. */
+export const parseId = (value: string | undefined) => {
     if (value === undefined || !/^[1-9]\d*$/u.test(value)) {
         return Effect.fail(new ValidationError());
     }
@@ -189,13 +194,14 @@ const decodeJsonBody = <S extends Schema.ConstraintDecoder<unknown>>(
 const jsonResponse = (
     schema: Schema.ConstraintCodec<unknown>,
     value: unknown,
+    status = 200,
 ) =>
     Schema.decodeUnknownEffect(schema)(value).pipe(
         Effect.flatMap(Schema.encodeUnknownEffect(schema)),
         Effect.map(
             (body) =>
                 new Response(JSON.stringify(body), {
-                    status: 200,
+                    status,
                     headers: JSON_HEADERS,
                 }),
         ),
@@ -210,6 +216,8 @@ export interface RouteInput<Id extends string, Body> {
     /** Path parameters, each a positive safe integer. */
     readonly ids: Readonly<Record<Id, number>>;
     readonly body: Body;
+    /** A raw path parameter, for a route that must check it after the body. */
+    readonly param: (name: string) => string | undefined;
 }
 
 interface RouteSpec<
@@ -220,6 +228,8 @@ interface RouteSpec<
     readonly ids?: readonly Id[];
     readonly body?: Body;
     readonly response: Response;
+    /** The success status; 200 by default. */
+    readonly status?: number;
 }
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -301,8 +311,13 @@ export const apiRoutes = <R>(options: {
                         session,
                         ids,
                         body,
+                        param: (name) => context.req.param(name),
                     });
-                    return yield* jsonResponse(spec.response, value);
+                    return yield* jsonResponse(
+                        spec.response,
+                        value,
+                        spec.status,
+                    );
                 }).pipe(provideServices(context.env));
                 return runRequest(request, program, errorResponse);
             });
