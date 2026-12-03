@@ -883,6 +883,23 @@ function ChartReportWorkspace({ view }: { readonly view: ChartReportView }) {
         });
     };
 
+    const scopeControl = (
+        <Select
+            aria-label="Chart scope"
+            className={classes.scopeSelect}
+            data={scopeOptions}
+            disabled={subscriptions.isError}
+            nothingFoundMessage="No matching feeds or categories"
+            onChange={updateScope}
+            rightSection={
+                subscriptions.isPending ? <Loader size="xs" /> : undefined
+            }
+            searchable
+            size="sm"
+            value={scopeValue}
+        />
+    );
+
     const rangeControl = (
         <fieldset aria-label="Chart date range" className={classes.rangeGroup}>
             <SegmentedControl
@@ -917,62 +934,61 @@ function ChartReportWorkspace({ view }: { readonly view: ChartReportView }) {
 
     return (
         <ApplicationPage activePage="charts" sidebar={sidebar}>
-            <ApplicationContent actions={rangeControl} gap="lg" title={title}>
-                <div className={classes.toolbar}>
-                    <Select
-                        aria-label="Chart scope"
-                        className={classes.scopeSelect}
-                        data={scopeOptions}
-                        disabled={subscriptions.isError}
-                        nothingFoundMessage="No matching feeds or categories"
-                        onChange={updateScope}
-                        rightSection={
-                            subscriptions.isPending ? (
-                                <Loader size="xs" />
-                            ) : undefined
-                        }
-                        searchable
-                        size="xs"
-                        value={scopeValue}
-                    />
-                    {state.range === 'custom' && (
-                        <form
-                            className={classes.dateForm}
-                            onSubmit={applyDates}
-                        >
-                            <TextInput
-                                aria-label="Start"
-                                max={endDate}
-                                onChange={(event) =>
-                                    setStartDate(event.currentTarget.value)
-                                }
-                                size="xs"
-                                type="date"
-                                value={startDate}
-                            />
-                            <span aria-hidden="true">–</span>
-                            <TextInput
-                                aria-label="End"
-                                max={defaultCustomDates(Date.now()).endDate}
-                                min={startDate}
-                                onChange={(event) =>
-                                    setEndDate(event.currentTarget.value)
-                                }
-                                size="xs"
-                                type="date"
-                                value={endDate}
-                            />
-                            <Button size="xs" type="submit" variant="default">
-                                Apply
-                            </Button>
-                        </form>
-                    )}
-                    {charts.data !== undefined && (
-                        <Text className={classes.window}>
-                            {formatWindow(charts.data.window)}
-                        </Text>
-                    )}
-                </div>
+            <ApplicationContent
+                actions={
+                    <div className={classes.headerControls}>
+                        {scopeControl}
+                        {rangeControl}
+                    </div>
+                }
+                gap="lg"
+                title={title}
+            >
+                {(state.range === 'custom' || charts.data !== undefined) && (
+                    <div className={classes.toolbar}>
+                        {state.range === 'custom' && (
+                            <form
+                                className={classes.dateForm}
+                                onSubmit={applyDates}
+                            >
+                                <TextInput
+                                    aria-label="Start"
+                                    max={endDate}
+                                    onChange={(event) =>
+                                        setStartDate(event.currentTarget.value)
+                                    }
+                                    size="xs"
+                                    type="date"
+                                    value={startDate}
+                                />
+                                <span aria-hidden="true">–</span>
+                                <TextInput
+                                    aria-label="End"
+                                    max={defaultCustomDates(Date.now()).endDate}
+                                    min={startDate}
+                                    onChange={(event) =>
+                                        setEndDate(event.currentTarget.value)
+                                    }
+                                    size="xs"
+                                    type="date"
+                                    value={endDate}
+                                />
+                                <Button
+                                    size="xs"
+                                    type="submit"
+                                    variant="default"
+                                >
+                                    Apply
+                                </Button>
+                            </form>
+                        )}
+                        {charts.data !== undefined && (
+                            <Text className={classes.window}>
+                                {formatWindow(charts.data.window)}
+                            </Text>
+                        )}
+                    </div>
+                )}
 
                 {subscriptions.isError && (
                     <Alert color="red" title="Chart scopes unavailable">

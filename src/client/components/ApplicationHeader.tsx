@@ -56,6 +56,11 @@ export type ApplicationPage =
 interface ApplicationHeaderProps {
     readonly activePage: ApplicationPage;
     readonly hasSidebar?: boolean;
+    /**
+     * Leave out the phone header, for screens whose own toolbar takes its
+     * place, such as an open entry with its Back button.
+     */
+    readonly hideMobileHeader?: boolean;
     readonly navbarOpened?: boolean;
     readonly onNavbarToggle?: () => void;
     readonly sidebar?: ReactNode;
@@ -82,6 +87,7 @@ const navigation = [
 export function ApplicationHeader({
     activePage,
     hasSidebar = false,
+    hideMobileHeader = false,
     navbarOpened = false,
     onNavbarToggle,
     sidebar,
@@ -191,58 +197,60 @@ export function ApplicationHeader({
         <>
             <FeedSpotlight />
 
-            <AppShell.Header className={classes.mobileHeader}>
-                <Group
-                    className={classes.mobileHeaderInner}
-                    h="100%"
-                    justify="space-between"
-                    wrap="nowrap"
-                >
-                    <Group gap="sm" wrap="nowrap">
-                        {hasSidebar && (
-                            <Burger
-                                aria-label="Toggle navigation"
-                                onClick={onNavbarToggle}
-                                opened={navbarOpened}
-                                size="sm"
-                            />
-                        )}
-                        <Link className={classes.mobileBrand} to="/feeds">
-                            <ApplicationLogo width={28} />
-                            <Text fw={750}>Larafeed</Text>
-                        </Link>
-                    </Group>
+            {!hideMobileHeader && (
+                <AppShell.Header className={classes.mobileHeader}>
                     <Group
-                        className={classes.mobileUtilities}
-                        gap={4}
+                        className={classes.mobileHeaderInner}
+                        h="100%"
+                        justify="space-between"
                         wrap="nowrap"
                     >
-                        {hasFeeds === true && (
+                        <Group gap="sm" wrap="nowrap">
+                            {hasSidebar && (
+                                <Burger
+                                    aria-label="Toggle navigation"
+                                    onClick={onNavbarToggle}
+                                    opened={navbarOpened}
+                                    size="sm"
+                                />
+                            )}
+                            <Link className={classes.mobileBrand} to="/feeds">
+                                <ApplicationLogo width={28} />
+                                <Text fw={750}>Larafeed</Text>
+                            </Link>
+                        </Group>
+                        <Group
+                            className={classes.mobileUtilities}
+                            gap={4}
+                            wrap="nowrap"
+                        >
+                            {hasFeeds === true && (
+                                <ActionIcon
+                                    aria-label="Search feeds"
+                                    onClick={Spotlight.open}
+                                    size="lg"
+                                    variant="subtle"
+                                >
+                                    <IconSearch size={18} stroke={1.7} />
+                                </ActionIcon>
+                            )}
                             <ActionIcon
-                                aria-label="Search feeds"
-                                onClick={Spotlight.open}
+                                aria-label="Toggle color scheme"
+                                onClick={toggleColorScheme}
                                 size="lg"
                                 variant="subtle"
                             >
-                                <IconSearch size={18} stroke={1.7} />
+                                {computedColorScheme === 'light' ? (
+                                    <IconSun stroke={1.7} size={18} />
+                                ) : (
+                                    <IconMoon stroke={1.7} size={18} />
+                                )}
                             </ActionIcon>
-                        )}
-                        <ActionIcon
-                            aria-label="Toggle color scheme"
-                            onClick={toggleColorScheme}
-                            size="lg"
-                            variant="subtle"
-                        >
-                            {computedColorScheme === 'light' ? (
-                                <IconSun stroke={1.7} size={18} />
-                            ) : (
-                                <IconMoon stroke={1.7} size={18} />
-                            )}
-                        </ActionIcon>
-                        {accountMenu('header')}
+                            {accountMenu('header')}
+                        </Group>
                     </Group>
-                </Group>
-            </AppShell.Header>
+                </AppShell.Header>
+            )}
 
             <AppShell.Navbar
                 aria-label={sidebarLabel}

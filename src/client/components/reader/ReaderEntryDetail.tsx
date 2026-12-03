@@ -570,6 +570,7 @@ export const ReaderEntryDetail = memo(function ReaderEntryDetail({
                         <span className={classes.sourceFavicon}>
                             <FeedFavicon
                                 isDark={shownEntry.faviconIsDark}
+                                name={feedName}
                                 size={18}
                                 src={shownEntry.faviconUrl}
                             />

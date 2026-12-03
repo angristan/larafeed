@@ -54,6 +54,7 @@ import {
     ApplicationWorkSurface,
 } from '../components/ApplicationPage';
 import { FeedCandidateSelector } from '../components/reader/FeedCandidateSelector';
+import { FeedFavicon } from '../components/reader/FeedFavicon';
 import {
     feedRefreshQueuedMessage,
     notifyActionError,
@@ -212,47 +213,6 @@ export function subscriptionIssue(
         (status === 'gone'
             ? 'Feed is no longer available.'
             : `${subscription.consecutiveFailures.toLocaleString()} consecutive refresh failures`)
-    );
-}
-
-export function feedInitial(name: string): string {
-    return /[\p{L}\p{N}]/u.exec(name)?.[0].toLocaleUpperCase() ?? '#';
-}
-
-/**
- * Every favicon sits in the same 20px frame, and a feed without one (or
- * whose image fails) shows its initial, so names line up in a column.
- */
-function FeedIcon({
-    isDark,
-    name,
-    src,
-}: {
-    readonly isDark: boolean | null;
-    readonly name: string;
-    readonly src: string | null;
-}) {
-    const [failedSrc, setFailedSrc] = useState<string | null>(null);
-    const showImage = src !== null && src !== failedSrc;
-    return (
-        <span
-            aria-hidden="true"
-            className={classes.feedIcon}
-            data-dark={(showImage && isDark === true) || undefined}
-        >
-            {showImage ? (
-                <img
-                    alt=""
-                    height={16}
-                    loading="lazy"
-                    onError={() => setFailedSrc(src)}
-                    src={src}
-                    width={16}
-                />
-            ) : (
-                feedInitial(name)
-            )}
-        </span>
     );
 }
 
@@ -684,9 +644,10 @@ function SubscriptionDrawer({
                     'Subscription'
                 ) : (
                     <span className={classes.drawerTitle}>
-                        <FeedIcon
+                        <FeedFavicon
                             isDark={subscription.faviconIsDark}
                             name={displayName(subscription)}
+                            size={20}
                             src={subscription.faviconUrl}
                         />
                         <span>{displayName(subscription)}</span>
@@ -878,9 +839,10 @@ const SubscriptionAuditRow = memo(function SubscriptionAuditRow({
         >
             <Table.Td className={classes.feedCell}>
                 <div className={classes.feed}>
-                    <FeedIcon
+                    <FeedFavicon
                         isDark={subscription.faviconIsDark}
                         name={name}
+                        size={20}
                         src={subscription.faviconUrl}
                     />
                     <div className={classes.feedText}>

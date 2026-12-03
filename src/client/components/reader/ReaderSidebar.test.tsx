@@ -160,7 +160,8 @@ describe('ReaderSidebar', () => {
 
         expect(currentLinks).toHaveLength(1);
         expect(currentLinks[0]).toContain('Cloudflare Blog');
-        // A failing feed says so in text under its name.
+        // A failing feed says why to screen readers; sighted users get a mark
+        // on the row and the reason in its tooltip.
         expect(currentLinks[0]).toContain(
             'Refresh failing: Refresh failed · never updated',
         );

@@ -336,13 +336,8 @@
     display: flex;
     min-width: 0;
     flex: 1;
-    align-items: flex-start;
+    align-items: center;
     gap: var(--ds-space-2);
-}
-
-.feedRowLeft > :first-child {
-    flex: 0 0 auto;
-    margin-top: 2px;
 }
 
 .feedLabel {
@@ -351,19 +346,23 @@
     flex: 1;
 }
 
-.feedName,
-.feedHealth {
+.feedName {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-/* A feed whose last refresh failed says why under its name (DESIGN.md). */
+/* A failing feed keeps one line: a warning mark here, the reason in the
+   row's tooltip and on the feed audit (DESIGN.md). */
 .feedHealth {
+    display: inline-flex;
+    flex: 0 0 auto;
     color: var(--ds-rust);
-    font-size: var(--mantine-font-size-xs);
-    line-height: 1.35;
+}
+
+.feedHealthTooltip {
+    color: var(--ds-rust);
 }
 
 .managementMenuDropdown {

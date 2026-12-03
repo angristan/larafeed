@@ -1,4 +1,14 @@
-/* Filters under the page title: scope, custom dates, and the window. */
+/* Scope and range sit together on the title row. */
+.headerControls {
+    display: flex;
+    min-width: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--ds-space-2);
+}
+
+/* Under the title: custom dates and the window the charts cover. */
 .toolbar {
     display: flex;
     min-width: 0;
@@ -9,8 +19,14 @@
 }
 
 .scopeSelect {
-    width: 18rem;
+    width: 16rem;
     max-width: 100%;
+}
+
+/* Match the range control's height so the two read as one toolbar. */
+.scopeSelect :global(.mantine-Select-input) {
+    height: 38px;
+    min-height: 38px;
 }
 
 .dateForm {
@@ -156,6 +172,10 @@ div.seriesKey > :last-child {
 @media (max-width: 43.74em) {
     .toolbar {
         margin-top: 0;
+    }
+
+    .headerControls {
+        justify-content: flex-start;
     }
 
     .scopeSelect {

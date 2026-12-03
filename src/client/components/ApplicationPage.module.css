@@ -51,7 +51,8 @@
 
 .contentActions {
     display: flex;
-    flex: 0 0 auto;
+    max-width: 100%;
+    flex: 0 1 auto;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--ds-space-2);

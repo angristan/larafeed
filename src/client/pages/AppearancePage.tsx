@@ -117,7 +117,8 @@ function FeedListPreview({ density }: { readonly density: FeedListDensity }) {
                                 <span className={readerClasses.feedMeta}>
                                     <FeedFavicon
                                         isDark={null}
-                                        size={18}
+                                        name={entry.feed}
+                                        size={16}
                                         src={null}
                                     />
                                     <span>{entry.feed}</span>

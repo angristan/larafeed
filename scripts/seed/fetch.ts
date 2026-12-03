@@ -115,3 +115,34 @@ export const pendingFeedUrls = (
 /** The last refresh of this feed failed. */
 export const isFailed = (status: RealFeedStatus): boolean =>
     status.consecutiveFailures > 0 || status.lastErrorClass !== null;
+
+/**
+ * How far back `backdateRealFeedsSql` moves the real feeds' history: past
+ * the charts' default 30-day range, so the first fetch's backlog does not
+ * dwarf the daily bars there.
+ */
+export const BACKDATE_WINDOW_MS = 45 * 24 * 60 * 60 * 1000;
+
+/**
+ * A first fetch stores a feed's whole backlog with one `created_at`, so the
+ * charts show a single tall bar on the seed day. This rewrites the real
+ * feeds as if they had been followed for 45 days: the feed and its
+ * subscriptions date from then, and each entry arrives when it was
+ * published, or on that first day for older posts. Times only move back.
+ */
+export const backdateRealFeedsSql = (
+    feedUrls: readonly string[],
+    now: number,
+): string => {
+    const since = now - BACKDATE_WINDOW_MS;
+    const realFeeds = `SELECT id FROM feeds WHERE feed_url IN (${feedUrls
+        .map(sqlValue)
+        .join(', ')})`;
+    return `UPDATE feeds SET created_at = MIN(created_at, ${since})
+    WHERE id IN (${realFeeds});
+UPDATE feed_subscriptions SET created_at = MIN(created_at, ${since})
+    WHERE feed_id IN (${realFeeds});
+UPDATE entries SET created_at = MAX(published_at, ${since})
+    WHERE feed_id IN (${realFeeds})
+      AND MAX(published_at, ${since}) < created_at;`;
+};

@@ -27,6 +27,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import {
+    backdateRealFeedsSql,
     isFailed,
     parseFetchOrigin,
     parseRealFeedStatus,
@@ -258,6 +259,10 @@ const fetchRealFeeds = async (
             `  cron run ${runs}: ${feedUrls.length - pending.length} of ${feedUrls.length} real feeds tried`,
         );
     }
+
+    // Spread the first fetch over the days the posts came out, so the
+    // charts do not show one tall bar for today.
+    query(backdateRealFeedsSql(feedUrls, Date.now()), options);
 
     const withEntries = statuses.filter((status) => status.entries > 0);
     const total = withEntries.reduce((sum, status) => sum + status.entries, 0);
