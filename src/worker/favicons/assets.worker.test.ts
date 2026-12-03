@@ -1,11 +1,13 @@
 import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
+import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 
 import { createApp } from '../app';
 import { Database } from '../db/database';
 import { d1 } from '../test/d1';
 import { FaviconAssets, normalizeFavicon } from './assets';
+import { registerFaviconRoutes } from './routes';
 
 const assets = await Effect.runPromise(
     FaviconAssets.make.pipe(Effect.provide(Database.layer(env.DB))),
@@ -213,6 +215,41 @@ describe('favicon D1 assets', () => {
         expect(new Uint8Array(await response.arrayBuffer())).toEqual(
             transparentPng,
         );
+    });
+
+    it('reads assets for the public route on an unconstrained session', async () => {
+        const hash = await contentHash(transparentPng);
+        await Effect.runPromise(
+            assets.store(
+                { bytes: transparentPng, contentType: 'image/png' },
+                2_000,
+            ),
+        );
+        const sessions: string[] = [];
+        const DB = {
+            withSession: (constraint: D1SessionConstraint) => {
+                sessions.push(constraint);
+                return env.DB.withSession(constraint);
+            },
+            prepare: () => {
+                throw new Error('Read outside a D1 session');
+            },
+        } as unknown as D1Database;
+        const app = registerFaviconRoutes(new Hono<{ Bindings: Env }>(), {
+            cache: {
+                match: async () => undefined,
+                put: async () => undefined,
+            },
+        });
+
+        const response = await app.request(
+            `https://larafeedcf.stanislas.cloud/api/public/favicons/v1/${hash}.png`,
+            {},
+            { ...env, DB },
+        );
+
+        expect(response.status).toBe(200);
+        expect(sessions).toEqual(['first-unconstrained']);
     });
 
     it('deletes the oldest unreferenced assets across both formats', async () => {
