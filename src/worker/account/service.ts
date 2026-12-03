@@ -18,7 +18,9 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
 
 export const FRESH_AUTHENTICATION_WINDOW_MS = 5 * 60 * 1_000;
 
-const requireAdmin = (session: AuthenticatedSession) =>
+const requireAdmin = (
+    session: AuthenticatedSession,
+): Effect.Effect<void, Forbidden> =>
     session.user.isAdmin ? Effect.void : Effect.fail(new Forbidden());
 
 /** The session signed in within the last five minutes. */
@@ -101,7 +103,7 @@ const make = Effect.gen(function* () {
 
         adminOverview: (session: AuthenticatedSession) =>
             requireAdmin(session).pipe(
-                Effect.andThen(repository.adminOverview()),
+                Effect.andThen(() => repository.adminOverview()),
                 Effect.map((overview) => AdminOverviewResponse.make(overview)),
             ),
 

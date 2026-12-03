@@ -205,7 +205,7 @@ export const registerSubscriptionRoutes = (
                 subscriptions
                     .limitFeedAdd(session.user.id)
                     .pipe(
-                        Effect.andThen(
+                        Effect.andThen(() =>
                             subscriptions.createSubscription(
                                 session.user.id,
                                 body,
@@ -244,7 +244,7 @@ export const registerSubscriptionRoutes = (
                 subscriptions
                     .limitFeedAdd(session.user.id)
                     .pipe(
-                        Effect.andThen(
+                        Effect.andThen(() =>
                             subscriptions.moveSubscription(
                                 session.user.id,
                                 ids.feedId,

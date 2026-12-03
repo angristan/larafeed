@@ -152,11 +152,15 @@ describe('account service', () => {
     });
 
     it('keeps admin overview and lifecycle actions admin-only', async () => {
-        const service = buildService();
+        const accounts = repository();
+        const adminOverview = vi.spyOn(accounts, 'adminOverview');
+        const service = buildService(accounts);
 
         await expect(
             Effect.runPromise(service.adminOverview(session(false))),
         ).rejects.toBeInstanceOf(Forbidden);
+        // The overview's query is not even built for a non-admin.
+        expect(adminOverview).not.toHaveBeenCalled();
         await expect(
             Effect.runPromise(service.adminOverview(session(true))),
         ).resolves.toMatchObject({ users: [] });

@@ -15,6 +15,7 @@ import type {
     AuthRuntime,
     AuthService,
 } from '../auth/service';
+import { RateLimited } from '../errors';
 import { Auth } from '../http/route';
 import { SubscriptionConflict, SubscriptionFeedError } from './errors';
 import { registerSubscriptionRoutes } from './routes';
@@ -492,5 +493,31 @@ describe('subscription management routes', () => {
                 message: 'This URL leads to the feed you already follow',
             },
         });
+    });
+
+    it('checks the feed-add limit before creating or moving', async () => {
+        const createSubscription = vi.fn(() => Effect.die('not called'));
+        const moveSubscription = vi.fn(() => Effect.die('not called'));
+        const limited = app(
+            subscriptionService({
+                createSubscription,
+                moveSubscription,
+                limitFeedAdd: () => Effect.fail(new RateLimited()),
+            } as Partial<SubscriptionService>),
+        );
+
+        const created = await limited.request(
+            '/api/subscriptions',
+            request('POST', { feedUrl: 'https://example.test/feed.xml' }),
+        );
+        const moved = await limited.request(
+            '/api/subscriptions/21/move',
+            request('POST', { feedUrl: 'https://example.test/other.xml' }),
+        );
+
+        expect(created.status).toBe(429);
+        expect(moved.status).toBe(429);
+        expect(createSubscription).not.toHaveBeenCalled();
+        expect(moveSubscription).not.toHaveBeenCalled();
     });
 });
