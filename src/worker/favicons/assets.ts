@@ -482,6 +482,11 @@ export const makeFaviconAssetStore = (
                         inspection = await inspectNormalizedFavicon(normalized);
                         if (!inspection.valid) throw candidateError('output');
                     }
+                    // A PNG with no visible pixel is the only one without a
+                    // darkness reading. It would render as an empty square,
+                    // so let the next candidate or the letter fallback win.
+                    if (inspection.isDark === null)
+                        throw candidateError('output');
                     asset = {
                         bytes: normalized,
                         contentType: PNG_CONTENT_TYPE,

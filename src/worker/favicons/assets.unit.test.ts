@@ -146,6 +146,37 @@ describe('favicon assets', () => {
         );
     });
 
+    it('rejects a PNG with no visible pixel', async () => {
+        // The favicon alistapart.com served once normalized to this image.
+        const transparentPng = Uint8Array.from(
+            atob(
+                'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAAAsSAAALEgHS3X78AAAAGklEQVRYhe3BAQEAAACCIP+vbkhAAQAAAO8GECAAAUcBoIgAAAAASUVORK5CYII=',
+            ),
+            (character) => character.charCodeAt(0),
+        );
+        const repository = makeRepository();
+        const exact = makeFaviconAssetStore({
+            repository: repository.repository,
+            images: makeImages().images,
+        });
+        await expect(exact.persist(transparentPng)).rejects.toMatchObject({
+            _tag: 'FaviconAssetCandidateError',
+            stage: 'output',
+        });
+
+        const transformed = makeFaviconAssetStore({
+            repository: repository.repository,
+            images: makeImages(transparentPng).images,
+        });
+        await expect(
+            transformed.persist(supportedSource),
+        ).rejects.toMatchObject({
+            _tag: 'FaviconAssetCandidateError',
+            stage: 'output',
+        });
+        expect(repository.put).not.toHaveBeenCalled();
+    });
+
     it('sanitizes and stores SVGs without rasterizing them', async () => {
         const images = makeImages();
         const repository = makeRepository();
