@@ -1343,53 +1343,56 @@ export const ReaderSidebar = memo(function ReaderSidebar({
     const [categoryOpen, setCategoryOpenState] = useState<
         ReadonlyMap<number, boolean>
     >(new Map());
-    // A category's feeds grow in or shrink away instead of jumping. While
-    // a category closes, its feeds stay in the list until the animation
-    // ends; the virtualizer measures the shrinking rows, so the rows below
-    // follow them up.
-    const [categoryMotion, setCategoryMotion] = useState<
-        ReadonlyMap<number, CategoryMotion>
-    >(new Map());
-    const motionTimers = useRef(new Map<number, number>());
-    useEffect(() => {
-        const timers = motionTimers.current;
-        return () => {
-            for (const timer of timers.values()) window.clearTimeout(timer);
-        };
-    }, []);
+    // Opening or closing a category slides the rows below it by the height
+    // of its feeds (a FLIP: the list jumps to its new layout, then each row
+    // below animates from its old place). Only `translate` and `opacity`
+    // animate, so the browser does not lay the list out again on every
+    // frame.
+    const [shift, setShift] = useState<CategoryShift | null>(null);
+    const rowsRef = useRef<readonly SidebarRow[]>([]);
+    const sizesRef = useRef<RowSizes>({
+        feedRow: () => 31,
+        span: (start, end) => (end - start) * 31,
+    });
+    const shiftTimer = useRef<number | undefined>(undefined);
+    useEffect(() => () => window.clearTimeout(shiftTimer.current), []);
     const setCategoryOpen = useCallback((categoryId: number, open: boolean) => {
-        const commit = () =>
-            setCategoryOpenState((current) => {
-                const next = new Map(current);
-                next.set(categoryId, open);
-                return next;
-            });
-        const setMotion = (motion: CategoryMotion | null) =>
-            setCategoryMotion((current) => {
-                const next = new Map(current);
-                if (motion === null) next.delete(categoryId);
-                else next.set(categoryId, motion);
-                return next;
-            });
-        const timers = motionTimers.current;
-        window.clearTimeout(timers.get(categoryId));
+        setCategoryOpenState((current) => {
+            const next = new Map(current);
+            next.set(categoryId, open);
+            return next;
+        });
+        window.clearTimeout(shiftTimer.current);
         if (
             typeof window.matchMedia !== 'function' ||
             window.matchMedia('(prefers-reduced-motion: reduce)').matches
         ) {
-            setMotion(null);
-            commit();
+            setShift(null);
             return;
         }
-        if (open) commit();
-        setMotion(open ? 'opening' : 'closing');
-        timers.set(
+        const rows = rowsRef.current;
+        const index = rows.findIndex(
+            (row) => row.kind === 'category' && row.categoryId === categoryId,
+        );
+        const category = rows[index];
+        if (category?.kind !== 'category' || category.feedCount === 0) {
+            setShift(null);
+            return;
+        }
+        // Closing: the feed rows are still measured. Opening: they are not
+        // rendered yet, so use the size of the rows that are.
+        const height = open
+            ? category.feedCount * sizesRef.current.feedRow()
+            : sizesRef.current.span(index + 1, index + 1 + category.feedCount);
+        setShift((current) => ({
             categoryId,
-            window.setTimeout(() => {
-                timers.delete(categoryId);
-                if (!open) commit();
-                setMotion(null);
-            }, CATEGORY_MOTION_MS),
+            height,
+            opening: open,
+            run: (current?.run ?? 0) + 1,
+        }));
+        shiftTimer.current = window.setTimeout(
+            () => setShift(null),
+            CATEGORY_MOTION_MS,
         );
     }, []);
 
@@ -1404,7 +1407,6 @@ export const ReaderSidebar = memo(function ReaderSidebar({
             const opened =
                 categoryOpen.get(category.id) ??
                 categorySubscriptions.length > 0;
-            const motion = categoryMotion.get(category.id);
             model.push({
                 categoryId: category.id,
                 categoryName: category.name,
@@ -1417,17 +1419,15 @@ export const ReaderSidebar = memo(function ReaderSidebar({
                     (subscription) => subscription.feedId,
                 ),
                 kind: 'category',
-                // The chevron turns as soon as a close starts.
-                opened: opened && motion !== 'closing',
+                opened,
             });
             if (!opened) continue;
             for (const subscription of categorySubscriptions) {
-                model.push({ kind: 'feed', motion, subscription });
+                model.push({ kind: 'feed', subscription });
             }
         }
         return model;
     }, [
-        categoryMotion,
         categoryOpen,
         normalizedSearch,
         sortedCategories,
@@ -1462,6 +1462,41 @@ export const ReaderSidebar = memo(function ReaderSidebar({
         // library; the real viewport rect replaces it once it mounts.
         initialRect: { width: 364, height: 800 },
     });
+    rowsRef.current = rows;
+    sizesRef.current = {
+        feedRow: () =>
+            virtualizer.measurementsCache.find(
+                (item) => rows[item.index]?.kind === 'feed',
+            )?.size ?? 31,
+        span: (start, end) => {
+            const first = virtualizer.measurementsCache[start];
+            const last = virtualizer.measurementsCache[end - 1];
+            return first === undefined || last === undefined
+                ? (end - start) * 31
+                : last.end - first.start;
+        },
+    };
+    const shiftFrom =
+        shift === null
+            ? -1
+            : rows.findIndex(
+                  (row) =>
+                      row.kind === 'category' &&
+                      row.categoryId === shift.categoryId,
+              );
+    const shiftedFeeds =
+        shiftFrom < 0 || shift === null || !shift.opening
+            ? 0
+            : (() => {
+                  const row = rows[shiftFrom];
+                  return row?.kind === 'category' ? row.feedCount : 0;
+              })();
+    const rowMotion = (index: number): RowMotion | undefined => {
+        if (shift === null || shiftFrom < 0 || index <= shiftFrom)
+            return undefined;
+        return index <= shiftFrom + shiftedFeeds ? 'enter' : 'shift';
+    };
+
     const measureRow = useCallback(
         (element: HTMLDivElement | null) => {
             if (element !== null) virtualizer.measureElement(element);
@@ -1646,10 +1681,11 @@ export const ReaderSidebar = memo(function ReaderSidebar({
                                                 : classes.virtualCategoryRow
                                         }
                                         data-index={item.index}
-                                        data-motion={
-                                            row.kind === 'feed'
-                                                ? row.motion
-                                                : undefined
+                                        data-motion={rowMotion(item.index)}
+                                        data-run={
+                                            shift === null
+                                                ? undefined
+                                                : shift.run % 2
                                         }
                                         data-separated={
                                             (row.kind === 'category' &&
@@ -1664,6 +1700,13 @@ export const ReaderSidebar = memo(function ReaderSidebar({
                                             right: 0,
                                             top: 0,
                                             transform: `translateY(${item.start}px)`,
+                                            ...(shift !== null && {
+                                                '--row-shift': `${
+                                                    shift.opening
+                                                        ? -shift.height
+                                                        : shift.height
+                                                }px`,
+                                            }),
                                         }}
                                     >
                                         {row.kind === 'category' ? (
@@ -1735,11 +1778,26 @@ type SidebarRow =
       }
     | {
           readonly kind: 'feed';
-          readonly motion: CategoryMotion | undefined;
           readonly subscription: ReaderSubscriptionList['subscriptions'][number];
       };
 
-type CategoryMotion = 'opening' | 'closing';
+interface CategoryShift {
+    readonly categoryId: number;
+    /** Height of the category's feed rows, in px. */
+    readonly height: number;
+    readonly opening: boolean;
+    /** Alternates the animation name so a quick second toggle restarts it. */
+    readonly run: number;
+}
+
+type RowMotion = 'enter' | 'shift';
+
+interface RowSizes {
+    /** Height of one feed row, gap included. */
+    readonly feedRow: () => number;
+    /** Height of rows start to end (exclusive), as measured. */
+    readonly span: (start: number, end: number) => number;
+}
 
 /** Matches --ds-motion-standard, the length of the row animation. */
 const CATEGORY_MOTION_MS = 180;
