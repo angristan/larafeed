@@ -12,10 +12,15 @@ import {
     sql,
 } from 'drizzle-orm';
 import type { SelectResultFields } from 'drizzle-orm/query-builders/select.types';
-import { alias } from 'drizzle-orm/sqlite-core';
+import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import { Context, Effect, Layer } from 'effect';
 
 import { Database, inIds } from '../db/database';
+import {
+    effectiveRead,
+    subscriptionCounts,
+    unreadEntryIds,
+} from '../db/read-state';
 import {
     entries,
     entryContents,
@@ -26,7 +31,6 @@ import {
     users,
 } from '../db/schema';
 import { InvariantError } from '../errors';
-import { effectiveRead, subscriptionCounts } from '../reader/service';
 
 export const MAX_COMPAT_CATEGORIES = 500;
 export const MAX_COMPAT_SUBSCRIPTIONS = 2_000;
@@ -54,9 +58,6 @@ const ec = entryContents;
 const ei = entryInteractions;
 const f = feeds;
 const fs = feedSubscriptions;
-const ue = alias(entries, 'ue');
-const uei = alias(entryInteractions, 'uei');
-const ufs = alias(feedSubscriptions, 'ufs');
 
 const entryFields = {
     id: e.id,
@@ -69,7 +70,7 @@ const entryFields = {
     feedName: f.name,
     customFeedName: fs.customFeedName,
     contentHtml: ec.contentHtml,
-    isRead: effectiveRead,
+    isRead: effectiveRead(),
     starredAt: ei.starredAt,
 };
 // entry_contents is left-joined: an entry may have no stored content.
@@ -93,7 +94,7 @@ const toEntry = (row: EntryRow) => ({
 export type CompatibilityEntry = ReturnType<typeof toEntry>;
 
 const createdWithin = (
-    entry: typeof e | typeof ue,
+    entry: { readonly createdAt: SQLiteColumn },
     bounds: CompatibilityItemIdBounds,
 ) =>
     and(
@@ -163,49 +164,9 @@ const make = Effect.gen(function* () {
                     .orderBy(desc(e.id))
                     .limit(limit);
             case 'unread': {
-                const watermark = sql`COALESCE(${ufs.readThroughEntryId}, 0)`;
-                const unread = db
-                    .select({ id: ue.id })
-                    .from(ufs)
-                    .innerJoin(
-                        ue,
-                        and(eq(ue.feedId, ufs.feedId), gt(ue.id, watermark)),
-                    )
-                    .leftJoin(
-                        uei,
-                        and(eq(uei.userId, ufs.userId), eq(uei.entryId, ue.id)),
-                    )
-                    .where(
-                        and(
-                            eq(ufs.userId, userId),
-                            isNull(uei.filteredAt),
-                            sql`COALESCE(${uei.readOverride}, 0) = 0`,
-                            createdWithin(ue, bounds),
-                        ),
-                    )
-                    .unionAll(
-                        db
-                            .select({ id: ue.id })
-                            .from(uei)
-                            .innerJoin(
-                                ufs,
-                                and(
-                                    eq(ufs.userId, uei.userId),
-                                    eq(ufs.feedId, uei.feedId),
-                                ),
-                            )
-                            .innerJoin(ue, eq(ue.id, uei.entryId))
-                            .where(
-                                and(
-                                    eq(uei.userId, userId),
-                                    eq(uei.readOverride, 0),
-                                    isNull(uei.filteredAt),
-                                    lte(uei.entryId, watermark),
-                                    createdWithin(ue, bounds),
-                                ),
-                            ),
-                    )
-                    .as('unread');
+                const unread = unreadEntryIds(db, userId, (entry) =>
+                    createdWithin(entry, bounds),
+                );
                 return db
                     .select({ id: unread.id })
                     .from(unread)

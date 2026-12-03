@@ -20,7 +20,13 @@ import {
 import { alias } from 'drizzle-orm/sqlite-core';
 import { Clock, Context, Effect, Layer } from 'effect';
 
-import { Database, inIds, insertRow } from '../db/database';
+import { Database, inIds, insertRow, NULL, value } from '../db/database';
+import {
+    countedInteractions,
+    effectiveRead,
+    subscriptionTotalCount,
+    subscriptionUnreadCount,
+} from '../db/read-state';
 import {
     chartDailyRefreshes,
     entries,
@@ -36,11 +42,6 @@ import {
 import { InvariantError, NotFound } from '../errors';
 import { feedFaviconUrl } from '../favicons/assets';
 import { MAX_CONTENT_BYTES, type ProcessedRefreshEntry } from '../jobs';
-import {
-    countedInteractions,
-    subscriptionTotalCount,
-    subscriptionUnreadCount,
-} from '../reader/service';
 import { SubscriptionConflict } from './errors';
 import { parseStoredFilterRules, serializeFilterRules } from './filter';
 
@@ -88,8 +89,6 @@ const ofs = alias(feedSubscriptions, 'ofs');
 type Entry = typeof o | typeof n;
 
 const one = sql`1`;
-const value = <T>(bound: T) => sql<T>`${bound}`;
-const NULL = sql`NULL`;
 const ownedBy = (userId: number, feedId: number) =>
     and(eq(fs.userId, userId), eq(fs.feedId, feedId));
 const categoryJoin = and(eq(c.userId, fs.userId), eq(c.id, fs.categoryId));
@@ -599,11 +598,9 @@ const make = Effect.gen(function* () {
         const moved = db
             .select({
                 entryId: pairs.newId,
-                wasRead: sql<number>`MAX(CASE
-                    WHEN ${oi.readOverride} IS NOT NULL THEN ${oi.readOverride}
-                    WHEN ${ofs.readThroughEntryId} IS NOT NULL
-                        AND ${o.id} <= ${ofs.readThroughEntryId} THEN 1
-                    ELSE 0 END)`.as('was_read'),
+                wasRead: sql<number>`MAX(${effectiveRead(o.id, oi, ofs)})`.as(
+                    'was_read',
+                ),
                 readChangedAt: max(oi.readChangedAt).as('read_changed_at'),
                 starredAt: max(oi.starredAt).as('starred_at'),
                 archivedAt: max(oi.archivedAt).as('archived_at'),

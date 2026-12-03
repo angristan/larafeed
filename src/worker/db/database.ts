@@ -4,7 +4,6 @@ import { drizzle } from 'drizzle-orm/d1';
 import { Context, Effect, Layer } from 'effect';
 
 import { StorageError } from '../errors';
-import { makeD1 } from '../infrastructure/d1';
 
 const make = (d1: D1Database) => {
     const db = drizzle(d1, { casing: 'snake_case' });
@@ -16,9 +15,6 @@ const make = (d1: D1Database) => {
 
     return {
         db,
-        // TEMPORARY: raw D1 for the read-state writes until the read model
-        // moves to entry_interactions.read_at.
-        d1: makeD1(d1),
         /** Runs one query builder. */
         query: <A>(query: PromiseLike<A>) => attempt(() => query),
         /**
@@ -31,6 +27,21 @@ const make = (d1: D1Database) => {
             queries: T,
         ): Effect.Effect<BatchResponse<T>, StorageError> =>
             attempt(() => db.batch(queries)),
+        /**
+         * Runs `statements`, then `last`, in one D1 batch, and returns the
+         * result of `last`.
+         */
+        batchThen: <A>(
+            statements: readonly BatchItem<'sqlite'>[],
+            last: BatchItem<'sqlite'> & PromiseLike<A>,
+        ): Effect.Effect<A, StorageError> => {
+            const queries: BatchItem<'sqlite'>[] = [...statements, last];
+            return attempt(() =>
+                db.batch(
+                    queries as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]],
+                ),
+            ).pipe(Effect.map((results) => results.at(-1) as A));
+        },
     };
 };
 
@@ -38,10 +49,18 @@ export type Db = ReturnType<typeof make>['db'];
 
 /**
  * `column IN (...ids)` with the IDs bound as one JSON array: D1 allows at
- * most 100 bound parameters per statement.
+ * most 100 bound parameters per statement. One ID becomes `column = ?`,
+ * which the planner reads as a primary-key lookup; the JSON form can make
+ * it start from another table.
  */
 export const inIds = (column: Column, ids: readonly number[]): SQL =>
-    sql`${column} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`;
+    ids.length === 1
+        ? sql`${column} = ${ids[0]}`
+        : sql`${column} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`;
+
+/** A bound value as a select field, for `insertRow`. */
+export const value = <T>(bound: T) => sql<T>`${bound}`;
+export const NULL = sql`NULL`;
 
 /**
  * The fields of an INSERT ... SELECT, which lists every column in table

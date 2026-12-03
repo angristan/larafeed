@@ -13,6 +13,7 @@ import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import { Context, Effect, Layer } from 'effect';
 
 import { Database } from '../db/database';
+import { effectiveRead, subscriptionCounts } from '../db/read-state';
 import {
     chartDailyActivity,
     chartDailyRefreshes,
@@ -24,9 +25,7 @@ import {
 } from '../db/schema';
 import { NotFound } from '../errors';
 import {
-    effectiveRead,
     type ReaderEntryScope,
-    subscriptionCounts,
     subscriptionScopeWhere,
 } from '../reader/service';
 
@@ -109,7 +108,7 @@ const make = Effect.gen(function* () {
                     .select({
                         date: cohortDay,
                         received: sql<number>`COUNT(*)`,
-                        currentlyRead: countWhen(sql`${effectiveRead} = 1`),
+                        currentlyRead: countWhen(sql`${effectiveRead()} = 1`),
                         currentlySaved: countWhen(isNotNull(ei.starredAt)),
                     })
                     .from(entries)

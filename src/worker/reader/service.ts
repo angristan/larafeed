@@ -10,6 +10,7 @@ import {
     count,
     desc,
     eq,
+    gt,
     gte,
     inArray,
     isNotNull,
@@ -19,12 +20,27 @@ import {
     type SQL,
     sql,
 } from 'drizzle-orm';
+import type { BatchItem } from 'drizzle-orm/batch';
 import type { SelectResultFields } from 'drizzle-orm/query-builders/select.types';
-import { alias } from 'drizzle-orm/sqlite-core';
+import {
+    alias,
+    type SQLiteColumn,
+    type SQLiteInsertSelectQueryBuilder,
+} from 'drizzle-orm/sqlite-core';
 import { Clock, Context, Effect, Layer } from 'effect';
 
-import { Database, type Db, inIds } from '../db/database';
+import { Database, inIds, insertRow, NULL, value } from '../db/database';
 import {
+    countedInteractions,
+    effectiveRead,
+    readThroughStatements,
+    setReadStatements,
+    subscriptionCounts,
+    subscriptionTotalCount,
+    subscriptionUnreadCount,
+} from '../db/read-state';
+import {
+    chartDailyActivity,
     entries,
     entryContents,
     entryInteractions,
@@ -35,7 +51,6 @@ import {
 import { InvariantError, NotFound } from '../errors';
 import { feedFaviconUrl } from '../favicons/assets';
 import { rewriteArticleImageUrls } from '../images/article';
-import { makeLegacyWrites } from './legacy-writes';
 
 export type ReaderEntryScope =
     | { readonly type: 'all' }
@@ -83,51 +98,6 @@ const pei = alias(entryInteractions, 'pei');
 type EntryTable = typeof e | typeof pe;
 type InteractionTable = typeof ei | typeof pei;
 
-const effectiveReadOf = (
-    entry: EntryTable,
-    interaction: InteractionTable,
-) => sql<number>`CASE
-    WHEN ${interaction.readOverride} IS NOT NULL THEN ${interaction.readOverride}
-    WHEN ${fs.readThroughEntryId} IS NOT NULL AND ${entry.id} <= ${fs.readThroughEntryId} THEN 1
-    ELSE 0 END`;
-export const effectiveRead = effectiveReadOf(e, ei);
-
-/**
- * A subscription's visible and unread entry counts, without reading the
- * feed's entries: feeds.entry_count and feed_subscriptions.read_through_count
- * corrected by the subscription's sparse entry_interactions rows.
- */
-const ci = alias(entryInteractions, 'ci');
-const watermark = sql`COALESCE(${fs.readThroughEntryId}, 0)`;
-export const subscriptionTotalCount = sql<number>`${f.entryCount} - COALESCE(SUM(
-    CASE WHEN ${ci.filteredAt} IS NOT NULL THEN 1 ELSE 0 END), 0)`;
-export const subscriptionUnreadCount = sql<number>`${f.entryCount} - ${fs.readThroughCount}
-    + COALESCE(SUM(CASE WHEN ${ci.entryId} IS NULL THEN 0 ELSE
-        (CASE WHEN ${ci.filteredAt} IS NULL
-            AND COALESCE(${ci.readOverride}, ${ci.entryId} <= ${watermark}) = 0
-            THEN 1 ELSE 0 END)
-        - (CASE WHEN ${ci.entryId} > ${watermark} THEN 1 ELSE 0 END)
-    END), 0)`;
-/** The join that subscriptionTotalCount and subscriptionUnreadCount read. */
-export const countedInteractions = {
-    table: ci,
-    on: and(eq(ci.userId, fs.userId), eq(ci.feedId, fs.feedId)),
-};
-export const subscriptionCounts = (db: Db, where: SQL | undefined) =>
-    db
-        .select({
-            feedId: fs.feedId,
-            categoryId: fs.categoryId,
-            totalCount: subscriptionTotalCount.as('total_count'),
-            unreadCount: subscriptionUnreadCount.as('unread_count'),
-        })
-        .from(fs)
-        .innerJoin(f, eq(f.id, fs.feedId))
-        .leftJoin(ci, and(eq(ci.userId, fs.userId), eq(ci.feedId, fs.feedId)))
-        .where(where)
-        .groupBy(fs.userId, fs.feedId)
-        .as('counts');
-
 const bool = (value: SQL) => value.mapWith((raw) => raw === 1);
 const entryFields = {
     id: e.id,
@@ -142,7 +112,7 @@ const entryFields = {
     faviconUrl: f.faviconUrl,
     faviconAssetHash: f.faviconAssetHash,
     faviconIsDark: f.faviconIsDark,
-    read: bool(sql`${effectiveRead}`),
+    read: bool(effectiveRead()),
     starred: bool(sql`${ei.starredAt} IS NOT NULL`),
     archived: bool(sql`${ei.archivedAt} IS NOT NULL`),
 };
@@ -183,9 +153,9 @@ const filterWhere = (
 ): SQL | undefined => {
     switch (filter) {
         case 'unread':
-            return sql`${effectiveReadOf(entry, interaction)} = 0`;
+            return sql`${effectiveRead(entry.id, interaction)} = 0`;
         case 'read':
-            return sql`${effectiveReadOf(entry, interaction)} = 1`;
+            return sql`${effectiveRead(entry.id, interaction)} = 1`;
         case 'favorites':
             return isNotNull(interaction.starredAt);
         case 'all':
@@ -239,6 +209,7 @@ type EntryListPlan = 'feed' | 'starred' | 'global' | 'perFeed';
 const PER_FEED_PLAN_MAX_FEEDS = 16;
 // Entry IDs per statement for bulk changes, which D1 bounds in size.
 const BULK_ENTRIES_PER_BATCH = 500;
+const UTC_DAY_MS = 24 * 60 * 60_000;
 
 const chunks = <A>(values: readonly A[], size: number): A[][] => {
     const result: A[][] = [];
@@ -255,8 +226,7 @@ interface ReaderOptions {
 
 const make = ({ proxyImages }: ReaderOptions) =>
     Effect.gen(function* () {
-        const { db, d1, query, batch } = yield* Database;
-        const legacy = makeLegacyWrites(d1);
+        const { db, query, batch, batchThen } = yield* Database;
 
         const entryListPlan = (userId: number, entryQuery: ReaderEntryQuery) =>
             Effect.gen(function* () {
@@ -483,7 +453,7 @@ const make = ({ proxyImages }: ReaderOptions) =>
                 .select({
                     entryId: e.id,
                     feedId: e.feedId,
-                    read: bool(sql`${effectiveRead}`),
+                    read: bool(effectiveRead()),
                     readChangedAt: ei.readChangedAt,
                     starred: bool(sql`${ei.starredAt} IS NOT NULL`),
                     starredAt: ei.starredAt,
@@ -500,6 +470,293 @@ const make = ({ proxyImages }: ReaderOptions) =>
                     and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)),
                 )
                 .where(and(inIds(e.id, entryIds), isNull(ei.filteredAt)));
+
+        const visible = (userId: number) =>
+            and(eq(fs.feedId, e.feedId), eq(fs.userId, userId));
+        const ownInteraction = and(
+            eq(ei.userId, fs.userId),
+            eq(ei.entryId, e.id),
+        );
+
+        const a = chartDailyActivity;
+        type Activity = 'markedRead' | 'markedUnread' | 'saved' | 'unsaved';
+        /** A chart_daily_activity row for today, for `insertRow`. */
+        const activityRow = (
+            userId: number,
+            now: number,
+            feedId: SQLiteColumn,
+            activity: Activity,
+            total: SQL<number> | SQL.Aliased<number>,
+        ) => {
+            const counted = (name: Activity) =>
+                name === activity ? total : value(0);
+            return insertRow({
+                userId: value(userId),
+                feedId,
+                dayStart: value(now - (now % UTC_DAY_MS)),
+                markedReadCount: counted('markedRead'),
+                markedUnreadCount: counted('markedUnread'),
+                savedCount: counted('saved'),
+                unsavedCount: counted('unsaved'),
+                createdAt: value(now),
+                updatedAt: value(now),
+            });
+        };
+        const addActivity = (rows: SQLiteInsertSelectQueryBuilder<typeof a>) =>
+            db
+                .insert(a)
+                .select(rows)
+                .onConflictDoUpdate({
+                    target: [a.userId, a.feedId, a.dayStart],
+                    set: {
+                        markedReadCount: sql`${a.markedReadCount} + excluded.marked_read_count`,
+                        markedUnreadCount: sql`${a.markedUnreadCount} + excluded.marked_unread_count`,
+                        savedCount: sql`${a.savedCount} + excluded.saved_count`,
+                        unsavedCount: sql`${a.unsavedCount} + excluded.unsaved_count`,
+                        updatedAt: sql`excluded.updated_at`,
+                    },
+                });
+        /** Counts the visible entries among `ids` matching `where`, per feed. */
+        const entryActivity = (
+            userId: number,
+            now: number,
+            ids: readonly number[],
+            activity: Activity,
+            where: SQL,
+        ) =>
+            addActivity(
+                db
+                    .select(
+                        activityRow(userId, now, e.feedId, activity, count()),
+                    )
+                    .from(e)
+                    .innerJoin(fs, visible(userId))
+                    .leftJoin(ei, ownInteraction)
+                    .where(and(inIds(e.id, ids), isNull(ei.filteredAt), where))
+                    .groupBy(e.feedId),
+            );
+
+        /** Sets or clears starred_at or archived_at on the visible `ids`. */
+        const timestampStatements = (
+            userId: number,
+            now: number,
+            ids: readonly number[],
+            column: 'starredAt' | 'archivedAt',
+            desired: boolean,
+        ) => {
+            if (!desired) {
+                const other =
+                    column === 'starredAt' ? 'archivedAt' : 'starredAt';
+                const rows = and(
+                    eq(ei.userId, userId),
+                    inIds(ei.entryId, ids),
+                    isNull(ei.filteredAt),
+                    isNotNull(ei[column]),
+                );
+                return [
+                    db
+                        .delete(ei)
+                        .where(
+                            and(
+                                rows,
+                                isNull(ei.readOverride),
+                                isNull(ei[other]),
+                            ),
+                        ),
+                    db
+                        .update(ei)
+                        .set({ [column]: null, updatedAt: now })
+                        .where(rows),
+                ];
+            }
+            const stamp = (name: typeof column) =>
+                name === column ? value(now) : NULL;
+            return [
+                db
+                    .insert(ei)
+                    .select(
+                        db
+                            .select(
+                                insertRow({
+                                    userId: value(userId),
+                                    feedId: e.feedId,
+                                    entryId: e.id,
+                                    readOverride: NULL,
+                                    readChangedAt: NULL,
+                                    starredAt: stamp('starredAt'),
+                                    archivedAt: stamp('archivedAt'),
+                                    filteredAt: NULL,
+                                    createdAt: value(now),
+                                    updatedAt: value(now),
+                                }),
+                            )
+                            .from(e)
+                            .innerJoin(fs, visible(userId))
+                            .leftJoin(ei, ownInteraction)
+                            .where(
+                                and(inIds(e.id, ids), isNull(ei.filteredAt)),
+                            ),
+                    )
+                    .onConflictDoUpdate({
+                        target: [ei.userId, ei.entryId],
+                        set: { [column]: now, updatedAt: now },
+                        setWhere: and(
+                            isNull(ei[column]),
+                            isNull(ei.filteredAt),
+                        ),
+                    }),
+            ];
+        };
+
+        type Flag = 'read' | 'starred' | 'archived';
+        /**
+         * The statements that set `flag` to `desired` on the visible entries
+         * among `ids`: the chart activity, counted before the change, then
+         * the change.
+         */
+        const changeStatements = (
+            userId: number,
+            now: number,
+            ids: readonly number[],
+            flag: Flag,
+            desired: boolean,
+        ): BatchItem<'sqlite'>[] => {
+            switch (flag) {
+                case 'read':
+                    return [
+                        entryActivity(
+                            userId,
+                            now,
+                            ids,
+                            desired ? 'markedRead' : 'markedUnread',
+                            sql`${effectiveRead()} <> ${desired ? 1 : 0}`,
+                        ),
+                        ...setReadStatements(db, {
+                            userId,
+                            entryIds: ids,
+                            read: desired,
+                            now,
+                        }),
+                    ];
+                case 'starred':
+                    return [
+                        entryActivity(
+                            userId,
+                            now,
+                            ids,
+                            desired ? 'saved' : 'unsaved',
+                            desired
+                                ? isNull(ei.starredAt)
+                                : isNotNull(ei.starredAt),
+                        ),
+                        ...timestampStatements(
+                            userId,
+                            now,
+                            ids,
+                            'starredAt',
+                            desired,
+                        ),
+                    ];
+                case 'archived':
+                    return timestampStatements(
+                        userId,
+                        now,
+                        ids,
+                        'archivedAt',
+                        desired,
+                    );
+            }
+        };
+
+        const setOne =
+            (flag: Flag) =>
+            (userId: number, entryId: number, desired: boolean) =>
+                Effect.gen(function* () {
+                    const now = yield* Clock.currentTimeMillis;
+                    const [row] = yield* batchThen(
+                        changeStatements(userId, now, [entryId], flag, desired),
+                        listInteractions(userId, [entryId]),
+                    );
+                    if (row === undefined) return yield* new NotFound();
+                    return row;
+                });
+
+        /**
+         * Sets `flag` on the visible entries among `entryIds`, one D1 batch
+         * per chunk of IDs. Returns how many entries were visible.
+         */
+        const setMany =
+            (flag: Flag) =>
+            (userId: number, entryIds: readonly number[], desired: boolean) =>
+                Effect.gen(function* () {
+                    const now = yield* Clock.currentTimeMillis;
+                    let found = 0;
+                    for (const ids of chunks(
+                        [...new Set(entryIds)],
+                        BULK_ENTRIES_PER_BATCH,
+                    )) {
+                        const [row] = yield* batchThen(
+                            changeStatements(userId, now, ids, flag, desired),
+                            db
+                                .select({ total: count() })
+                                .from(e)
+                                .innerJoin(fs, visible(userId))
+                                .leftJoin(ei, ownInteraction)
+                                .where(
+                                    and(
+                                        inIds(e.id, ids),
+                                        isNull(ei.filteredAt),
+                                    ),
+                                ),
+                        );
+                        found += row?.total ?? 0;
+                    }
+                    return found;
+                });
+
+        /**
+         * Marks every entry of the scope's subscriptions as read in one
+         * batch, and returns each subscription's new watermark.
+         */
+        const advanceReadThroughScope = Effect.fn(
+            'reader.subscriptions.readThrough',
+        )(function* (userId: number, scope: ReaderEntryScope) {
+            const now = yield* Clock.currentTimeMillis;
+            const subscriptions = subscriptionScopeWhere(scope, userId);
+            const counts = subscriptionCounts(db, subscriptions);
+            return yield* batchThen(
+                [
+                    // Every unread entry is about to be marked read.
+                    addActivity(
+                        db
+                            .select(
+                                activityRow(
+                                    userId,
+                                    now,
+                                    counts.feedId,
+                                    'markedRead',
+                                    counts.unreadCount,
+                                ),
+                            )
+                            .from(counts)
+                            .where(gt(counts.unreadCount, 0)),
+                    ),
+                    ...readThroughStatements(db, {
+                        userId,
+                        subscriptions,
+                        now,
+                    }),
+                ],
+                db
+                    .select({
+                        feedId: fs.feedId,
+                        readThroughEntryId: fs.readThroughEntryId,
+                    })
+                    .from(fs)
+                    .where(subscriptions)
+                    .orderBy(fs.feedId),
+            );
+        });
 
         return {
             listCategories: Effect.fn('reader.categories.list')(function* (
@@ -534,11 +791,8 @@ const make = ({ proxyImages }: ReaderOptions) =>
                             .from(fs)
                             .innerJoin(f, eq(f.id, fs.feedId))
                             .leftJoin(
-                                ci,
-                                and(
-                                    eq(ci.userId, fs.userId),
-                                    eq(ci.feedId, fs.feedId),
-                                ),
+                                countedInteractions.table,
+                                countedInteractions.on,
                             )
                             .where(eq(fs.userId, userId))
                             .groupBy(fs.userId, fs.feedId)
@@ -746,70 +1000,23 @@ const make = ({ proxyImages }: ReaderOptions) =>
                 });
             }),
 
-            setRead: (userId: number, entryId: number, desired: boolean) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.setRead(userId, entryId, desired, now),
-                    ),
-                ),
-            setStarred: (userId: number, entryId: number, desired: boolean) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.setStarred(userId, entryId, desired, now),
-                    ),
-                ),
-            setArchived: (userId: number, entryId: number, desired: boolean) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.setArchived(userId, entryId, desired, now),
-                    ),
-                ),
-            setReadMany: (
-                userId: number,
-                entryIds: readonly number[],
-                desired: boolean,
-            ) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.setReadMany(userId, entryIds, desired, now),
-                    ),
-                ),
-            setStarredMany: (
-                userId: number,
-                entryIds: readonly number[],
-                desired: boolean,
-            ) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.setStarredMany(userId, entryIds, desired, now),
-                    ),
-                ),
-            setArchivedMany: (
-                userId: number,
-                entryIds: readonly number[],
-                desired: boolean,
-            ) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.setArchivedMany(userId, entryIds, desired, now),
-                    ),
-                ),
-            advanceReadThrough: (userId: number, feedId: number) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.advanceReadThrough(userId, feedId, now),
-                    ),
-                ),
-            /** Marks a category, or the whole library, as read in one batch. */
-            advanceReadThroughScope: (
-                userId: number,
-                scope: ReaderEntryScope,
-            ) =>
-                Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) =>
-                        legacy.advanceReadThroughScope(userId, scope, now),
-                    ),
-                ),
+            setRead: setOne('read'),
+            setStarred: setOne('starred'),
+            setArchived: setOne('archived'),
+            setReadMany: setMany('read'),
+            setStarredMany: setMany('starred'),
+            setArchivedMany: setMany('archived'),
+            advanceReadThrough: Effect.fn('reader.subscription.readThrough')(
+                function* (userId: number, feedId: number) {
+                    const [row] = yield* advanceReadThroughScope(userId, {
+                        type: 'feed',
+                        id: feedId,
+                    });
+                    if (row === undefined) return yield* new NotFound();
+                    return row;
+                },
+            ),
+            advanceReadThroughScope,
 
             /**
              * Applies read, star, and archive changes to many entries with a
@@ -825,30 +1032,11 @@ const make = ({ proxyImages }: ReaderOptions) =>
                     readonly archived?: boolean;
                 },
             ) {
-                const now = yield* Clock.currentTimeMillis;
-                if (changes.read !== undefined) {
-                    yield* legacy.setReadMany(
-                        userId,
-                        entryIds,
-                        changes.read,
-                        now,
-                    );
-                }
-                if (changes.starred !== undefined) {
-                    yield* legacy.setStarredMany(
-                        userId,
-                        entryIds,
-                        changes.starred,
-                        now,
-                    );
-                }
-                if (changes.archived !== undefined) {
-                    yield* legacy.setArchivedMany(
-                        userId,
-                        entryIds,
-                        changes.archived,
-                        now,
-                    );
+                for (const flag of ['read', 'starred', 'archived'] as const) {
+                    const desired = changes[flag];
+                    if (desired !== undefined) {
+                        yield* setMany(flag)(userId, entryIds, desired);
+                    }
                 }
                 const unique = [...new Set(entryIds)];
                 const found = new Map(
