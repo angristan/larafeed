@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Effect, Layer } from 'effect';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -6,8 +6,14 @@ import type { AuthConfig } from '../auth/config';
 import type { AuthRuntime } from '../auth/routes';
 import type { AuthenticatedSession, AuthService } from '../auth/service';
 import type { FullContentRepository, FullContentStore } from '../fullcontent';
-import type { ImageRepository } from './repository';
-import { type ImageRuntime, registerImageRoutes } from './routes';
+import { Auth } from '../http/route';
+import { ImageSources } from './repository';
+import {
+    ArticleFullContent,
+    ImageProxy,
+    ImageRateLimiter,
+    registerImageRoutes,
+} from './routes';
 import { type ImageService, makeImageService } from './service';
 
 const config = {
@@ -31,10 +37,32 @@ const auth = {
     } as unknown as AuthService,
 } as AuthRuntime;
 
+/** The services a route test provides, in one object. */
+interface ImageRuntime {
+    readonly auth: AuthRuntime;
+    readonly repository: ImageSources['Service'];
+    readonly service: ImageProxy['Service'];
+    readonly rateLimit: (key: string) => Promise<{ readonly success: boolean }>;
+    readonly fullContent?: ArticleFullContent['Service'];
+}
+
+const servicesOf = (runtime: ImageRuntime) =>
+    Layer.mergeAll(
+        Layer.succeed(Auth, runtime.auth),
+        Layer.succeed(ImageSources, runtime.repository),
+        Layer.succeed(ImageProxy, runtime.service),
+        Layer.succeed(ImageRateLimiter, {
+            limit: ({ key }: RateLimitOptions) => runtime.rateLimit(key),
+        }),
+        runtime.fullContent === undefined
+            ? Layer.empty
+            : Layer.succeed(ArticleFullContent, runtime.fullContent),
+    );
+
 const app = (runtime: ImageRuntime) => {
     const hono = new Hono<{ Bindings: Env }>();
     registerImageRoutes(hono, {
-        runtimeFactory: () => Effect.succeed(runtime),
+        services: () => servicesOf(runtime),
     });
     return hono;
 };
@@ -66,7 +94,7 @@ describe('article image route', () => {
             repository: {
                 findOwnedFeedSource: () => Effect.succeed(null),
                 findOwnedArticleSource,
-            } as ImageRepository,
+            } as ImageSources['Service'],
             service: {
                 transformFeedImage: vi.fn(),
                 transformArticleImage,
@@ -100,7 +128,7 @@ describe('article image route', () => {
             repository: {
                 findOwnedFeedSource: () => Effect.succeed(null),
                 findOwnedArticleSource: () => Effect.succeed(null),
-            } as ImageRepository,
+            } as ImageSources['Service'],
             service: {
                 transformFeedImage: vi.fn(),
                 transformArticleImage,
@@ -174,7 +202,7 @@ describe('article image rate limiting', () => {
                     contentHtml: '<img src="https://cdn.example.test/one.png">',
                     entryUrl: 'https://publisher.example.test/posts/one',
                 }),
-        } as ImageRepository,
+        } as ImageSources['Service'],
         service,
         rateLimit,
         fullContent: {

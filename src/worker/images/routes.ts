@@ -1,8 +1,7 @@
-import { Effect } from 'effect';
-import type { Hono } from 'hono';
+import { Context, Effect, Layer, Option } from 'effect';
+import type { Hono, Context as HonoContext } from 'hono';
 import { getCookie } from 'hono/cookie';
 
-import { type AuthRuntime, makeDefaultAuthRuntime } from '../auth/routes';
 import type { AuthenticatedSession } from '../auth/service';
 import {
     type FullContentRepository,
@@ -10,23 +9,15 @@ import {
     makeFullContentRepository,
     makeKvFullContentStore,
 } from '../fullcontent';
-import {
-    isCancellationError,
-    reportUnexpectedHttpError,
-} from '../http/failures';
+import { reportUnexpectedHttpError } from '../http/failures';
+import { Auth, requestLayer, runRequest, servicesPerEnv } from '../http/route';
 import { makeD1 } from '../infrastructure/d1';
 import { findArticleImageSource, MAX_ARTICLE_IMAGES } from './article';
-import {
-    type ArticleImageSource,
-    type FeedImageSource,
-    type ImageRepository,
-    makeImageRepository,
-} from './repository';
+import { ImageSources } from './repository';
 import {
     type FeedImagePreset,
     type ImageFetchAdmission,
     ImageFetchNotAdmitted,
-    type ImageService,
     makeImageService,
 } from './service';
 
@@ -45,78 +36,78 @@ const PLACEHOLDER_BYTES = Uint8Array.from(
     (character) => character.charCodeAt(0),
 );
 
-interface ImageBindingEnv {
-    readonly IMAGES: ImagesBinding;
-}
-
-export interface ImageRuntime {
-    readonly auth: AuthRuntime;
-    readonly repository: ImageRepository;
-    readonly service: ImageService;
-    readonly rateLimit: (key: string) => Promise<{ readonly success: boolean }>;
-    readonly fullContent?: {
-        readonly repository: FullContentRepository;
-        readonly store: FullContentStore;
-    };
-}
-
-export type ImageRuntimeFactory = (
-    env: Env,
-) => Effect.Effect<ImageRuntime, unknown>;
-
-export interface ImageRouteDependencies {
-    readonly runtimeFactory?: ImageRuntimeFactory;
-}
-
 export const imagesEnabled = (env: Pick<Env, 'IMAGES_ENABLED'>): boolean =>
     env.IMAGES_ENABLED === 'true';
 
 export const imageRateLimitKey = (userId: number): string => `image:${userId}`;
 
-export const defaultImageRuntimeFactory: ImageRuntimeFactory = (env) => {
-    const d1 = makeD1(env.DB);
-    return makeDefaultAuthRuntime(env, d1).pipe(
-        Effect.flatMap((auth) =>
-            Effect.try({
-                try: () => {
-                    if (!imagesEnabled(env)) {
-                        throw new Error('Images are disabled');
-                    }
-                    const images = (env as Env & ImageBindingEnv).IMAGES;
-                    if (images === undefined) {
-                        throw new Error('IMAGES binding is unavailable');
-                    }
-                    return {
-                        auth,
-                        repository: makeImageRepository(d1),
-                        ...(env.FULL_CONTENT_KV === undefined
-                            ? {}
-                            : {
-                                  fullContent: {
-                                      repository: makeFullContentRepository(d1),
-                                      store: makeKvFullContentStore(
-                                          env.FULL_CONTENT_KV,
-                                      ),
-                                  },
-                              }),
-                        service: makeImageService({
-                            images,
-                            cache: (
-                                caches as CacheStorage & {
-                                    readonly default: Cache;
-                                }
-                            ).default,
-                            cacheOrigin: auth.config.origin,
-                        }),
-                        rateLimit: (key: string) =>
-                            env.IMAGE_RATE_LIMITER.limit({ key }),
-                    };
-                },
-                catch: (cause) => cause,
+/** Fetches, transforms and caches images. */
+export class ImageProxy extends Context.Service<
+    ImageProxy,
+    ReturnType<typeof makeImageService>
+>()('larafeed/ImageProxy') {
+    static readonly layer = (env: Env) =>
+        Layer.effect(
+            ImageProxy,
+            Effect.gen(function* () {
+                if (!imagesEnabled(env))
+                    return yield* Effect.fail(new Error('Images are disabled'));
+                const images = env.IMAGES as ImagesBinding | undefined;
+                if (images === undefined)
+                    return yield* Effect.fail(
+                        new Error('IMAGES binding is unavailable'),
+                    );
+                const auth = yield* Auth;
+                return makeImageService({
+                    images,
+                    cache: (
+                        caches as CacheStorage & { readonly default: Cache }
+                    ).default,
+                    cacheOrigin: auth.config.origin,
+                });
             }),
-        ),
-    );
+        );
+}
+
+/** Limits the image fetches of each user. */
+export class ImageRateLimiter extends Context.Service<
+    ImageRateLimiter,
+    Pick<RateLimit, 'limit'>
+>()('larafeed/ImageRateLimiter') {}
+
+/** Stored full content; present only when its KV namespace is bound. */
+export class ArticleFullContent extends Context.Service<
+    ArticleFullContent,
+    {
+        readonly repository: FullContentRepository;
+        readonly store: FullContentStore;
+    }
+>()('larafeed/ArticleFullContent') {}
+
+const imageServices = (env: Env) => {
+    const kv = env.FULL_CONTENT_KV as KVNamespace | undefined;
+    return Layer.mergeAll(
+        ImageSources.layer,
+        ImageProxy.layer(env),
+        Layer.succeed(ImageRateLimiter, env.IMAGE_RATE_LIMITER),
+        kv === undefined
+            ? Layer.empty
+            : Layer.sync(ArticleFullContent, () => ({
+                  repository: makeFullContentRepository(makeD1(env.DB)),
+                  store: makeKvFullContentStore(kv),
+              })),
+    ).pipe(Layer.provideMerge(requestLayer(env)));
 };
+
+type ImageRouteServices = ImageSources | ImageProxy | ImageRateLimiter | Auth;
+
+export interface ImageRouteDependencies {
+    /**
+     * Replaces the services built from `env`. The full-content route also
+     * reads ArticleFullContent when the layer provides it.
+     */
+    readonly services?: (env: Env) => Layer.Layer<ImageRouteServices, unknown>;
+}
 
 const placeholderResponse = (): Response =>
     new Response(PLACEHOLDER_BYTES, {
@@ -144,30 +135,14 @@ const jsonError = (status: number, code: string, message: string): Response =>
         },
     });
 
-const taggedError = (error: unknown): string | undefined => {
-    if (typeof error !== 'object' || error === null) return undefined;
-    const tag = Reflect.get(error, '_tag');
-    return typeof tag === 'string' ? tag : undefined;
-};
+const notFound = () => jsonError(404, 'not_found', 'Not found');
 
-const runtimeErrorResponse = (error: unknown): Response => {
-    if (taggedError(error) === 'Unauthenticated') {
-        return jsonError(401, 'unauthenticated', 'Authentication required');
-    }
-    if (!isCancellationError(error)) reportUnexpectedHttpError(error);
-    return jsonError(503, 'service_unavailable', 'Service unavailable');
-};
-
-// Routes resolve the source URL from an owned feed or entry before calling the
-// service, so a cache hit never serves an image the user cannot see. The
-// service spends a token only on a cache miss, before it fetches the source.
-const fetchAdmission =
-    (
-        runtime: ImageRuntime,
-        session: AuthenticatedSession,
-    ): ImageFetchAdmission =>
-    async () =>
-        (await runtime.rateLimit(imageRateLimitKey(session.user.id))).success;
+const errorResponse = (error: unknown): Response =>
+    typeof error === 'object' &&
+    error !== null &&
+    Reflect.get(error, '_tag') === 'Unauthenticated'
+        ? jsonError(401, 'unauthenticated', 'Authentication required')
+        : jsonError(503, 'service_unavailable', 'Service unavailable');
 
 const notAdmittedResponse = (error: ImageFetchNotAdmitted): Response => {
     if (error.reason === 'rate_limited') {
@@ -182,7 +157,6 @@ const parsePositiveId = (value: string, maximum = Number.MAX_SAFE_INTEGER) => {
     const id = Number(value);
     return Number.isSafeInteger(id) && id <= maximum ? id : null;
 };
-const parseFeedId = (value: string): number | null => parsePositiveId(value);
 
 const parsePreset = (value: string): FeedImagePreset | null =>
     value === 'small' || value === 'medium' ? value : null;
@@ -214,154 +188,49 @@ const transformedResponse = (
     });
 };
 
-export const registerImageRoutes = (
-    app: Hono<{ Bindings: Env }>,
-    dependencies: ImageRouteDependencies = {},
-): Hono<{ Bindings: Env }> => {
-    const runtimeFactory =
-        dependencies.runtimeFactory ?? defaultImageRuntimeFactory;
-
-    app.get('/api/images/feeds/:feedId/:preset', async (context) => {
-        const feedId = parseFeedId(context.req.param('feedId'));
-        const preset = parsePreset(context.req.param('preset'));
-        if (
-            feedId === null ||
-            preset === null ||
-            new URL(context.req.url).search !== ''
-        ) {
-            return jsonError(404, 'not_found', 'Not found');
-        }
-
-        let runtime: ImageRuntime;
-        try {
-            runtime = await Effect.runPromise(runtimeFactory(context.env), {
-                signal: context.req.raw.signal,
-            });
-        } catch (error) {
-            return runtimeErrorResponse(error);
-        }
-
-        let session: AuthenticatedSession;
-        try {
-            session = await Effect.runPromise(
-                runtime.auth.service.authenticateSession(
-                    getCookie(context, runtime.auth.config.sessionCookie.name),
-                ),
-                { signal: context.req.raw.signal },
-            );
-        } catch (error) {
-            return runtimeErrorResponse(error);
-        }
-
-        let source: FeedImageSource | null;
-        try {
-            source = await Effect.runPromise(
-                runtime.repository.findOwnedFeedSource(session.user.id, feedId),
-                { signal: context.req.raw.signal },
-            );
-        } catch (error) {
-            return runtimeErrorResponse(error);
-        }
-        if (source === null) {
-            return jsonError(404, 'not_found', 'Not found');
-        }
-        if (source.faviconUrl === null) return unavailableFeedImageResponse();
-
-        try {
-            return transformedResponse(
-                await runtime.service.transformFeedImage({
-                    sourceUrl: source.faviconUrl,
-                    preset,
-                    accept: context.req.header('Accept') ?? null,
-                    admitFetch: fetchAdmission(runtime, session),
-                }),
-                { unavailable: unavailableFeedImageResponse },
-            );
-        } catch (error) {
-            return error instanceof ImageFetchNotAdmitted
-                ? notAdmittedResponse(error)
-                : unavailableFeedImageResponse();
-        }
+const authenticate = (context: HonoContext<{ Bindings: Env }>) =>
+    Effect.gen(function* () {
+        const auth = yield* Auth;
+        return yield* auth.service.authenticateSession(
+            getCookie(context, auth.config.sessionCookie.name),
+        );
     });
 
-    app.get(
-        '/api/images/entries/:entryId/full/:imageIndex',
-        async (context) => {
-            const entryId = parsePositiveId(context.req.param('entryId'));
-            const imageIndex = parsePositiveId(
-                context.req.param('imageIndex'),
-                MAX_ARTICLE_IMAGES,
-            );
-            if (
-                entryId === null ||
-                imageIndex === null ||
-                new URL(context.req.url).search !== ''
-            ) {
-                return jsonError(404, 'not_found', 'Not found');
-            }
+// Routes resolve the source URL from an owned feed or entry before calling the
+// service, so a cache hit never serves an image the user cannot see. The
+// service spends a token only on a cache miss, before it fetches the source.
+const fetchAdmission = (session: AuthenticatedSession) =>
+    Effect.gen(function* () {
+        const limiter = yield* ImageRateLimiter;
+        const key = imageRateLimitKey(session.user.id);
+        const admit: ImageFetchAdmission = async () =>
+            (await limiter.limit({ key })).success;
+        return admit;
+    });
 
-            let runtime: ImageRuntime;
+/** The article's indexed image, or the placeholder when it has none. */
+const articleImage = (
+    context: HonoContext<{ Bindings: Env }>,
+    session: AuthenticatedSession,
+    article: { readonly html: string; readonly baseUrl: string | null },
+    imageIndex: number,
+) =>
+    Effect.gen(function* () {
+        const proxy = yield* ImageProxy;
+        const admitFetch = yield* fetchAdmission(session);
+        return yield* Effect.promise(async () => {
             try {
-                runtime = await Effect.runPromise(runtimeFactory(context.env), {
-                    signal: context.req.raw.signal,
-                });
-            } catch (error) {
-                return runtimeErrorResponse(error);
-            }
-            const fullContent = runtime.fullContent;
-            if (fullContent === undefined) {
-                return jsonError(404, 'not_found', 'Not found');
-            }
-
-            let session: AuthenticatedSession;
-            try {
-                session = await Effect.runPromise(
-                    runtime.auth.service.authenticateSession(
-                        getCookie(
-                            context,
-                            runtime.auth.config.sessionCookie.name,
-                        ),
-                    ),
-                    { signal: context.req.raw.signal },
-                );
-            } catch (error) {
-                return runtimeErrorResponse(error);
-            }
-
-            try {
-                await Effect.runPromise(
-                    fullContent.repository.findOwnedEntry(
-                        session.user.id,
-                        entryId,
-                    ),
-                    { signal: context.req.raw.signal },
-                );
-            } catch (error) {
-                if (taggedError(error) === 'FullContentNotFound') {
-                    return jsonError(404, 'not_found', 'Not found');
-                }
-                return runtimeErrorResponse(error);
-            }
-
-            try {
-                const record = await Effect.runPromise(
-                    fullContent.store.load(entryId),
-                    { signal: context.req.raw.signal },
-                );
-                if (record === null) return placeholderResponse();
-
                 const sourceUrl = await findArticleImageSource(
-                    record.html,
-                    record.sourceUrl,
+                    article.html,
+                    article.baseUrl,
                     imageIndex,
                 );
                 if (sourceUrl === null) return placeholderResponse();
-
                 return transformedResponse(
-                    await runtime.service.transformArticleImage({
+                    await proxy.transformArticleImage({
                         sourceUrl,
                         accept: context.req.header('Accept') ?? null,
-                        admitFetch: fetchAdmission(runtime, session),
+                        admitFetch,
                     }),
                     { cacheControl: ARTICLE_IMAGE_CACHE_CONTROL },
                 );
@@ -370,81 +239,146 @@ export const registerImageRoutes = (
                     ? notAdmittedResponse(error)
                     : placeholderResponse();
             }
-        },
-    );
+        });
+    });
 
-    app.get('/api/images/entries/:entryId/:imageIndex', async (context) => {
-        const entryId = parsePositiveId(context.req.param('entryId'));
-        const imageIndex = parsePositiveId(
-            context.req.param('imageIndex'),
-            MAX_ARTICLE_IMAGES,
+const articleIds = (context: HonoContext<{ Bindings: Env }>) => {
+    const entryId = parsePositiveId(context.req.param('entryId') ?? '');
+    const imageIndex = parsePositiveId(
+        context.req.param('imageIndex') ?? '',
+        MAX_ARTICLE_IMAGES,
+    );
+    return entryId === null ||
+        imageIndex === null ||
+        new URL(context.req.url).search !== ''
+        ? null
+        : { entryId, imageIndex };
+};
+
+export const registerImageRoutes = (
+    app: Hono<{ Bindings: Env }>,
+    dependencies: ImageRouteDependencies = {},
+): Hono<{ Bindings: Env }> => {
+    const services: (env: Env) => Layer.Layer<ImageRouteServices, unknown> =
+        dependencies.services ?? imageServices;
+    const provideServices = servicesPerEnv(services);
+    const run = (
+        context: HonoContext<{ Bindings: Env }>,
+        program: Effect.Effect<Response, unknown, ImageRouteServices>,
+    ) =>
+        runRequest(
+            context.req.raw,
+            program.pipe(provideServices(context.env)),
+            errorResponse,
         );
+
+    app.get('/api/images/feeds/:feedId/:preset', (context) => {
+        const feedId = parsePositiveId(context.req.param('feedId'));
+        const preset = parsePreset(context.req.param('preset'));
         if (
-            entryId === null ||
-            imageIndex === null ||
+            feedId === null ||
+            preset === null ||
             new URL(context.req.url).search !== ''
         ) {
-            return jsonError(404, 'not_found', 'Not found');
+            return notFound();
         }
 
-        let runtime: ImageRuntime;
-        try {
-            runtime = await Effect.runPromise(runtimeFactory(context.env), {
-                signal: context.req.raw.signal,
-            });
-        } catch (error) {
-            return runtimeErrorResponse(error);
-        }
-
-        let session: AuthenticatedSession;
-        try {
-            session = await Effect.runPromise(
-                runtime.auth.service.authenticateSession(
-                    getCookie(context, runtime.auth.config.sessionCookie.name),
-                ),
-                { signal: context.req.raw.signal },
-            );
-        } catch (error) {
-            return runtimeErrorResponse(error);
-        }
-
-        let article: ArticleImageSource | null;
-        try {
-            article = await Effect.runPromise(
-                runtime.repository.findOwnedArticleSource(
+        return run(
+            context,
+            Effect.gen(function* () {
+                const session = yield* authenticate(context);
+                const sources = yield* ImageSources;
+                const source = yield* sources.findOwnedFeedSource(
                     session.user.id,
-                    entryId,
-                ),
-                { signal: context.req.raw.signal },
-            );
-        } catch (error) {
-            return runtimeErrorResponse(error);
-        }
-        if (article === null) {
-            return jsonError(404, 'not_found', 'Not found');
-        }
+                    feedId,
+                );
+                if (source === null) return notFound();
+                const sourceUrl = source.faviconUrl;
+                if (sourceUrl === null) return unavailableFeedImageResponse();
 
-        try {
-            const sourceUrl = await findArticleImageSource(
-                article.contentHtml,
-                article.entryUrl,
-                imageIndex,
-            );
-            if (sourceUrl === null) return placeholderResponse();
+                const proxy = yield* ImageProxy;
+                const admitFetch = yield* fetchAdmission(session);
+                return yield* Effect.promise(async () => {
+                    try {
+                        return transformedResponse(
+                            await proxy.transformFeedImage({
+                                sourceUrl,
+                                preset,
+                                accept: context.req.header('Accept') ?? null,
+                                admitFetch,
+                            }),
+                            { unavailable: unavailableFeedImageResponse },
+                        );
+                    } catch (error) {
+                        return error instanceof ImageFetchNotAdmitted
+                            ? notAdmittedResponse(error)
+                            : unavailableFeedImageResponse();
+                    }
+                });
+            }),
+        );
+    });
 
-            return transformedResponse(
-                await runtime.service.transformArticleImage({
-                    sourceUrl,
-                    accept: context.req.header('Accept') ?? null,
-                    admitFetch: fetchAdmission(runtime, session),
-                }),
-                { cacheControl: ARTICLE_IMAGE_CACHE_CONTROL },
-            );
-        } catch (error) {
-            return error instanceof ImageFetchNotAdmitted
-                ? notAdmittedResponse(error)
-                : placeholderResponse();
-        }
+    app.get('/api/images/entries/:entryId/full/:imageIndex', (context) => {
+        const ids = articleIds(context);
+        if (ids === null) return notFound();
+
+        return run(
+            context,
+            Effect.gen(function* () {
+                const fullContent =
+                    yield* Effect.serviceOption(ArticleFullContent);
+                if (Option.isNone(fullContent)) return notFound();
+                const { repository, store } = fullContent.value;
+
+                const session = yield* authenticate(context);
+                const owned = yield* repository
+                    .findOwnedEntry(session.user.id, ids.entryId)
+                    .pipe(
+                        Effect.as(true),
+                        Effect.catchTag('FullContentNotFound', () =>
+                            Effect.succeed(false),
+                        ),
+                    );
+                if (!owned) return notFound();
+
+                // A missing or unreadable record shows the placeholder.
+                const record = yield* store
+                    .load(ids.entryId)
+                    .pipe(Effect.orElseSucceed(() => null));
+                if (record === null) return placeholderResponse();
+                return yield* articleImage(
+                    context,
+                    session,
+                    { html: record.html, baseUrl: record.sourceUrl },
+                    ids.imageIndex,
+                );
+            }),
+        );
+    });
+
+    app.get('/api/images/entries/:entryId/:imageIndex', (context) => {
+        const ids = articleIds(context);
+        if (ids === null) return notFound();
+
+        return run(
+            context,
+            Effect.gen(function* () {
+                const session = yield* authenticate(context);
+                const sources = yield* ImageSources;
+                const article = yield* sources.findOwnedArticleSource(
+                    session.user.id,
+                    ids.entryId,
+                );
+                if (article === null) return notFound();
+                return yield* articleImage(
+                    context,
+                    session,
+                    { html: article.contentHtml, baseUrl: article.entryUrl },
+                    ids.imageIndex,
+                );
+            }),
+        );
     });
 
     return app;

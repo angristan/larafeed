@@ -2,11 +2,14 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
+import { Database } from '../db/database';
 import { makeD1 } from '../infrastructure/d1';
-import { makeImageRepository } from './repository';
+import { ImageSources } from './repository';
 
 const d1 = makeD1(env.DB);
-const repository = makeImageRepository(d1);
+const repository = await Effect.runPromise(
+    ImageSources.make.pipe(Effect.provide(Database.layer(env.DB))),
+);
 const now = 1_980_000_000_000;
 const bytes = (value: number) => new Uint8Array(32).fill(value % 251 || 1);
 

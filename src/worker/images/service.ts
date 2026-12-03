@@ -1,5 +1,6 @@
 import { validateFeedUrl } from '../feeds/policy';
 import { LARAFEED_USER_AGENT } from '../http/user-agent';
+import { declaresAtMost, mediaType, readAtMost } from './bytes';
 
 export const IMAGE_FETCH_TIMEOUT_MS = 5_000;
 export const MAX_IMAGE_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -122,9 +123,7 @@ const imageMime = (
         readonly allowGeneric?: boolean;
     } = {},
 ): string | null => {
-    const value = response.headers.get('content-type');
-    if (value === null) return null;
-    const mime = value.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+    const mime = mediaType(response);
     if (options.allowGeneric === true && mime === 'application/octet-stream')
         return mime;
     return ALLOWED_IMAGE_MIME.test(mime) &&
@@ -133,56 +132,21 @@ const imageMime = (
         : null;
 };
 
-const boundedImageBody = async (response: Response): Promise<Uint8Array> => {
-    const contentLength = response.headers.get('content-length');
-    if (contentLength !== null) {
-        const normalized = contentLength.trim();
-        if (!/^\d+$/u.test(normalized)) {
-            await response.body?.cancel();
-            throw unavailable();
-        }
-        const length = Number(normalized);
-        if (
-            !Number.isSafeInteger(length) ||
-            length > MAX_IMAGE_RESPONSE_BYTES
-        ) {
-            await response.body?.cancel();
-            throw unavailable();
-        }
+const boundedImageBody = async (
+    response: Response,
+): Promise<Uint8Array<ArrayBuffer>> => {
+    if (!declaresAtMost(response, MAX_IMAGE_RESPONSE_BYTES)) {
+        await response.body?.cancel();
+        throw unavailable();
     }
-
     if (response.body === null) throw unavailable();
-
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            total += value.byteLength;
-            if (total > MAX_IMAGE_RESPONSE_BYTES) {
-                await reader.cancel();
-                throw unavailable();
-            }
-            chunks.push(value);
-        }
-    } finally {
-        reader.releaseLock();
-    }
-
-    if (total === 0) throw unavailable();
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
+    const bytes = await readAtMost(response.body, MAX_IMAGE_RESPONSE_BYTES);
+    if (bytes === null || bytes.byteLength === 0) throw unavailable();
     return bytes;
 };
 
 export interface FetchedImageResource {
-    readonly bytes: Uint8Array;
+    readonly bytes: Uint8Array<ArrayBuffer>;
     readonly mime: string;
 }
 
@@ -267,7 +231,7 @@ export const fetchImageResource = async (
 export const fetchImageBytes = async (
     sourceUrl: string,
     fetchImplementation: typeof globalThis.fetch,
-): Promise<Uint8Array> =>
+): Promise<Uint8Array<ArrayBuffer>> =>
     (await fetchImageResource(sourceUrl, fetchImplementation)).bytes;
 
 const hexDigest = (bytes: ArrayBuffer): string =>
@@ -383,9 +347,7 @@ const transformImage = async (
             sourceUrl,
             dependencies.fetch ?? globalThis.fetch.bind(globalThis),
         );
-        const sourceBuffer = new ArrayBuffer(source.byteLength);
-        new Uint8Array(sourceBuffer).set(source);
-        const sourceStream = new Response(sourceBuffer).body;
+        const sourceStream = new Response(source).body;
         if (sourceStream === null) throw unavailable();
 
         const output = await dependencies.images

@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Effect, Layer } from 'effect';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -6,9 +6,12 @@ import type { AuthConfig } from '../auth/config';
 import { Unauthenticated } from '../auth/errors';
 import type { AuthRuntime } from '../auth/routes';
 import type { AuthenticatedSession, AuthService } from '../auth/service';
-import type { ImageRepository } from './repository';
+import { Auth } from '../http/route';
+import { ImageSources } from './repository';
 import {
-    type ImageRuntime,
+    ArticleFullContent,
+    ImageProxy,
+    ImageRateLimiter,
     imagesEnabled,
     registerImageRoutes,
 } from './routes';
@@ -59,10 +62,32 @@ const makeAuth = (
     service: { authenticateSession } as AuthService,
 });
 
+/** The services a route test provides, in one object. */
+interface ImageRuntime {
+    readonly auth: AuthRuntime;
+    readonly repository: ImageSources['Service'];
+    readonly service: ImageProxy['Service'];
+    readonly rateLimit: (key: string) => Promise<{ readonly success: boolean }>;
+    readonly fullContent?: ArticleFullContent['Service'];
+}
+
+const servicesOf = (runtime: ImageRuntime) =>
+    Layer.mergeAll(
+        Layer.succeed(Auth, runtime.auth),
+        Layer.succeed(ImageSources, runtime.repository),
+        Layer.succeed(ImageProxy, runtime.service),
+        Layer.succeed(ImageRateLimiter, {
+            limit: ({ key }: RateLimitOptions) => runtime.rateLimit(key),
+        }),
+        runtime.fullContent === undefined
+            ? Layer.empty
+            : Layer.succeed(ArticleFullContent, runtime.fullContent),
+    );
+
 const makeApp = (runtime: ImageRuntime) => {
     const app = new Hono<{ Bindings: Env }>();
     registerImageRoutes(app, {
-        runtimeFactory: () => Effect.succeed(runtime),
+        services: () => servicesOf(runtime),
     });
     return app;
 };
@@ -81,7 +106,7 @@ const makeRuntime = (overrides: Partial<ImageRuntime> = {}) =>
                         '<img src="https://images.example.test/article.png">',
                     entryUrl: 'https://publisher.example.test/article',
                 }),
-        } as ImageRepository,
+        } as ImageSources['Service'],
         service: {
             transformFeedImage: async () =>
                 new Response(new Uint8Array([1, 2, 3]).buffer, {

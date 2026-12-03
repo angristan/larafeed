@@ -1,117 +1,76 @@
-import { Effect, Schema } from 'effect';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { Context, Effect, Layer } from 'effect';
 
-import type { D1, D1OperationError } from '../infrastructure/d1';
+import { Database } from '../db/database';
+import {
+    entries,
+    entryContents,
+    entryInteractions,
+    feedSubscriptions,
+    feeds,
+} from '../db/schema';
 
-const FeedImageSourceRow = Schema.Struct({
-    favicon_url: Schema.NullOr(Schema.String),
-});
-const ArticleImageSourceRow = Schema.Struct({
-    content_html: Schema.String,
-    entry_url: Schema.NullOr(Schema.String),
-});
+const e = entries;
+const ei = entryInteractions;
+const fs = feedSubscriptions;
 
-export interface FeedImageSource {
-    readonly faviconUrl: string | null;
-}
+const make = Effect.gen(function* () {
+    const { db, query } = yield* Database;
 
-export interface ArticleImageSource {
-    readonly contentHtml: string;
-    readonly entryUrl: string | null;
-}
-
-export interface ImageRepository {
-    /** Returns null unless the user has an active subscription to the feed. */
-    readonly findOwnedFeedSource: (
-        userId: number,
-        feedId: number,
-    ) => Effect.Effect<FeedImageSource | null, ImageStorageError>;
-    /** Returns null unless the user owns the visible entry. */
-    readonly findOwnedArticleSource: (
-        userId: number,
-        entryId: number,
-    ) => Effect.Effect<ArticleImageSource | null, ImageStorageError>;
-}
-
-export class ImageStorageError extends Schema.TaggedError<ImageStorageError>()(
-    'ImageStorageError',
-    {
-        operation: Schema.String,
-        cause: Schema.Defect(),
-    },
-) {}
-
-const storageError = (operation: string, cause: D1OperationError | unknown) =>
-    new ImageStorageError({ operation, cause });
-
-export const makeImageRepository = (d1: D1): ImageRepository => ({
-    findOwnedFeedSource: (userId, feedId) =>
-        d1
-            .first({
-                sql: `SELECT f.favicon_url
-                    FROM feed_subscriptions fs
-                    JOIN feeds f ON f.id = fs.feed_id
-                    WHERE fs.user_id = ? AND fs.feed_id = ?
-                    LIMIT 1`,
-                bindings: [userId, feedId],
-            })
-            .pipe(
-                Effect.mapError((cause) =>
-                    storageError('findOwnedFeedSource', cause),
-                ),
-                Effect.flatMap((row) =>
-                    row === null
-                        ? Effect.succeed(null)
-                        : Schema.decodeUnknownEffect(FeedImageSourceRow)(
-                              row,
-                          ).pipe(
-                              Effect.map(
-                                  (decoded): FeedImageSource => ({
-                                      faviconUrl: decoded.favicon_url,
-                                  }),
-                              ),
-                              Effect.mapError((cause) =>
-                                  storageError('decodeOwnedFeedSource', cause),
-                              ),
-                          ),
-                ),
+    // Built once: every image request runs one of these lookups.
+    const feedSourceQuery = db
+        .select({ faviconUrl: feeds.faviconUrl })
+        .from(fs)
+        .innerJoin(feeds, eq(feeds.id, fs.feedId))
+        .where(
+            and(
+                eq(fs.userId, sql.placeholder('userId')),
+                eq(fs.feedId, sql.placeholder('feedId')),
             ),
-    findOwnedArticleSource: (userId, entryId) =>
-        d1
-            .first({
-                sql: `SELECT ec.content_html, e.url AS entry_url
-                    FROM entries e
-                    JOIN feed_subscriptions fs
-                      ON fs.feed_id = e.feed_id AND fs.user_id = ?
-                    JOIN entry_contents ec ON ec.entry_id = e.id
-                    LEFT JOIN entry_interactions ei
-                      ON ei.user_id = fs.user_id AND ei.entry_id = e.id
-                    WHERE e.id = ? AND ei.filtered_at IS NULL
-                    LIMIT 1`,
-                bindings: [userId, entryId],
-            })
-            .pipe(
-                Effect.mapError((cause) =>
-                    storageError('findOwnedArticleSource', cause),
-                ),
-                Effect.flatMap((row) =>
-                    row === null
-                        ? Effect.succeed(null)
-                        : Schema.decodeUnknownEffect(ArticleImageSourceRow)(
-                              row,
-                          ).pipe(
-                              Effect.map(
-                                  (decoded): ArticleImageSource => ({
-                                      contentHtml: decoded.content_html,
-                                      entryUrl: decoded.entry_url,
-                                  }),
-                              ),
-                              Effect.mapError((cause) =>
-                                  storageError(
-                                      'decodeOwnedArticleSource',
-                                      cause,
-                                  ),
-                              ),
-                          ),
-                ),
+        )
+        .limit(1)
+        .prepare();
+    const articleSourceQuery = db
+        .select({ contentHtml: entryContents.contentHtml, entryUrl: e.url })
+        .from(e)
+        .innerJoin(
+            fs,
+            and(
+                eq(fs.feedId, e.feedId),
+                eq(fs.userId, sql.placeholder('userId')),
             ),
+        )
+        .innerJoin(entryContents, eq(entryContents.entryId, e.id))
+        .leftJoin(ei, and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)))
+        .where(and(eq(e.id, sql.placeholder('entryId')), isNull(ei.filteredAt)))
+        .limit(1)
+        .prepare();
+
+    return {
+        /** The feed's favicon URL; null unless the user subscribes to it. */
+        findOwnedFeedSource: Effect.fn('images.findOwnedFeedSource')(function* (
+            userId: number,
+            feedId: number,
+        ) {
+            const row = yield* query(feedSourceQuery.get({ userId, feedId }));
+            return row ?? null;
+        }),
+        /** The entry's content; null unless the user can see the entry. */
+        findOwnedArticleSource: Effect.fn('images.findOwnedArticleSource')(
+            function* (userId: number, entryId: number) {
+                const row = yield* query(
+                    articleSourceQuery.get({ userId, entryId }),
+                );
+                return row ?? null;
+            },
+        ),
+    };
 });
+
+/** The image sources a user may load: owned feeds and visible entries. */
+export class ImageSources extends Context.Service<ImageSources>()(
+    'larafeed/ImageSources',
+    { make },
+) {
+    static readonly layer = Layer.effect(ImageSources, make);
+}
