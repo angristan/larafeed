@@ -248,6 +248,11 @@ async function readerLoader(args: LoaderFunctionArgs) {
     return null;
 }
 
+// Each page module is imported from one place, so its preload list is
+// emitted once even when several routes render it.
+const chartsPage = () => import('./pages/ChartsPage');
+const subscriptionsPage = () => import('./pages/SubscriptionsPage');
+
 const accessRegistrationRoute =
     (purpose: 'enrollment' | 'recovery') => async () => {
         const { AccessRegistrationPage } = await import(
@@ -266,10 +271,10 @@ export const router = createBrowserRouter([
             {
                 path: '/login',
                 loader: loginLoader,
-                lazy: async () => {
-                    const { LoginPage } = await import('./pages/LoginPage');
-                    return { Component: LoginPage };
-                },
+                lazy: () =>
+                    import('./pages/LoginPage').then((page) => ({
+                        Component: page.LoginPage,
+                    })),
             },
             {
                 path: '/auth/enroll',
@@ -289,128 +294,110 @@ export const router = createBrowserRouter([
                 path: '/feeds',
                 loader: readerLoader,
                 shouldRevalidate: revalidateOnPathChange,
-                lazy: async () => {
-                    const { ReaderPage } = await import('./pages/ReaderPage');
-                    return { Component: ReaderPage };
-                },
+                lazy: () =>
+                    import('./pages/ReaderPage').then((page) => ({
+                        Component: page.ReaderPage,
+                    })),
             },
             {
                 path: '/charts',
                 loader: chartsLoader,
                 shouldRevalidate: revalidateOnPathChange,
-                lazy: async () => {
-                    const { ChartsPage } = await import('./pages/ChartsPage');
-                    return { Component: ChartsPage };
-                },
+                lazy: () =>
+                    chartsPage().then((page) => ({
+                        Component: page.ChartsPage,
+                    })),
             },
             {
                 path: '/charts/reading',
                 loader: chartsLoader,
                 shouldRevalidate: revalidateOnPathChange,
-                lazy: async () => {
-                    const { ReadingChartsPage } = await import(
-                        './pages/ChartsPage'
-                    );
-                    return { Component: ReadingChartsPage };
-                },
+                lazy: () =>
+                    chartsPage().then((page) => ({
+                        Component: page.ReadingChartsPage,
+                    })),
             },
             {
                 path: '/charts/refresh',
                 loader: chartsLoader,
                 shouldRevalidate: revalidateOnPathChange,
-                lazy: async () => {
-                    const { RefreshChartsPage } = await import(
-                        './pages/ChartsPage'
-                    );
-                    return { Component: RefreshChartsPage };
-                },
+                lazy: () =>
+                    chartsPage().then((page) => ({
+                        Component: page.RefreshChartsPage,
+                    })),
             },
             {
                 path: '/charts/backlog',
                 loader: chartsLoader,
                 shouldRevalidate: revalidateOnPathChange,
-                lazy: async () => {
-                    const { BacklogChartsPage } = await import(
-                        './pages/ChartsPage'
-                    );
-                    return { Component: BacklogChartsPage };
-                },
+                lazy: () =>
+                    chartsPage().then((page) => ({
+                        Component: page.BacklogChartsPage,
+                    })),
             },
             {
                 path: '/settings/security',
                 loader: securityLoader,
-                lazy: async () => {
-                    const { SecurityPage } = await import(
-                        './pages/SecurityPage'
-                    );
-                    return { Component: SecurityPage };
-                },
+                lazy: () =>
+                    import('./pages/SecurityPage').then((page) => ({
+                        Component: page.SecurityPage,
+                    })),
             },
             {
                 path: '/admin/users',
                 loader: adminLoader,
-                lazy: async () => {
-                    const { AdminUsersPage } = await import(
-                        './pages/AdminUsersPage'
-                    );
-                    return { Component: AdminUsersPage };
-                },
+                lazy: () =>
+                    import('./pages/AdminUsersPage').then((page) => ({
+                        Component: page.AdminUsersPage,
+                    })),
             },
             {
                 path: '/settings/subscriptions',
                 loader: subscriptionsLoader,
-                lazy: async () => {
-                    const { SubscriptionsPage } = await import(
-                        './pages/SubscriptionsPage'
-                    );
-                    return { Component: SubscriptionsPage };
-                },
+                lazy: () =>
+                    subscriptionsPage().then((page) => ({
+                        Component: page.SubscriptionsPage,
+                    })),
             },
             {
                 path: '/settings/subscriptions/overview',
                 loader: subscriptionsLoader,
-                lazy: async () => {
-                    const { SubscriptionOverviewPage } = await import(
-                        './pages/SubscriptionsPage'
-                    );
-                    return { Component: SubscriptionOverviewPage };
-                },
+                lazy: () =>
+                    subscriptionsPage().then((page) => ({
+                        Component: page.SubscriptionOverviewPage,
+                    })),
             },
             {
                 path: '/settings/opml',
                 loader: protectedLoader,
-                lazy: async () => {
-                    const { OpmlPage } = await import('./pages/OpmlPage');
-                    return { Component: OpmlPage };
-                },
+                lazy: () =>
+                    import('./pages/OpmlPage').then((page) => ({
+                        Component: page.OpmlPage,
+                    })),
             },
             {
                 path: '/settings/appearance',
                 loader: protectedLoader,
-                lazy: async () => {
-                    const { AppearancePage } = await import(
-                        './pages/AppearancePage'
-                    );
-                    return { Component: AppearancePage };
-                },
+                lazy: () =>
+                    import('./pages/AppearancePage').then((page) => ({
+                        Component: page.AppearancePage,
+                    })),
             },
             {
                 path: '/settings/mcp',
                 loader: protectedLoader,
-                lazy: async () => {
-                    const { McpPage } = await import('./pages/McpPage');
-                    return { Component: McpPage };
-                },
+                lazy: () =>
+                    import('./pages/McpPage').then((page) => ({
+                        Component: page.McpPage,
+                    })),
             },
             {
                 path: '/settings/app-tokens',
                 loader: protectedLoader,
-                lazy: async () => {
-                    const { AppTokensPage } = await import(
-                        './pages/AppTokensPage'
-                    );
-                    return { Component: AppTokensPage };
-                },
+                lazy: () =>
+                    import('./pages/AppTokensPage').then((page) => ({
+                        Component: page.AppTokensPage,
+                    })),
             },
             {
                 path: '/subscriptions',
