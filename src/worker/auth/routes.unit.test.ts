@@ -8,22 +8,20 @@ import {
     RegistrationOptionsResponse,
     UnauthenticatedSessionResponse,
 } from '@shared/http';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
+import { StorageError } from '../errors';
 import type { AuthConfig } from './config';
-import {
-    AuthenticationFailed,
-    AuthStorageError,
-    Unauthenticated,
-} from './errors';
+import { AuthenticationFailed, Unauthenticated } from './errors';
 import type { AuthOperator } from './operator';
 import { type AuthRouteDependencies, registerAuthRoutes } from './routes';
-import type {
-    AuthenticatedSession,
-    AuthService,
-    MutationRequestMetadata,
+import {
+    Auth,
+    type AuthenticatedSession,
+    type AuthService,
+    type MutationRequestMetadata,
 } from './service';
 
 const expiresAt = Date.now() + 3_600_000;
@@ -170,13 +168,13 @@ const makeService = (overrides: Partial<AuthService> = {}): AuthService =>
 
 const makeApp = (
     service: AuthService = makeService(),
-    extraDependencies: Omit<AuthRouteDependencies, 'runtimeFactory'> = {},
+    extraDependencies: Omit<AuthRouteDependencies, 'services'> = {},
     operator?: AuthOperator,
 ) => {
     const app = new Hono<{ Bindings: Env }>();
     registerAuthRoutes(app, {
-        runtimeFactory: () =>
-            Effect.succeed({
+        services: () =>
+            Layer.succeed(Auth, {
                 config,
                 service,
                 ...(operator === undefined ? {} : { operator }),
@@ -438,10 +436,7 @@ describe('authentication routes', () => {
     it('never exposes storage causes or defects', async () => {
         const failures = [
             Effect.fail(
-                new AuthStorageError({
-                    operation: 'private operation',
-                    cause: new Error('database-password'),
-                }),
+                new StorageError({ cause: new Error('database-password') }),
             ),
             Effect.die(new Error('private defect detail')),
         ];

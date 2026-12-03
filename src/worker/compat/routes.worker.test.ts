@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { AuthConfig } from '../auth/config';
 import { md5Hex, sha256Bytes } from '../auth/crypto';
-import { makeAuthRepository } from '../auth/repository';
+import { AuthRepository } from '../auth/repository';
 import { makeAuthService } from '../auth/service';
 import type { TurnstileValidator } from '../auth/turnstile';
 import type { WebAuthn } from '../auth/webauthn';
@@ -33,16 +33,17 @@ const config = {
 
 const services = () =>
     Layer.mergeAll(
-        Layer.succeed(Auth, {
-            config,
-            service: makeAuthService({
-                repository: makeAuthRepository(d1),
+        Layer.effect(
+            Auth,
+            makeAuthService({
                 webAuthn: {} as WebAuthn,
                 turnstile: {} as TurnstileValidator,
                 config,
-                now: () => now,
-            }),
-        }),
+            }).pipe(
+                Effect.map((service) => ({ config, service })),
+                Effect.provide(AuthRepository.layer),
+            ),
+        ),
         Compat.layer,
         Reader.layer({ proxyImages: false }),
         Subscriptions.layer({

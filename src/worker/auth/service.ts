@@ -1,7 +1,12 @@
 import type { AppTokenScope, AuthUser } from '@shared/schemas/auth';
-import { Effect } from 'effect';
+import { Clock, Context, Effect, Layer } from 'effect';
 
-import type { AuthConfig, AuthCookieConfig } from './config';
+import { NotFound, ValidationError } from '../errors';
+import {
+    type AuthConfig,
+    type AuthCookieConfig,
+    parseAuthConfig,
+} from './config';
 import {
     generateRandomToken,
     generateSafeId,
@@ -12,25 +17,28 @@ import {
 import {
     AccessLinkInvalid,
     AuthenticationFailed,
-    AuthNotFound,
-    AuthValidationError,
     CsrfInvalid,
     DevLoginUserNotFound,
     Forbidden,
     Unauthenticated,
 } from './errors';
-import type {
-    AccessContext,
-    AppTokenAuthentication,
-    AppTokenRecord,
+import { type AuthOperator, makeAuthOperator } from './operator';
+import {
     AuthRepository,
-    AuthUserRecord,
-    NewPasskey,
-    NewSession,
-    PasskeyRecord,
+    type NewSession,
+    type NewUser,
+    type RegistrationUser,
 } from './repository';
-import { TurnstileInputError, type TurnstileValidator } from './turnstile';
-import type { VerifiedRegistration, WebAuthn } from './webauthn';
+import {
+    makeTurnstileValidator,
+    TurnstileInputError,
+    type TurnstileValidator,
+} from './turnstile';
+import {
+    makeWebAuthn,
+    type VerifiedRegistration,
+    type WebAuthn,
+} from './webauthn';
 
 export const SESSION_IDLE_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1_000;
 export const SESSION_LAST_SEEN_THROTTLE_MS = 15 * 60 * 1_000;
@@ -65,13 +73,8 @@ export const TURNSTILE_ACTIONS = {
     passkeyRegistrationVerify: 'registration_verify',
 } as const;
 
-export interface CookieValue {
-    readonly name: string;
+export interface CookieValue extends AuthCookieConfig {
     readonly value: string;
-    readonly httpOnly: boolean;
-    readonly secure: boolean;
-    readonly sameSite: 'Lax';
-    readonly path: '/';
     readonly expiresAt: number;
 }
 
@@ -90,12 +93,6 @@ export interface AuthenticatedSession {
     readonly csrfTokenHash: Uint8Array;
 }
 
-export interface AuthenticationResult {
-    readonly user: AuthUser;
-    readonly expiresAt: number;
-    readonly cookies: SessionCookieMaterial;
-}
-
 export interface AppTokenAuthenticationResult {
     readonly tokenId: number;
     readonly user: AuthUser;
@@ -110,42 +107,45 @@ export interface MutationRequestMetadata {
     readonly csrfHeaderToken?: string;
 }
 
-export interface AuthServiceDependencies {
-    readonly repository: AuthRepository;
-    readonly webAuthn: WebAuthn;
-    readonly turnstile?: TurnstileValidator;
-    readonly config: AuthConfig;
-    readonly now?: () => number;
-    readonly webCrypto?: Crypto;
+/** Turnstile and the remote address, for the ceremonies that check them. */
+interface HumanCheck {
+    readonly turnstileToken?: string;
+    readonly remoteIp?: string;
 }
 
-const authUser = (user: AuthUserRecord): AuthUser => ({
+export interface AuthOptions {
+    readonly config: AuthConfig;
+    readonly webAuthn: WebAuthn;
+    /** Required when the config enables Turnstile. */
+    readonly turnstile?: TurnstileValidator;
+}
+
+const authUser = (user: AuthUser): AuthUser => ({
     id: user.id,
     username: user.username,
     displayName: user.displayName,
     isAdmin: user.isAdmin,
 });
 
-const challenge = (
-    options: Record<string, unknown>,
-): Effect.Effect<string, AuthValidationError> => {
-    const value = options.challenge;
-    return typeof value === 'string' && value.length > 0
-        ? Effect.succeed(value)
-        : Effect.fail(new AuthValidationError());
-};
+const challenge = (options: Record<string, unknown>) =>
+    typeof options.challenge === 'string' && options.challenge.length > 0
+        ? Effect.succeed(options.challenge)
+        : Effect.fail(new ValidationError());
 
 const cookie = (
     config: AuthCookieConfig,
     value: string,
     expiresAt: number,
-): CookieValue => ({
-    ...config,
-    value,
-    expiresAt,
-});
+): CookieValue => ({ ...config, value, expiresAt });
 
-const passkeyResponse = (passkey: PasskeyRecord) => ({
+const passkeyResponse = (passkey: {
+    readonly id: number;
+    readonly name: string;
+    readonly transports: readonly string[];
+    readonly backedUp: boolean;
+    readonly createdAt: number;
+    readonly lastUsedAt: number | null;
+}) => ({
     id: passkey.id,
     name: passkey.name,
     transports: [...passkey.transports],
@@ -154,48 +154,17 @@ const passkeyResponse = (passkey: PasskeyRecord) => ({
     lastUsedAt: passkey.lastUsedAt,
 });
 
-const appTokenResponse = (token: AppTokenRecord) => ({
-    id: token.id,
-    name: token.name,
-    prefix: token.prefix,
-    scopes: [...token.scopes],
-    createdAt: token.createdAt,
-    lastUsedAt: token.lastUsedAt,
-    expiresAt: token.expiresAt,
-});
-
-const requireAdmin = (
-    session: AuthenticatedSession,
-): Effect.Effect<void, Forbidden> =>
+const requireAdmin = (session: AuthenticatedSession) =>
     session.user.isAdmin ? Effect.void : Effect.fail(new Forbidden());
 
 const validName = (value: string, maximum: number): boolean =>
     value.trim() === value && value.length > 0 && value.length <= maximum;
 
-const registrationOptions = (
-    webAuthn: WebAuthn,
-    config: AuthConfig,
-    context: AccessContext,
-) =>
-    webAuthn.registrationOptions({
-        rpId: config.rpId,
-        rpName: config.rpName,
-        user: {
-            handle: context.user.handle,
-            username: context.user.username,
-            displayName: context.user.displayName,
-        },
-        excludeCredentials: context.passkeys.map((passkey) => ({
-            credentialId: passkey.credentialId,
-            transports: passkey.transports,
-        })),
-    });
-
 const verifiedPasskey = (
     id: number,
     name: string,
     verified: VerifiedRegistration,
-): NewPasskey => ({
+) => ({
     id,
     name,
     credentialId: verified.credentialId,
@@ -206,670 +175,116 @@ const verifiedPasskey = (
     backedUp: verified.backedUp,
 });
 
-export const makeAuthService = (dependencies: AuthServiceDependencies) => {
-    const {
-        repository,
-        webAuthn,
-        turnstile,
-        config,
-        webCrypto = globalThis.crypto,
-    } = dependencies;
-    const currentTime = dependencies.now ?? Date.now;
+const token = () => generateRandomToken();
+const safeId = () => generateSafeId();
+const hash = (value: string | Uint8Array) => sha256Bytes(value);
+const now = Clock.currentTimeMillis;
 
-    const safeId = () => generateSafeId(webCrypto);
-    const token = () => generateRandomToken(webCrypto);
-    const hash = (value: string | Uint8Array) => sha256Bytes(value, webCrypto);
+export const makeAuthService = ({ config, webAuthn, turnstile }: AuthOptions) =>
+    Effect.gen(function* () {
+        const repository = yield* AuthRepository;
 
-    const makeSession = Effect.fn('auth.session.material')(function* (
-        now: number,
-    ) {
-        const sessionToken = yield* token();
-        const csrfToken = yield* token();
-        const session: NewSession = {
-            id: yield* safeId(),
-            tokenHash: yield* hash(sessionToken),
-            csrfTokenHash: yield* hash(csrfToken),
-            expiresAt: now + config.sessionTtlMs,
-        };
-        return {
-            session,
-            plaintext: {
-                sessionToken,
-                csrfToken,
-            },
-        };
-    });
-
-    const sessionResult = (
-        user: AuthUserRecord,
-        material: {
-            readonly session: NewSession;
-            readonly plaintext: {
-                readonly sessionToken: string;
-                readonly csrfToken: string;
-            };
-        },
-    ): AuthenticationResult => ({
-        user: authUser(user),
-        expiresAt: material.session.expiresAt,
-        cookies: {
-            session: cookie(
-                config.sessionCookie,
-                material.plaintext.sessionToken,
-                material.session.expiresAt,
-            ),
-            csrf: cookie(
-                config.csrfCookie,
-                material.plaintext.csrfToken,
-                material.session.expiresAt,
-            ),
-        },
-    });
-
-    const verifyTurnstile = (
-        turnstileToken: string | undefined,
-        expectedAction: string,
-        remoteIp?: string,
-    ) => {
-        if (config.turnstileSecretKey === null) {
-            return Effect.void;
-        }
-        if (turnstile === undefined || turnstileToken === undefined) {
-            return Effect.fail(
-                new TurnstileInputError({
-                    field: 'token',
-                    reason: 'invalid',
-                }),
-            );
-        }
-
-        return turnstile.verify({
-            token: turnstileToken,
-            expectedAction,
-            ...(remoteIp === undefined ? {} : { remoteIp }),
-        });
-    };
-
-    const cleanupRetainedRecords = (now: number) =>
-        repository.cleanupRetainedRecords({
-            expiredSessionCutoff: now - EXPIRED_SESSION_RETENTION_MS,
-            revokedSessionCutoff: now - REVOKED_SESSION_RETENTION_MS,
-            challengeCutoff: now - WEBAUTHN_CHALLENGE_RETENTION_MS,
-            accessLinkCutoff: now - ACCESS_LINK_RETENTION_MS,
-            securityEventCutoff: now - SECURITY_EVENT_RETENTION_MS,
-            batchSize: AUTH_CLEANUP_BATCH_SIZE,
-        });
-
-    const authenticationOptions = Effect.fn('auth.authentication.options')(
-        function* (input: {
-            readonly turnstileToken?: string;
-            readonly remoteIp?: string;
-        }) {
-            yield* verifyTurnstile(
-                input.turnstileToken,
-                TURNSTILE_ACTIONS.authenticationOptions,
-                input.remoteIp,
-            );
-            const now = currentTime();
-            yield* cleanupRetainedRecords(now);
-            const options = yield* webAuthn.authenticationOptions({
-                rpId: config.rpId,
-            });
-            const plaintextChallenge = yield* challenge(options);
-            const challengeId = yield* safeId();
-            yield* repository.issueAuthenticationChallenge({
-                id: challengeId,
-                challengeHash: yield* hash(plaintextChallenge),
-                rpId: config.rpId,
-                origin: config.origin,
-                now,
-                expiresAt: now + config.challengeTtlMs,
-            });
-            return { challengeId, options };
-        },
-    );
-
-    const verifyAuthentication = Effect.fn('auth.authentication.verify')(
-        function* (input: {
-            readonly challengeId: number;
-            readonly turnstileToken?: string;
-            readonly response: Record<string, unknown>;
-            readonly remoteIp?: string;
-        }) {
-            yield* verifyTurnstile(
-                input.turnstileToken,
-                TURNSTILE_ACTIONS.authenticationVerify,
-                input.remoteIp,
-            );
-            const credentialId = yield* webAuthn
-                .authenticationCredentialId(input.response)
-                .pipe(Effect.mapError(() => new AuthenticationFailed()));
-            const now = currentTime();
-            const context = yield* repository.consumeAuthenticationChallenge({
-                challengeId: input.challengeId,
-                credentialId,
-                now,
-            });
-            if (
-                context.expectedRpId !== config.rpId ||
-                context.expectedOrigin !== config.origin
-            ) {
-                return yield* Effect.fail(new AuthenticationFailed());
-            }
-            const verified = yield* webAuthn
-                .verifyAuthentication({
-                    response: input.response,
-                    expectedChallengeHash: context.challengeHash,
-                    expectedOrigin: config.origin,
-                    expectedRpId: config.rpId,
-                    expectedUserHandle: context.user.handle,
-                    credential: context.passkey,
-                })
-                .pipe(Effect.mapError(() => new AuthenticationFailed()));
-            const material = yield* makeSession(now);
-            yield* repository.completeAuthentication({
-                context,
-                newSignCount: verified.newSignCount,
-                backedUp: verified.backedUp,
-                session: material.session,
-                eventId: yield* safeId(),
-                now,
-            });
-            return sessionResult(context.user, material);
-        },
-    );
-
-    const accessRegistrationOptions = Effect.fn(
-        'auth.accessRegistration.options',
-    )(function* (input: {
-        readonly accessToken: string;
-        readonly turnstileToken?: string;
-        readonly remoteIp?: string;
-    }) {
-        yield* verifyTurnstile(
-            input.turnstileToken,
-            TURNSTILE_ACTIONS.accessRegistrationOptions,
-            input.remoteIp,
-        );
-        const now = currentTime();
-        yield* cleanupRetainedRecords(now);
-        const context = yield* repository.findAccessContext({
-            tokenHash: yield* hash(input.accessToken),
-            now,
-        });
-        const options = yield* registrationOptions(webAuthn, config, context);
-        const plaintextChallenge = yield* challenge(options);
-        const challengeId = yield* safeId();
-        yield* repository.issueAccessChallenge({
-            id: challengeId,
-            context,
-            challengeHash: yield* hash(plaintextChallenge),
-            rpId: config.rpId,
-            origin: config.origin,
-            now,
-            expiresAt: now + config.challengeTtlMs,
-        });
-        return { challengeId, purpose: context.purpose, options };
-    });
-
-    const accessRegistrationVerify = Effect.fn(
-        'auth.accessRegistration.verify',
-    )(function* (input: {
-        readonly accessToken: string;
-        readonly challengeId: number;
-        readonly name: string;
-        readonly turnstileToken?: string;
-        readonly response: Record<string, unknown>;
-        readonly remoteIp?: string;
-    }) {
-        if (!validName(input.name, 100)) {
-            return yield* Effect.fail(new AuthValidationError());
-        }
-        yield* verifyTurnstile(
-            input.turnstileToken,
-            TURNSTILE_ACTIONS.accessRegistrationVerify,
-            input.remoteIp,
-        );
-        const accessTokenHash = yield* hash(input.accessToken);
-        const now = currentTime();
-        const context = yield* repository.consumeRegistrationChallenge({
-            challengeId: input.challengeId,
-            accessTokenHash,
-            now,
-        });
-        if (
-            context.expectedRpId !== config.rpId ||
-            context.expectedOrigin !== config.origin
+        /** A new session's stored hashes and plaintext cookies. */
+        const newSession = Effect.fn('auth.session.material')(function* (
+            user: AuthUser,
+            at: number,
         ) {
-            return yield* Effect.fail(new AccessLinkInvalid());
-        }
-        const verified = yield* webAuthn
-            .verifyRegistration({
-                response: input.response,
-                expectedChallengeHash: context.challengeHash,
-                expectedOrigin: config.origin,
-                expectedRpId: config.rpId,
-            })
-            .pipe(Effect.mapError(() => new AccessLinkInvalid()));
-        const material = yield* makeSession(now);
-        yield* repository.completeRegistration({
-            context,
-            accessTokenHash,
-            passkey: verifiedPasskey(yield* safeId(), input.name, verified),
-            session: material.session,
-            eventId: yield* safeId(),
-            now,
-        });
-        return sessionResult(context.user, material);
-    });
-
-    // Local development login. Routes only call it when the config enables
-    // it; the check here keeps the service closed if a caller forgets.
-    const requireDevLogin = () =>
-        config.devLoginEnabled ? Effect.void : Effect.fail(new AuthNotFound());
-
-    const devLoginUsernames = Effect.fn('auth.devLogin.usernames')(
-        function* () {
-            yield* requireDevLogin();
-            return yield* repository.listDevLoginUsernames(
-                DEV_LOGIN_USERNAME_LIMIT,
-            );
-        },
-    );
-
-    const devLogin = Effect.fn('auth.devLogin')(function* (input: {
-        readonly username: string;
-    }) {
-        yield* requireDevLogin();
-        if (!validName(input.username, 100)) {
-            return yield* Effect.fail(new AuthValidationError());
-        }
-        const now = currentTime();
-        const existing = yield* repository.findDevLoginUser(input.username);
-        let user: AuthUserRecord;
-        if (existing !== null) {
-            user = existing;
-        } else if (
-            input.username === DEV_LOGIN_FIRST_USER.username &&
-            (yield* repository.countUsers()) === 0
-        ) {
-            user = {
-                ...DEV_LOGIN_FIRST_USER,
+            const sessionToken = yield* token();
+            const csrfToken = yield* token();
+            const expiresAt = at + config.sessionTtlMs;
+            const session: NewSession = {
                 id: yield* safeId(),
-                handle: yield* token().pipe(Effect.flatMap(hash)),
+                tokenHash: yield* hash(sessionToken),
+                csrfTokenHash: yield* hash(csrfToken),
+                expiresAt,
             };
-        } else {
-            return yield* Effect.fail(new DevLoginUserNotFound());
-        }
-        const material = yield* makeSession(now);
-        yield* repository.completeDevLogin({
-            user,
-            createUser: existing === null,
-            session: material.session,
-            eventId: yield* safeId(),
-            now,
+            const result = {
+                user: authUser(user),
+                expiresAt,
+                cookies: {
+                    session: cookie(
+                        config.sessionCookie,
+                        sessionToken,
+                        expiresAt,
+                    ),
+                    csrf: cookie(config.csrfCookie, csrfToken, expiresAt),
+                } satisfies SessionCookieMaterial,
+            };
+            return { session, result };
         });
-        return sessionResult(user, material);
-    });
 
-    const passkeyRegistrationOptions = Effect.fn(
-        'auth.passkeyRegistration.options',
-    )(function* (
-        session: AuthenticatedSession,
-        input: {
-            readonly turnstileToken?: string;
-            readonly remoteIp?: string;
-        },
-    ) {
-        yield* verifyTurnstile(
-            input.turnstileToken,
-            TURNSTILE_ACTIONS.passkeyRegistrationOptions,
-            input.remoteIp,
+        const verifyTurnstile = (input: HumanCheck, expectedAction: string) => {
+            if (config.turnstileSecretKey === null) return Effect.void;
+            if (turnstile === undefined || input.turnstileToken === undefined) {
+                return Effect.fail(
+                    new TurnstileInputError({
+                        field: 'token',
+                        reason: 'invalid',
+                    }),
+                );
+            }
+            return turnstile.verify({
+                token: input.turnstileToken,
+                expectedAction,
+                ...(input.remoteIp === undefined
+                    ? {}
+                    : { remoteIp: input.remoteIp }),
+            });
+        };
+
+        /** Fails unless the challenge was issued for this deployment. */
+        const requireExpected = <E>(
+            context: {
+                readonly expectedRpId: string;
+                readonly expectedOrigin: string;
+            },
+            error: () => E,
+        ) =>
+            context.expectedRpId === config.rpId &&
+            context.expectedOrigin === config.origin
+                ? Effect.void
+                : Effect.fail(error());
+
+        const cleanupRetainedRecords = (at: number) =>
+            repository.cleanupRetainedRecords({
+                expiredSessionCutoff: at - EXPIRED_SESSION_RETENTION_MS,
+                revokedSessionCutoff: at - REVOKED_SESSION_RETENTION_MS,
+                challengeCutoff: at - WEBAUTHN_CHALLENGE_RETENTION_MS,
+                accessLinkCutoff: at - ACCESS_LINK_RETENTION_MS,
+                securityEventCutoff: at - SECURITY_EVENT_RETENTION_MS,
+                batchSize: AUTH_CLEANUP_BATCH_SIZE,
+            });
+
+        /** Registration options and the hash of their challenge. */
+        const registrationOptions = Effect.fn('auth.registration.options')(
+            function* (context: RegistrationUser) {
+                const options = yield* webAuthn.registrationOptions({
+                    rpId: config.rpId,
+                    rpName: config.rpName,
+                    user: context.user,
+                    excludeCredentials: context.passkeys,
+                });
+                const challengeHash = yield* hash(yield* challenge(options));
+                return { options, challengeHash };
+            },
         );
-        const now = currentTime();
-        yield* cleanupRetainedRecords(now);
-        const context = yield* repository.findUserRegistrationContext(
-            session.user.id,
-        );
-        const options = yield* registrationOptions(webAuthn, config, context);
-        const plaintextChallenge = yield* challenge(options);
-        const challengeId = yield* safeId();
-        yield* repository.issueAuthenticatedRegistrationChallenge({
-            linkId: yield* safeId(),
-            linkTokenHash: yield* token().pipe(Effect.flatMap(hash)),
-            challengeId,
-            userId: session.user.id,
-            challengeHash: yield* hash(plaintextChallenge),
+
+        const challengeFields = (at: number) => ({
             rpId: config.rpId,
             origin: config.origin,
-            now,
-            expiresAt: now + config.challengeTtlMs,
-        });
-        return { challengeId, purpose: 'enrollment' as const, options };
-    });
-
-    const passkeyRegistrationVerify = Effect.fn(
-        'auth.passkeyRegistration.verify',
-    )(function* (
-        session: AuthenticatedSession,
-        input: {
-            readonly challengeId: number;
-            readonly name: string;
-            readonly turnstileToken?: string;
-            readonly response: Record<string, unknown>;
-            readonly remoteIp?: string;
-        },
-    ) {
-        if (!validName(input.name, 100)) {
-            return yield* Effect.fail(new AuthValidationError());
-        }
-        yield* verifyTurnstile(
-            input.turnstileToken,
-            TURNSTILE_ACTIONS.passkeyRegistrationVerify,
-            input.remoteIp,
-        );
-        const now = currentTime();
-        const context = yield* repository.consumeRegistrationChallenge({
-            challengeId: input.challengeId,
-            authenticatedUserId: session.user.id,
-            now,
-        });
-        if (
-            context.expectedRpId !== config.rpId ||
-            context.expectedOrigin !== config.origin ||
-            context.user.id !== session.user.id
-        ) {
-            return yield* Effect.fail(new AuthenticationFailed());
-        }
-        const verified = yield* webAuthn
-            .verifyRegistration({
-                response: input.response,
-                expectedChallengeHash: context.challengeHash,
-                expectedOrigin: config.origin,
-                expectedRpId: config.rpId,
-            })
-            .pipe(Effect.mapError(() => new AuthenticationFailed()));
-        const passkey = verifiedPasskey(yield* safeId(), input.name, verified);
-        yield* repository.completeRegistration({
-            context,
-            authenticatedUserId: session.user.id,
-            passkey,
-            eventId: yield* safeId(),
-            now,
-        });
-        return {
-            passkey: passkeyResponse({
-                ...passkey,
-                userId: session.user.id,
-                lastUsedAt: null,
-                createdAt: now,
-            }),
-        };
-    });
-
-    const authenticateSession = Effect.fn('auth.session.authenticate')(
-        function* (sessionToken: string | undefined) {
-            if (sessionToken === undefined || sessionToken.length === 0) {
-                return yield* Effect.fail(new Unauthenticated());
-            }
-            const now = currentTime();
-            const session = yield* repository.findSession({
-                tokenHash: yield* hash(sessionToken),
-                now,
-                idleCutoff: now - SESSION_IDLE_TIMEOUT_MS,
-                lastSeenThrottleCutoff: now - SESSION_LAST_SEEN_THROTTLE_MS,
-            });
-            const authenticated: AuthenticatedSession = {
-                sessionId: session.id,
-                user: authUser(session.user),
-                expiresAt: session.expiresAt,
-                createdAt: session.createdAt,
-                csrfTokenHash: session.csrfTokenHash,
-            };
-            return authenticated;
-        },
-    );
-
-    const authorizeMutation = Effect.fn('auth.csrf.authorize')(function* (
-        session: AuthenticatedSession,
-        metadata: MutationRequestMetadata,
-    ) {
-        const method = metadata.method.toUpperCase();
-        if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
-            return;
-        }
-        if (metadata.origin !== config.origin) {
-            return yield* Effect.fail(new CsrfInvalid());
-        }
-        const mediaType = metadata.contentType
-            ?.split(';', 1)[0]
-            ?.trim()
-            .toLowerCase();
-        if (mediaType !== 'application/json') {
-            return yield* Effect.fail(new CsrfInvalid());
-        }
-        const cookieToken = metadata.csrfCookieToken;
-        const headerToken = metadata.csrfHeaderToken;
-        if (
-            cookieToken === undefined ||
-            headerToken === undefined ||
-            cookieToken.length === 0 ||
-            cookieToken.length > 2048 ||
-            headerToken.length === 0 ||
-            headerToken.length > 2048
-        ) {
-            return yield* Effect.fail(new CsrfInvalid());
-        }
-        if (
-            !timingSafeEqual(
-                new TextEncoder().encode(cookieToken),
-                new TextEncoder().encode(headerToken),
-            )
-        ) {
-            return yield* Effect.fail(new CsrfInvalid());
-        }
-        const suppliedHash = yield* hash(headerToken);
-        if (!timingSafeEqual(suppliedHash, session.csrfTokenHash)) {
-            return yield* Effect.fail(new CsrfInvalid());
-        }
-    });
-
-    const revokeSession = Effect.fn('auth.session.revoke')(function* (
-        sessionToken: string | undefined,
-    ) {
-        if (sessionToken !== undefined && sessionToken.length > 0) {
-            yield* repository.revokeSession({
-                tokenHash: yield* hash(sessionToken),
-                eventId: yield* safeId(),
-                now: currentTime(),
-            });
-        }
-        return {
-            session: cookie(config.sessionCookie, '', 0),
-            csrf: cookie(config.csrfCookie, '', 0),
-        } satisfies SessionCookieMaterial;
-    });
-
-    const listPasskeys = (session: AuthenticatedSession) =>
-        repository.listPasskeys(session.user.id).pipe(
-            Effect.map((passkeys) => ({
-                passkeys: passkeys.map(passkeyResponse),
-            })),
-        );
-
-    const deletePasskey = Effect.fn('auth.passkey.delete')(function* (
-        session: AuthenticatedSession,
-        passkeyId: number,
-    ) {
-        yield* repository.deletePasskey({
-            userId: session.user.id,
-            passkeyId,
-            eventId: yield* safeId(),
-            now: currentTime(),
-        });
-    });
-
-    const createEnrollmentLink = Effect.fn('auth.access.createEnrollment')(
-        function* (
-            session: AuthenticatedSession,
-            input: {
-                readonly username: string;
-                readonly email: string;
-                readonly displayName: string;
-                readonly isAdmin: boolean;
-            },
-        ) {
-            yield* requireAdmin(session);
-            if (
-                !validName(input.username, 100) ||
-                !validName(input.email, 320) ||
-                !validName(input.displayName, 200)
-            ) {
-                return yield* Effect.fail(new AuthValidationError());
-            }
-            const now = currentTime();
-            const plaintextToken = yield* token();
-            const userId = yield* safeId();
-            const linkId = yield* safeId();
-            const expiresAt = now + ACCESS_LINK_TTL_MS;
-            yield* repository.createEnrollmentLink({
-                actorUserId: session.user.id,
-                user: {
-                    id: userId,
-                    handle: yield* hash(yield* token()),
-                    username: input.username,
-                    email: input.email,
-                    displayName: input.displayName,
-                    isAdmin: input.isAdmin,
-                },
-                linkId,
-                tokenHash: yield* hash(plaintextToken),
-                eventId: yield* safeId(),
-                now,
-                expiresAt,
-            });
-            return {
-                id: linkId,
-                userId,
-                purpose: 'enrollment' as const,
-                url: `${config.origin}/auth/enroll#token=${encodeURIComponent(plaintextToken)}`,
-                expiresAt,
-            };
-        },
-    );
-
-    const createRecoveryLink = Effect.fn('auth.access.createRecovery')(
-        function* (session: AuthenticatedSession, targetUserId: number) {
-            yield* requireAdmin(session);
-            const now = currentTime();
-            const plaintextToken = yield* token();
-            const linkId = yield* safeId();
-            const expiresAt = now + ACCESS_LINK_TTL_MS;
-            yield* repository.createRecoveryLink({
-                actorUserId: session.user.id,
-                targetUserId,
-                linkId,
-                tokenHash: yield* hash(plaintextToken),
-                eventId: yield* safeId(),
-                now,
-                expiresAt,
-            });
-            return {
-                id: linkId,
-                userId: targetUserId,
-                purpose: 'recovery' as const,
-                url: `${config.origin}/auth/recover#token=${encodeURIComponent(plaintextToken)}`,
-                expiresAt,
-            };
-        },
-    );
-
-    const revokeAccessLink = Effect.fn('auth.access.revoke')(function* (
-        session: AuthenticatedSession,
-        linkId: number,
-    ) {
-        yield* requireAdmin(session);
-        yield* repository.revokeAccessLink({
-            actorUserId: session.user.id,
-            linkId,
-            eventId: yield* safeId(),
-            now: currentTime(),
-        });
-    });
-
-    const listAppTokens = (session: AuthenticatedSession) =>
-        repository.listAppTokens(session.user.id).pipe(
-            Effect.map((tokens) => ({
-                tokens: tokens.map(appTokenResponse),
-            })),
-        );
-
-    const createAppToken = Effect.fn('auth.appToken.create')(function* (
-        session: AuthenticatedSession,
-        input: {
-            readonly name: string;
-            readonly scopes: readonly AppTokenScope[];
-        },
-    ) {
-        if (
-            !validName(input.name, 100) ||
-            input.scopes.length === 0 ||
-            input.scopes.length > 2 ||
-            new Set(input.scopes).size !== input.scopes.length ||
-            !input.scopes.every(
-                (scope) => scope === 'google-reader' || scope === 'fever',
-            )
-        ) {
-            return yield* Effect.fail(new AuthValidationError());
-        }
-        const now = currentTime();
-        const plaintextToken = yield* token();
-        const tokenRecord: AppTokenRecord = {
-            id: yield* safeId(),
-            name: input.name,
-            prefix: plaintextToken.slice(0, 10),
-            scopes: [...input.scopes],
-            createdAt: now,
-            lastUsedAt: null,
-            expiresAt: null,
-        };
-        const feverVerifierHash = input.scopes.includes('fever')
-            ? yield* hash(md5Hex(`${session.user.username}:${plaintextToken}`))
-            : null;
-        yield* repository.createAppToken({
-            userId: session.user.id,
-            token: tokenRecord,
-            tokenHash: yield* hash(plaintextToken),
-            feverVerifierHash,
-            eventId: yield* safeId(),
-            now,
-        });
-        return {
-            token: appTokenResponse(tokenRecord),
-            plaintextToken,
-        };
-    });
-
-    const revokeAppToken = (session: AuthenticatedSession, tokenId: number) =>
-        Effect.gen(function* () {
-            yield* repository.revokeAppToken({
-                userId: session.user.id,
-                tokenId,
-                eventId: yield* safeId(),
-                now: currentTime(),
-            });
+            now: at,
+            expiresAt: at + config.challengeTtlMs,
         });
 
-    const appTokenResult = (
-        result: AppTokenAuthentication,
-    ): AppTokenAuthenticationResult => ({
-        tokenId: result.tokenId,
-        user: authUser(result.user),
-        scopes: result.scopes,
-    });
+        // Local development login. Routes only call it when the config
+        // enables it; the check here keeps the service closed if a caller
+        // forgets.
+        const requireDevLogin = () =>
+            config.devLoginEnabled ? Effect.void : Effect.fail(new NotFound());
 
-    const authenticateTokenHash = Effect.fn('auth.appToken.authenticateHash')(
-        function* (input: {
+        const authenticateTokenHash = Effect.fn(
+            'auth.appToken.authenticateHash',
+        )(function* (input: {
             readonly username?: string;
             readonly plaintextToken: string;
             readonly requiredScope: AppTokenScope;
@@ -879,75 +294,629 @@ export const makeAuthService = (dependencies: AuthServiceDependencies) => {
                 input.plaintextToken.length === 0 ||
                 input.plaintextToken.length > 2048
             ) {
-                return yield* Effect.fail(new AuthenticationFailed());
+                return yield* new AuthenticationFailed();
             }
-            const now = currentTime();
-            return appTokenResult(
-                yield* repository.authenticateAppToken({
-                    ...(input.username === undefined
-                        ? {}
-                        : { username: input.username }),
-                    tokenHash: yield* hash(input.plaintextToken),
-                    requiredScope: input.requiredScope,
-                    now,
-                    lastUsedThrottleCutoff:
-                        now - APP_TOKEN_LAST_USED_THROTTLE_MS,
-                }),
-            );
-        },
-    );
+            const at = yield* now;
+            const result = yield* repository.authenticateAppToken({
+                ...(input.username === undefined
+                    ? {}
+                    : { username: input.username }),
+                tokenHash: yield* hash(input.plaintextToken),
+                requiredScope: input.requiredScope,
+                now: at,
+                lastUsedThrottleCutoff: at - APP_TOKEN_LAST_USED_THROTTLE_MS,
+            });
+            return result;
+        });
 
-    const authenticateAppToken = (input: {
-        readonly username: string;
-        readonly plaintextToken: string;
-        readonly requiredScope: AppTokenScope;
-    }) => authenticateTokenHash(input);
+        return {
+            authenticationOptions: Effect.fn('auth.authentication.options')(
+                function* (input: HumanCheck) {
+                    yield* verifyTurnstile(
+                        input,
+                        TURNSTILE_ACTIONS.authenticationOptions,
+                    );
+                    const at = yield* now;
+                    yield* cleanupRetainedRecords(at);
+                    const options = yield* webAuthn.authenticationOptions({
+                        rpId: config.rpId,
+                    });
+                    const challengeId = yield* safeId();
+                    yield* repository.issueAuthenticationChallenge({
+                        id: challengeId,
+                        challengeHash: yield* hash(yield* challenge(options)),
+                        ...challengeFields(at),
+                    });
+                    return { challengeId, options };
+                },
+            ),
 
-    const authenticateAppTokenCredential = (input: {
-        readonly plaintextToken: string;
-        readonly requiredScope: AppTokenScope;
-    }) => authenticateTokenHash(input);
+            verifyAuthentication: Effect.fn('auth.authentication.verify')(
+                function* (
+                    input: HumanCheck & {
+                        readonly challengeId: number;
+                        readonly response: Record<string, unknown>;
+                    },
+                ) {
+                    yield* verifyTurnstile(
+                        input,
+                        TURNSTILE_ACTIONS.authenticationVerify,
+                    );
+                    const credentialId = yield* webAuthn
+                        .authenticationCredentialId(input.response)
+                        .pipe(
+                            Effect.mapError(() => new AuthenticationFailed()),
+                        );
+                    const at = yield* now;
+                    const context =
+                        yield* repository.consumeAuthenticationChallenge({
+                            challengeId: input.challengeId,
+                            credentialId,
+                            now: at,
+                        });
+                    yield* requireExpected(
+                        context,
+                        () => new AuthenticationFailed(),
+                    );
+                    const verified = yield* webAuthn
+                        .verifyAuthentication({
+                            response: input.response,
+                            expectedChallengeHash: context.challengeHash,
+                            expectedOrigin: config.origin,
+                            expectedRpId: config.rpId,
+                            expectedUserHandle: context.user.handle,
+                            credential: context.passkey,
+                        })
+                        .pipe(
+                            Effect.mapError(() => new AuthenticationFailed()),
+                        );
+                    const { session, result } = yield* newSession(
+                        context.user,
+                        at,
+                    );
+                    yield* repository.completeAuthentication({
+                        userId: context.user.id,
+                        passkey: context.passkey,
+                        newSignCount: verified.newSignCount,
+                        backedUp: verified.backedUp,
+                        session,
+                        eventId: yield* safeId(),
+                        now: at,
+                    });
+                    return result;
+                },
+            ),
 
-    const authenticateFeverApiKey = Effect.fn(
-        'auth.appToken.authenticateFever',
-    )(function* (apiKey: string) {
-        if (!/^[0-9a-fA-F]{32}$/u.test(apiKey)) {
-            return yield* Effect.fail(new AuthenticationFailed());
-        }
-        const now = currentTime();
-        return appTokenResult(
-            yield* repository.authenticateFeverVerifier({
-                verifierHash: yield* hash(apiKey.toLowerCase()),
-                now,
-                lastUsedThrottleCutoff: now - APP_TOKEN_LAST_USED_THROTTLE_MS,
+            accessRegistrationOptions: Effect.fn(
+                'auth.accessRegistration.options',
+            )(function* (input: HumanCheck & { readonly accessToken: string }) {
+                yield* verifyTurnstile(
+                    input,
+                    TURNSTILE_ACTIONS.accessRegistrationOptions,
+                );
+                const at = yield* now;
+                yield* cleanupRetainedRecords(at);
+                const context = yield* repository.findAccessContext({
+                    tokenHash: yield* hash(input.accessToken),
+                    now: at,
+                });
+                const { options, challengeHash } =
+                    yield* registrationOptions(context);
+                const challengeId = yield* safeId();
+                yield* repository.issueAccessChallenge({
+                    id: challengeId,
+                    linkId: context.linkId,
+                    challengeHash,
+                    ...challengeFields(at),
+                });
+                return { challengeId, purpose: context.purpose, options };
             }),
-        );
+
+            accessRegistrationVerify: Effect.fn(
+                'auth.accessRegistration.verify',
+            )(function* (
+                input: HumanCheck & {
+                    readonly accessToken: string;
+                    readonly challengeId: number;
+                    readonly name: string;
+                    readonly response: Record<string, unknown>;
+                },
+            ) {
+                if (!validName(input.name, 100)) {
+                    return yield* new ValidationError();
+                }
+                yield* verifyTurnstile(
+                    input,
+                    TURNSTILE_ACTIONS.accessRegistrationVerify,
+                );
+                const owner = {
+                    accessTokenHash: yield* hash(input.accessToken),
+                };
+                const at = yield* now;
+                const context = yield* repository.consumeRegistrationChallenge({
+                    challengeId: input.challengeId,
+                    owner,
+                    now: at,
+                });
+                yield* requireExpected(context, () => new AccessLinkInvalid());
+                const verified = yield* webAuthn
+                    .verifyRegistration({
+                        response: input.response,
+                        expectedChallengeHash: context.challengeHash,
+                        expectedOrigin: config.origin,
+                        expectedRpId: config.rpId,
+                    })
+                    .pipe(Effect.mapError(() => new AccessLinkInvalid()));
+                const { session, result } = yield* newSession(context.user, at);
+                yield* repository.completeRegistration({
+                    accessLinkId: context.accessLinkId,
+                    purpose: context.purpose,
+                    userId: context.user.id,
+                    owner,
+                    passkey: verifiedPasskey(
+                        yield* safeId(),
+                        input.name,
+                        verified,
+                    ),
+                    session,
+                    eventId: yield* safeId(),
+                    now: at,
+                });
+                return result;
+            }),
+
+            devLoginUsernames: Effect.fn('auth.devLogin.usernames')(
+                function* () {
+                    yield* requireDevLogin();
+                    return yield* repository.listDevLoginUsernames(
+                        DEV_LOGIN_USERNAME_LIMIT,
+                    );
+                },
+            ),
+
+            devLogin: Effect.fn('auth.devLogin')(function* (input: {
+                readonly username: string;
+            }) {
+                yield* requireDevLogin();
+                if (!validName(input.username, 100)) {
+                    return yield* new ValidationError();
+                }
+                const at = yield* now;
+                const existing = yield* repository.findDevLoginUser(
+                    input.username,
+                );
+                let user: NewUser;
+                if (existing !== undefined) {
+                    user = existing;
+                } else if (
+                    input.username === DEV_LOGIN_FIRST_USER.username &&
+                    (yield* repository.countUsers()) === 0
+                ) {
+                    user = {
+                        ...DEV_LOGIN_FIRST_USER,
+                        id: yield* safeId(),
+                        handle: yield* token().pipe(Effect.flatMap(hash)),
+                    };
+                } else {
+                    return yield* new DevLoginUserNotFound();
+                }
+                const { session, result } = yield* newSession(user, at);
+                yield* repository.completeDevLogin({
+                    user,
+                    createUser: existing === undefined,
+                    session,
+                    eventId: yield* safeId(),
+                    now: at,
+                });
+                return result;
+            }),
+
+            passkeyRegistrationOptions: Effect.fn(
+                'auth.passkeyRegistration.options',
+            )(function* (session: AuthenticatedSession, input: HumanCheck) {
+                yield* verifyTurnstile(
+                    input,
+                    TURNSTILE_ACTIONS.passkeyRegistrationOptions,
+                );
+                const at = yield* now;
+                yield* cleanupRetainedRecords(at);
+                const context = yield* repository.findUserRegistrationContext(
+                    session.user.id,
+                );
+                const { options, challengeHash } =
+                    yield* registrationOptions(context);
+                const challengeId = yield* safeId();
+                yield* repository.issueAuthenticatedRegistrationChallenge({
+                    linkId: yield* safeId(),
+                    linkTokenHash: yield* token().pipe(Effect.flatMap(hash)),
+                    challengeId,
+                    userId: session.user.id,
+                    challengeHash,
+                    ...challengeFields(at),
+                });
+                return { challengeId, purpose: 'enrollment' as const, options };
+            }),
+
+            passkeyRegistrationVerify: Effect.fn(
+                'auth.passkeyRegistration.verify',
+            )(function* (
+                session: AuthenticatedSession,
+                input: HumanCheck & {
+                    readonly challengeId: number;
+                    readonly name: string;
+                    readonly response: Record<string, unknown>;
+                },
+            ) {
+                if (!validName(input.name, 100)) {
+                    return yield* new ValidationError();
+                }
+                yield* verifyTurnstile(
+                    input,
+                    TURNSTILE_ACTIONS.passkeyRegistrationVerify,
+                );
+                const owner = { authenticatedUserId: session.user.id };
+                const at = yield* now;
+                const context = yield* repository.consumeRegistrationChallenge({
+                    challengeId: input.challengeId,
+                    owner,
+                    now: at,
+                });
+                yield* requireExpected(
+                    context,
+                    () => new AuthenticationFailed(),
+                );
+                if (context.user.id !== session.user.id) {
+                    return yield* new AuthenticationFailed();
+                }
+                const verified = yield* webAuthn
+                    .verifyRegistration({
+                        response: input.response,
+                        expectedChallengeHash: context.challengeHash,
+                        expectedOrigin: config.origin,
+                        expectedRpId: config.rpId,
+                    })
+                    .pipe(Effect.mapError(() => new AuthenticationFailed()));
+                const passkey = verifiedPasskey(
+                    yield* safeId(),
+                    input.name,
+                    verified,
+                );
+                yield* repository.completeRegistration({
+                    accessLinkId: context.accessLinkId,
+                    purpose: context.purpose,
+                    userId: session.user.id,
+                    owner,
+                    passkey,
+                    eventId: yield* safeId(),
+                    now: at,
+                });
+                return {
+                    passkey: passkeyResponse({
+                        ...passkey,
+                        lastUsedAt: null,
+                        createdAt: at,
+                    }),
+                };
+            }),
+
+            authenticateSession: Effect.fn('auth.session.authenticate')(
+                function* (sessionToken: string | undefined) {
+                    if (
+                        sessionToken === undefined ||
+                        sessionToken.length === 0
+                    ) {
+                        return yield* new Unauthenticated();
+                    }
+                    const at = yield* now;
+                    const session = yield* repository.findSession({
+                        tokenHash: yield* hash(sessionToken),
+                        now: at,
+                        idleCutoff: at - SESSION_IDLE_TIMEOUT_MS,
+                        lastSeenThrottleCutoff:
+                            at - SESSION_LAST_SEEN_THROTTLE_MS,
+                    });
+                    const authenticated: AuthenticatedSession = {
+                        sessionId: session.id,
+                        user: authUser(session.user),
+                        expiresAt: session.expiresAt,
+                        createdAt: session.createdAt,
+                        csrfTokenHash: session.csrfTokenHash,
+                    };
+                    return authenticated;
+                },
+            ),
+
+            authorizeMutation: Effect.fn('auth.csrf.authorize')(function* (
+                session: AuthenticatedSession,
+                metadata: MutationRequestMetadata,
+            ) {
+                const method = metadata.method.toUpperCase();
+                if (
+                    method === 'GET' ||
+                    method === 'HEAD' ||
+                    method === 'OPTIONS'
+                ) {
+                    return;
+                }
+                const mediaType = metadata.contentType
+                    ?.split(';', 1)[0]
+                    ?.trim()
+                    .toLowerCase();
+                const cookieToken = metadata.csrfCookieToken ?? '';
+                const headerToken = metadata.csrfHeaderToken ?? '';
+                if (
+                    metadata.origin !== config.origin ||
+                    mediaType !== 'application/json' ||
+                    cookieToken.length === 0 ||
+                    cookieToken.length > 2048 ||
+                    headerToken.length === 0 ||
+                    headerToken.length > 2048 ||
+                    !timingSafeEqual(
+                        new TextEncoder().encode(cookieToken),
+                        new TextEncoder().encode(headerToken),
+                    )
+                ) {
+                    return yield* new CsrfInvalid();
+                }
+                const suppliedHash = yield* hash(headerToken);
+                if (!timingSafeEqual(suppliedHash, session.csrfTokenHash)) {
+                    return yield* new CsrfInvalid();
+                }
+            }),
+
+            revokeSession: Effect.fn('auth.session.revoke')(function* (
+                sessionToken: string | undefined,
+            ) {
+                if (sessionToken !== undefined && sessionToken.length > 0) {
+                    yield* repository.revokeSession({
+                        tokenHash: yield* hash(sessionToken),
+                        eventId: yield* safeId(),
+                        now: yield* now,
+                    });
+                }
+                return {
+                    session: cookie(config.sessionCookie, '', 0),
+                    csrf: cookie(config.csrfCookie, '', 0),
+                } satisfies SessionCookieMaterial;
+            }),
+
+            listPasskeys: (session: AuthenticatedSession) =>
+                repository.listPasskeys(session.user.id).pipe(
+                    Effect.map((passkeys) => ({
+                        passkeys: passkeys.map(passkeyResponse),
+                    })),
+                ),
+
+            deletePasskey: Effect.fn('auth.passkey.delete')(function* (
+                session: AuthenticatedSession,
+                passkeyId: number,
+            ) {
+                yield* repository.deletePasskey({
+                    userId: session.user.id,
+                    passkeyId,
+                    eventId: yield* safeId(),
+                    now: yield* now,
+                });
+            }),
+
+            createEnrollmentLink: Effect.fn('auth.access.createEnrollment')(
+                function* (
+                    session: AuthenticatedSession,
+                    input: {
+                        readonly username: string;
+                        readonly email: string;
+                        readonly displayName: string;
+                        readonly isAdmin: boolean;
+                    },
+                ) {
+                    yield* requireAdmin(session);
+                    if (
+                        !validName(input.username, 100) ||
+                        !validName(input.email, 320) ||
+                        !validName(input.displayName, 200)
+                    ) {
+                        return yield* new ValidationError();
+                    }
+                    const at = yield* now;
+                    const plaintextToken = yield* token();
+                    const userId = yield* safeId();
+                    const linkId = yield* safeId();
+                    const expiresAt = at + ACCESS_LINK_TTL_MS;
+                    yield* repository.createEnrollmentLink({
+                        actorUserId: session.user.id,
+                        user: {
+                            ...input,
+                            id: userId,
+                            handle: yield* hash(yield* token()),
+                        },
+                        linkId,
+                        tokenHash: yield* hash(plaintextToken),
+                        eventId: yield* safeId(),
+                        now: at,
+                        expiresAt,
+                    });
+                    return {
+                        id: linkId,
+                        userId,
+                        purpose: 'enrollment' as const,
+                        url: `${config.origin}/auth/enroll#token=${encodeURIComponent(plaintextToken)}`,
+                        expiresAt,
+                    };
+                },
+            ),
+
+            createRecoveryLink: Effect.fn('auth.access.createRecovery')(
+                function* (
+                    session: AuthenticatedSession,
+                    targetUserId: number,
+                ) {
+                    yield* requireAdmin(session);
+                    const at = yield* now;
+                    const plaintextToken = yield* token();
+                    const linkId = yield* safeId();
+                    const expiresAt = at + ACCESS_LINK_TTL_MS;
+                    yield* repository.createRecoveryLink({
+                        actorUserId: session.user.id,
+                        targetUserId,
+                        linkId,
+                        tokenHash: yield* hash(plaintextToken),
+                        eventId: yield* safeId(),
+                        now: at,
+                        expiresAt,
+                    });
+                    return {
+                        id: linkId,
+                        userId: targetUserId,
+                        purpose: 'recovery' as const,
+                        url: `${config.origin}/auth/recover#token=${encodeURIComponent(plaintextToken)}`,
+                        expiresAt,
+                    };
+                },
+            ),
+
+            revokeAccessLink: Effect.fn('auth.access.revoke')(function* (
+                session: AuthenticatedSession,
+                linkId: number,
+            ) {
+                yield* requireAdmin(session);
+                yield* repository.revokeAccessLink({
+                    actorUserId: session.user.id,
+                    linkId,
+                    eventId: yield* safeId(),
+                    now: yield* now,
+                });
+            }),
+
+            listAppTokens: (session: AuthenticatedSession) =>
+                repository
+                    .listAppTokens(session.user.id)
+                    .pipe(Effect.map((tokens) => ({ tokens }))),
+
+            createAppToken: Effect.fn('auth.appToken.create')(function* (
+                session: AuthenticatedSession,
+                input: {
+                    readonly name: string;
+                    readonly scopes: readonly AppTokenScope[];
+                },
+            ) {
+                if (
+                    !validName(input.name, 100) ||
+                    input.scopes.length === 0 ||
+                    input.scopes.length > 2 ||
+                    new Set(input.scopes).size !== input.scopes.length ||
+                    !input.scopes.every(
+                        (scope) =>
+                            scope === 'google-reader' || scope === 'fever',
+                    )
+                ) {
+                    return yield* new ValidationError();
+                }
+                const at = yield* now;
+                const plaintextToken = yield* token();
+                const created = {
+                    id: yield* safeId(),
+                    name: input.name,
+                    prefix: plaintextToken.slice(0, 10),
+                    scopes: [...input.scopes],
+                    createdAt: at,
+                    lastUsedAt: null,
+                    expiresAt: null,
+                };
+                // Fever clients send MD5(username:token); store a hash of it.
+                const feverVerifierHash = input.scopes.includes('fever')
+                    ? yield* hash(
+                          md5Hex(`${session.user.username}:${plaintextToken}`),
+                      )
+                    : null;
+                yield* repository.createAppToken({
+                    userId: session.user.id,
+                    token: created,
+                    tokenHash: yield* hash(plaintextToken),
+                    feverVerifierHash,
+                    eventId: yield* safeId(),
+                    now: at,
+                });
+                return { token: created, plaintextToken };
+            }),
+
+            revokeAppToken: Effect.fn('auth.appToken.revoke')(function* (
+                session: AuthenticatedSession,
+                tokenId: number,
+            ) {
+                yield* repository.revokeAppToken({
+                    userId: session.user.id,
+                    tokenId,
+                    eventId: yield* safeId(),
+                    now: yield* now,
+                });
+            }),
+
+            /** Google Reader ClientLogin: the username and its app token. */
+            authenticateAppToken: (input: {
+                readonly username: string;
+                readonly plaintextToken: string;
+                readonly requiredScope: AppTokenScope;
+            }) => authenticateTokenHash(input),
+
+            /** An app token alone, as sent with each protocol request. */
+            authenticateAppTokenCredential: (input: {
+                readonly plaintextToken: string;
+                readonly requiredScope: AppTokenScope;
+            }) => authenticateTokenHash(input),
+
+            authenticateFeverApiKey: Effect.fn(
+                'auth.appToken.authenticateFever',
+            )(function* (apiKey: string) {
+                if (!/^[0-9a-fA-F]{32}$/u.test(apiKey)) {
+                    return yield* new AuthenticationFailed();
+                }
+                const at = yield* now;
+                const result = yield* repository.authenticateFeverVerifier({
+                    verifierHash: yield* hash(apiKey.toLowerCase()),
+                    now: at,
+                    lastUsedThrottleCutoff:
+                        at - APP_TOKEN_LAST_USED_THROTTLE_MS,
+                });
+                return result;
+            }),
+        };
     });
 
-    return {
-        authenticationOptions,
-        verifyAuthentication,
-        accessRegistrationOptions,
-        accessRegistrationVerify,
-        devLoginUsernames,
-        devLogin,
-        passkeyRegistrationOptions,
-        passkeyRegistrationVerify,
-        authenticateSession,
-        authorizeMutation,
-        revokeSession,
-        listPasskeys,
-        deletePasskey,
-        createEnrollmentLink,
-        createRecoveryLink,
-        revokeAccessLink,
-        listAppTokens,
-        createAppToken,
-        revokeAppToken,
-        authenticateAppToken,
-        authenticateAppTokenCredential,
-        authenticateFeverApiKey,
-    };
-};
+export type AuthService = Effect.Success<ReturnType<typeof makeAuthService>>;
 
-export type AuthService = ReturnType<typeof makeAuthService>;
+/** What every authenticated route needs: the config and the service. */
+export interface AuthRuntime {
+    readonly config: AuthConfig;
+    readonly service: AuthService;
+    readonly operator?: AuthOperator;
+}
+
+/** Builds auth for `env`. It needs the Database. */
+export const makeAuthRuntime = (env: Env) =>
+    Effect.gen(function* () {
+        const config = yield* parseAuthConfig(env);
+        const turnstile =
+            config.turnstileSecretKey === null
+                ? undefined
+                : makeTurnstileValidator({
+                      secretKey: config.turnstileSecretKey,
+                      expectedHostname: config.rpId,
+                  });
+        return {
+            config,
+            service: yield* makeAuthService({
+                config,
+                webAuthn: makeWebAuthn(),
+                ...(turnstile === undefined ? {} : { turnstile }),
+            }),
+            operator: yield* makeAuthOperator(config, env.AUTH_OPERATOR_SECRET),
+        } satisfies AuthRuntime;
+    }).pipe(Effect.provide(AuthRepository.layer));
+
+export class Auth extends Context.Service<Auth, AuthRuntime>()(
+    'larafeed/Auth',
+) {
+    /** Auth for `env`; it still needs the Database. */
+    static readonly layer = (env: Env) =>
+        Layer.effect(Auth, makeAuthRuntime(env));
+}

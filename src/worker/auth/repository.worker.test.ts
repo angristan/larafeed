@@ -3,13 +3,14 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { makeD1 } from '../infrastructure/d1';
+import { buildService } from '../test/services';
 import { sha256Bytes } from './crypto';
 import { AuthenticationFailed } from './errors';
-import { makeAuthRepository } from './repository';
+import { AuthRepository } from './repository';
 import { AUTH_CLEANUP_BATCH_SIZE } from './service';
 
 const d1 = makeD1(env.DB);
-const repository = makeAuthRepository(d1);
+const repository = buildService(AuthRepository.make);
 const now = 2_100_000_000_000;
 
 const bytes = (value: number) => new Uint8Array(32).fill(value);
@@ -177,7 +178,7 @@ describe('authentication D1 repository', () => {
         await Effect.runPromise(
             repository.issueAccessChallenge({
                 id: challengeId,
-                context: access,
+                linkId: access.linkId,
                 challengeHash,
                 rpId: 'larafeed-test.stanislas.cloud',
                 origin: 'https://larafeed-test.stanislas.cloud',
@@ -188,14 +189,16 @@ describe('authentication D1 repository', () => {
         const context = await Effect.runPromise(
             repository.consumeRegistrationChallenge({
                 challengeId,
-                accessTokenHash: linkTokenHash,
+                owner: { accessTokenHash: linkTokenHash },
                 now: now + 1,
             }),
         );
         await Effect.runPromise(
             repository.completeRegistration({
-                context,
-                accessTokenHash: linkTokenHash,
+                accessLinkId: context.accessLinkId,
+                purpose: context.purpose,
+                userId: context.user.id,
+                owner: { accessTokenHash: linkTokenHash },
                 passkey: {
                     id: newPasskeyId,
                     credentialId: new Uint8Array([33, 34]),
@@ -498,8 +501,6 @@ describe('authentication D1 repository', () => {
                     name: 'Reader client',
                     prefix: plaintextToken.slice(0, 10),
                     scopes: ['google-reader', 'fever'],
-                    createdAt: now,
-                    lastUsedAt: null,
                     expiresAt: null,
                 },
                 tokenHash,

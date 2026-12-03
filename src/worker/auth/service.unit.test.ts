@@ -1,13 +1,15 @@
 import { Effect } from 'effect';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AuthConfig } from './config';
 import { md5Hex, sha256Bytes } from './crypto';
 import { CsrfInvalid } from './errors';
-import type { AuthRepository } from './repository';
+import { AuthRepository } from './repository';
 import {
     ACCESS_LINK_RETENTION_MS,
     AUTH_CLEANUP_BATCH_SIZE,
+    type AuthOptions,
     EXPIRED_SESSION_RETENTION_MS,
     makeAuthService,
     REVOKED_SESSION_RETENTION_MS,
@@ -48,17 +50,32 @@ const config: AuthConfig = {
 const unusedWebAuthn = {} as WebAuthn;
 const unusedTurnstile = {} as TurnstileValidator;
 
-const makeService = (
-    repository: Partial<AuthRepository> = {},
-    now = 2_000_000_000_000,
+type Repository = AuthRepository['Service'];
+
+const buildService = (
+    options: AuthOptions,
+    repository: Partial<Repository> = {},
 ) =>
-    makeAuthService({
-        repository: repository as AuthRepository,
-        webAuthn: unusedWebAuthn,
-        turnstile: unusedTurnstile,
-        config,
-        now: () => now,
-    });
+    Effect.runSync(
+        makeAuthService(options).pipe(
+            Effect.provideService(AuthRepository, repository as Repository),
+        ),
+    );
+
+const makeService = (repository: Partial<Repository> = {}) =>
+    buildService(
+        { webAuthn: unusedWebAuthn, turnstile: unusedTurnstile, config },
+        repository,
+    );
+
+/** Runs `effect` with Effect's clock at `now`. */
+const runAt = <A, E>(now: number, effect: Effect.Effect<A, E>) =>
+    Effect.runPromise(
+        TestClock.setTime(now).pipe(
+            Effect.andThen(effect),
+            Effect.provide(TestClock.layer()),
+        ),
+    );
 
 describe('authentication service request guards', () => {
     it('requires exact Origin, JSON, and matching double-submit CSRF tokens', async () => {
@@ -125,7 +142,7 @@ describe('authentication service request guards', () => {
                   readonly feverVerifierHash: Uint8Array | null;
               }
             | undefined;
-        const repository: Partial<AuthRepository> = {
+        const repository: Partial<Repository> = {
             createAppToken: (input) => {
                 stored = {
                     tokenHash: input.tokenHash,
@@ -177,7 +194,7 @@ describe('authentication service request guards', () => {
                   readonly lastSeenThrottleCutoff: number;
               }
             | undefined;
-        const repository: Partial<AuthRepository> = {
+        const repository: Partial<Repository> = {
             findSession: (input) => {
                 observed = input;
                 return Effect.succeed({
@@ -198,8 +215,9 @@ describe('authentication service request guards', () => {
             },
         };
 
-        const authenticated = await Effect.runPromise(
-            makeService(repository, now).authenticateSession('session-token'),
+        const authenticated = await runAt(
+            now,
+            makeService(repository).authenticateSession('session-token'),
         );
 
         expect(authenticated.createdAt).toBe(now - 1_000);
@@ -210,11 +228,7 @@ describe('authentication service request guards', () => {
     });
 
     it('fails closed when enabled without a token or verifier', async () => {
-        const service = makeAuthService({
-            repository: {} as AuthRepository,
-            webAuthn: {} as WebAuthn,
-            config,
-        });
+        const service = buildService({ webAuthn: {} as WebAuthn, config });
 
         await expect(
             Effect.runPromise(service.authenticationOptions({})),
@@ -223,22 +237,23 @@ describe('authentication service request guards', () => {
 
     it('issues passkey challenges without a Turnstile dependency when disabled', async () => {
         const issueAuthenticationChallenge = vi.fn(() => Effect.void);
-        const service = makeAuthService({
-            repository: {
+        const service = buildService(
+            {
+                webAuthn: {
+                    authenticationOptions: () =>
+                        Effect.succeed({ challenge: 'challenge' }),
+                } as unknown as WebAuthn,
+                config: {
+                    ...config,
+                    turnstileSiteKey: null,
+                    turnstileSecretKey: null,
+                },
+            },
+            {
                 cleanupRetainedRecords: () => Effect.void,
                 issueAuthenticationChallenge,
-            } as unknown as AuthRepository,
-            webAuthn: {
-                authenticationOptions: () =>
-                    Effect.succeed({ challenge: 'challenge' }),
-            } as unknown as WebAuthn,
-            config: {
-                ...config,
-                turnstileSiteKey: null,
-                turnstileSecretKey: null,
             },
-            now: () => 2_000_000_000_000,
-        });
+        );
 
         await expect(
             Effect.runPromise(service.authenticationOptions({})),
@@ -250,23 +265,22 @@ describe('authentication service request guards', () => {
         const now = 2_000_000_000_000;
         const cleanupRetainedRecords = vi.fn(() => Effect.void);
         const issueAuthenticationChallenge = vi.fn(() => Effect.void);
-        const service = makeAuthService({
-            repository: {
-                cleanupRetainedRecords,
-                issueAuthenticationChallenge,
-            } as unknown as AuthRepository,
-            webAuthn: {
-                authenticationOptions: () =>
-                    Effect.succeed({ challenge: 'challenge' }),
-            } as unknown as WebAuthn,
-            turnstile: {
-                verify: () => Effect.void,
-            } as unknown as TurnstileValidator,
-            config,
-            now: () => now,
-        });
+        const service = buildService(
+            {
+                webAuthn: {
+                    authenticationOptions: () =>
+                        Effect.succeed({ challenge: 'challenge' }),
+                } as unknown as WebAuthn,
+                turnstile: {
+                    verify: () => Effect.void,
+                } as unknown as TurnstileValidator,
+                config,
+            },
+            { cleanupRetainedRecords, issueAuthenticationChallenge },
+        );
 
-        await Effect.runPromise(
+        await runAt(
+            now,
             service.authenticationOptions({ turnstileToken: 'valid' }),
         );
 

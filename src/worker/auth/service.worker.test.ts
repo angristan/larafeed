@@ -3,11 +3,16 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { makeD1 } from '../infrastructure/d1';
+import { atTime, buildService } from '../test/services';
 import type { AuthConfig } from './config';
 import { sha256Bytes } from './crypto';
 import { AuthenticationFailed, WebAuthnOperationError } from './errors';
-import { makeAuthRepository } from './repository';
-import { makeAuthService, TURNSTILE_ACTIONS } from './service';
+import { AuthRepository } from './repository';
+import {
+    type AuthOptions,
+    makeAuthService,
+    TURNSTILE_ACTIONS,
+} from './service';
 import type { TurnstileValidator } from './turnstile';
 import type { WebAuthn } from './webauthn';
 
@@ -41,6 +46,15 @@ const config: AuthConfig = {
         path: '/',
     },
 };
+
+const makeService = (options: Omit<AuthOptions, 'config'>) =>
+    buildService(
+        makeAuthService({ ...options, config }).pipe(
+            Effect.provide(AuthRepository.layer),
+        ),
+    );
+const run = <A, E>(effect: Effect.Effect<A, E>) =>
+    Effect.runPromise(effect.pipe(atTime(now)));
 
 describe('authentication ceremony service', () => {
     it('consumes a challenge before failed cryptographic verification', async () => {
@@ -108,14 +122,8 @@ describe('authentication ceremony service', () => {
             verifyRegistration: () =>
                 Effect.die(new Error('unused registration seam')),
         };
-        const service = makeAuthService({
-            repository: makeAuthRepository(d1),
-            webAuthn,
-            turnstile,
-            config,
-            now: () => now,
-        });
-        const options = await Effect.runPromise(
+        const service = makeService({ webAuthn, turnstile });
+        const options = await run(
             service.authenticationOptions({ turnstileToken: 'human' }),
         );
         const request = {
@@ -125,10 +133,10 @@ describe('authentication ceremony service', () => {
         };
 
         await expect(
-            Effect.runPromise(service.verifyAuthentication(request)),
+            run(service.verifyAuthentication(request)),
         ).rejects.toBeInstanceOf(AuthenticationFailed);
         await expect(
-            Effect.runPromise(service.verifyAuthentication(request)),
+            run(service.verifyAuthentication(request)),
         ).rejects.toBeInstanceOf(AuthenticationFailed);
 
         expect(verificationCalls).toBe(1);
@@ -199,17 +207,11 @@ describe('authentication ceremony service', () => {
             verifyRegistration: () =>
                 Effect.die(new Error('unused registration seam')),
         };
-        const service = makeAuthService({
-            repository: makeAuthRepository(d1),
-            webAuthn,
-            turnstile,
-            config,
-            now: () => now,
-        });
-        const options = await Effect.runPromise(
+        const service = makeService({ webAuthn, turnstile });
+        const options = await run(
             service.authenticationOptions({ turnstileToken: 'human' }),
         );
-        const result = await Effect.runPromise(
+        const result = await run(
             service.verifyAuthentication({
                 challengeId: options.challengeId,
                 turnstileToken: 'human',

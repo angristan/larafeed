@@ -1,29 +1,19 @@
 import { type ApiErrorCode, ApiErrorResponse } from '@shared/http';
-import { Context, Effect, Exit, Layer, Schema } from 'effect';
+import { type Context, Effect, Exit, Layer, Schema } from 'effect';
 import type { Hono, Context as HonoContext } from 'hono';
 import { getCookie } from 'hono/cookie';
 
-import { type AuthRuntime, makeDefaultAuthRuntime } from '../auth/routes';
-import type { AuthenticatedSession } from '../auth/service';
+import { Auth, type AuthenticatedSession } from '../auth/service';
 import { Database } from '../db/database';
 import { ValidationError } from '../errors';
-import { makeD1 } from '../infrastructure/d1';
 import { recoverHttpCause } from './failures';
 import { isRequestBodyTooLarge, readBoundedJsonBody } from './request-body';
 
-export class Auth extends Context.Service<Auth, AuthRuntime>()(
-    'larafeed/Auth',
-) {
-    static readonly layer = (env: Env) =>
-        Layer.effect(
-            Auth,
-            Effect.suspend(() => makeDefaultAuthRuntime(env, makeD1(env.DB))),
-        );
-}
+export { Auth };
 
 /** The services every API request gets: D1 through Drizzle, and auth. */
 export const requestLayer = (env: Env) =>
-    Layer.merge(Database.layer(env.DB), Auth.layer(env));
+    Auth.layer(env).pipe(Layer.provideMerge(Database.layer(env.DB)));
 
 /**
  * Builds `layer(env)` once per `env` object and reuses the services for
@@ -176,10 +166,15 @@ export const parseId = (value: string | undefined) => {
         : Effect.fail(new ValidationError());
 };
 
-const decodeJsonBody = <S extends Schema.ConstraintDecoder<unknown>>(
+/**
+ * Reads and decodes a JSON body. A body that does not match `schema` fails
+ * with `invalid(body)`, a ValidationError by default.
+ */
+export const decodeJsonBody = <S extends Schema.ConstraintDecoder<unknown>>(
     request: Request,
     schema: S,
     maxBytes: number,
+    invalid: (body: unknown) => unknown = () => new ValidationError(),
 ) =>
     readBoundedJsonBody(request, maxBytes).pipe(
         Effect.mapError((error) =>
@@ -188,14 +183,24 @@ const decodeJsonBody = <S extends Schema.ConstraintDecoder<unknown>>(
         Effect.flatMap((body) =>
             Schema.decodeUnknownEffect(schema, { onExcessProperty: 'error' })(
                 body,
-            ).pipe(Effect.mapError(() => new ValidationError())),
+            ).pipe(Effect.mapError(() => invalid(body))),
         ),
     );
 
-const jsonResponse = (
+/** Adds `extra`, such as Set-Cookie, to the JSON headers. */
+const withHeaders = (extra: Headers | undefined): HeadersInit => {
+    if (extra === undefined) return JSON_HEADERS;
+    const headers = new Headers(JSON_HEADERS);
+    for (const [name, value] of extra) headers.append(name, value);
+    return headers;
+};
+
+/** Checks `value` against `schema` and encodes it as a JSON response. */
+export const jsonResponse = (
     schema: Schema.ConstraintCodec<unknown>,
     value: unknown,
     status = 200,
+    headers?: Headers,
 ) =>
     Schema.decodeUnknownEffect(schema)(value).pipe(
         Effect.flatMap(Schema.encodeUnknownEffect(schema)),
@@ -203,10 +208,23 @@ const jsonResponse = (
             (body) =>
                 new Response(JSON.stringify(body), {
                     status,
-                    headers: JSON_HEADERS,
+                    headers: withHeaders(headers),
                 }),
         ),
     );
+
+/** A 204 response, with `headers` such as Set-Cookie. */
+export const noContentResponse = (headers?: Headers) => {
+    const response = new Response(null, {
+        status: 204,
+        headers: { 'cache-control': 'no-store' },
+    });
+    // Set-Cookie headers getSetCookie() reads must be appended one by one.
+    for (const [name, value] of headers ?? []) {
+        response.headers.append(name, value);
+    }
+    return response;
+};
 
 export interface RouteInput<Id extends string, Body> {
     readonly request: Request;
@@ -219,6 +237,10 @@ export interface RouteInput<Id extends string, Body> {
     readonly body: Body;
     /** A raw path parameter, for a route that must check it after the body. */
     readonly param: (name: string) => string | undefined;
+    /** The value of the request cookie `name`. */
+    readonly cookie: (name: string) => string | undefined;
+    /** Headers to add to the response, such as Set-Cookie. */
+    readonly responseHeaders: Headers;
 }
 
 interface RequestSpec<
@@ -228,6 +250,8 @@ interface RequestSpec<
 > {
     readonly ids?: readonly Id[];
     readonly body?: Body;
+    /** Maps a body that does not match `body` to an error. */
+    readonly invalidBody?: (body: unknown) => unknown;
     /**
      * Runs after authentication, before the path IDs and the body are
      * decoded: a rate limit or a feature switch that must answer first.
@@ -243,8 +267,9 @@ interface RouteSpec<
     Response extends Schema.ConstraintCodec<unknown>,
     R,
 > extends RequestSpec<Id, Body, R> {
-    readonly response: Response;
-    /** The success status; 200 by default. */
+    /** Without a response schema, the route answers 204 No Content. */
+    readonly response?: Response;
+    /** The status of a JSON response: 200 by default. */
     readonly status?: number;
 }
 
@@ -302,7 +327,10 @@ export const apiRoutes = <R>(options: {
         handler: (
             input: RouteInput<Id, Body['Type']>,
         ) => Effect.Effect<A, unknown, R | Auth>,
-        respond: (value: A) => Effect.Effect<Response, unknown>,
+        respond: (
+            value: A,
+            headers: Headers | undefined,
+        ) => Effect.Effect<Response, unknown>,
     ) => {
         options.app.on(method, path, (context) => {
             const request = context.req.raw;
@@ -320,7 +348,10 @@ export const apiRoutes = <R>(options: {
                               request,
                               spec.body,
                               options.maxBodyBytes,
+                              spec.invalidBody,
                           );
+                // Created on first use: most routes add no headers.
+                let responseHeaders: Headers | undefined;
                 const value = yield* handler({
                     request,
                     env: context.env,
@@ -329,8 +360,13 @@ export const apiRoutes = <R>(options: {
                     ids,
                     body,
                     param: (name) => context.req.param(name),
+                    cookie: (name) => getCookie(context, name),
+                    get responseHeaders() {
+                        responseHeaders ??= new Headers();
+                        return responseHeaders;
+                    },
                 });
-                return yield* respond(value);
+                return yield* respond(value, responseHeaders);
             }).pipe(provideServices(context.env));
             return runRequest(request, program, errorResponse);
         });
@@ -340,7 +376,7 @@ export const apiRoutes = <R>(options: {
         (method: HttpMethod) =>
         <
             Id extends string,
-            Response extends Schema.ConstraintCodec<unknown>,
+            Response extends Schema.ConstraintCodec<unknown> = Schema.Void,
             Body extends Schema.ConstraintDecoder<unknown> = never,
         >(
             path: string,
@@ -349,8 +385,10 @@ export const apiRoutes = <R>(options: {
                 input: RouteInput<Id, Body['Type']>,
             ) => Effect.Effect<Response['Encoded'], unknown, R | Auth>,
         ) =>
-            register(method, path, spec, handler, (value) =>
-                jsonResponse(spec.response, value, spec.status),
+            register(method, path, spec, handler, (value, headers) =>
+                spec.response === undefined
+                    ? Effect.succeed(noContentResponse(headers))
+                    : jsonResponse(spec.response, value, spec.status, headers),
             );
 
     return {

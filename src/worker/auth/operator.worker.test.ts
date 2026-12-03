@@ -2,10 +2,12 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { NotFound } from '../errors';
 import { makeD1 } from '../infrastructure/d1';
+import { atTime, buildService } from '../test/services';
 import type { AuthConfig } from './config';
 import { sha256Bytes } from './crypto';
-import { AuthConflict, AuthNotFound, Forbidden } from './errors';
+import { AuthConflict, Forbidden } from './errors';
 import { makeAuthOperator, OPERATOR_ACCESS_LINK_TTL_MS } from './operator';
 
 const now = 2_100_200_000_000;
@@ -39,13 +41,9 @@ const config: AuthConfig = {
     },
 };
 
-const operator = () =>
-    makeAuthOperator({
-        d1,
-        config,
-        operatorSecret,
-        now: () => now,
-    });
+const operator = buildService(makeAuthOperator(config, operatorSecret));
+const run = <A, E>(effect: Effect.Effect<A, E>) =>
+    Effect.runPromise(effect.pipe(atTime(now)));
 
 const bytes = (value: number) => new Uint8Array(32).fill(value);
 
@@ -109,8 +107,8 @@ beforeEach(async () => {
 
 describe('authentication operator', () => {
     it('creates the first enabled admin and stores only its enrollment token hash', async () => {
-        const result = await Effect.runPromise(
-            operator().createAccessLink(authorization, {
+        const result = await run(
+            operator.createAccessLink(authorization, {
                 mode: 'initial-admin',
                 username: 'initial-admin',
                 email: 'initial-admin@example.test',
@@ -200,8 +198,8 @@ describe('authentication operator', () => {
         await Effect.runPromise(insertUser(8_200_001, 'existing'));
 
         await expect(
-            Effect.runPromise(
-                operator().createAccessLink(authorization, {
+            run(
+                operator.createAccessLink(authorization, {
                     mode: 'initial-admin',
                     username: 'too-late',
                     email: 'too-late@example.test',
@@ -220,8 +218,8 @@ describe('authentication operator', () => {
             insertUser(adminId, 'recoverable', { admin: true }),
         );
 
-        const result = await Effect.runPromise(
-            operator().createAccessLink(authorization, {
+        const result = await run(
+            operator.createAccessLink(authorization, {
                 mode: 'recover-admin',
                 userId: adminId,
             }),
@@ -288,13 +286,13 @@ describe('authentication operator', () => {
 
         for (const userId of [nonAdminId, disabledAdminId]) {
             await expect(
-                Effect.runPromise(
-                    operator().createAccessLink(authorization, {
+                run(
+                    operator.createAccessLink(authorization, {
                         mode: 'recover-admin',
                         userId,
                     }),
                 ),
-            ).rejects.toBeInstanceOf(AuthNotFound);
+            ).rejects.toBeInstanceOf(NotFound);
         }
         expect(await rowCount('user_access_links')).toBe(0);
         expect(await rowCount('security_events')).toBe(0);
@@ -316,7 +314,7 @@ describe('authentication operator', () => {
             'Bearer incorrect-secret',
         ]) {
             await expect(
-                Effect.runPromise(operator().createAccessLink(header, input)),
+                run(operator.createAccessLink(header, input)),
             ).rejects.toBeInstanceOf(Forbidden);
         }
         expect(await rowCount('users')).toBe(0);
@@ -324,16 +322,16 @@ describe('authentication operator', () => {
 
     it('allows only one winner across concurrent initial-admin batches', async () => {
         const attempts = await Promise.allSettled([
-            Effect.runPromise(
-                operator().createAccessLink(authorization, {
+            run(
+                operator.createAccessLink(authorization, {
                     mode: 'initial-admin',
                     username: 'race-one',
                     email: 'race-one@example.test',
                     displayName: 'Race One',
                 }),
             ),
-            Effect.runPromise(
-                operator().createAccessLink(authorization, {
+            run(
+                operator.createAccessLink(authorization, {
                     mode: 'initial-admin',
                     username: 'race-two',
                     email: 'race-two@example.test',

@@ -5,14 +5,14 @@ import { describe, expect, it } from 'vitest';
 import type { AuthConfig } from '../auth/config';
 import { md5Hex, sha256Bytes } from '../auth/crypto';
 import { AuthenticationFailed } from '../auth/errors';
-import { makeAuthRepository } from '../auth/repository';
+import { AuthRepository } from '../auth/repository';
 import { makeAuthService } from '../auth/service';
 import type { TurnstileValidator } from '../auth/turnstile';
 import type { WebAuthn } from '../auth/webauthn';
 import { makeD1 } from '../infrastructure/d1';
+import { atTime, buildService } from '../test/services';
 
 const d1 = makeD1(env.DB);
-const repository = makeAuthRepository(d1);
 const now = 1_920_000_000_000;
 const bytes = (value: number) => new Uint8Array(32).fill(value % 251 || 1);
 const config = {
@@ -25,13 +25,15 @@ const config = {
     sessionCookie: {},
     csrfCookie: {},
 } as AuthConfig;
-const service = makeAuthService({
-    repository,
-    webAuthn: {} as WebAuthn,
-    turnstile: {} as TurnstileValidator,
-    config,
-    now: () => now,
-});
+const service = buildService(
+    makeAuthService({
+        webAuthn: {} as WebAuthn,
+        turnstile: {} as TurnstileValidator,
+        config,
+    }).pipe(Effect.provide(AuthRepository.layer)),
+);
+const run = <A, E>(effect: Effect.Effect<A, E>) =>
+    Effect.runPromise(effect.pipe(atTime(now)));
 
 const insertUser = (id: number, username: string, disabled = false) =>
     d1.run({
@@ -97,7 +99,7 @@ describe('compatibility app-token authentication', () => {
             expiresAt: now + 1_000,
             csrfTokenHash: bytes(1),
         };
-        const created = await Effect.runPromise(
+        const created = await run(
             service.createAppToken(session, {
                 name: 'Reeder',
                 scopes: ['google-reader', 'fever'],
@@ -126,10 +128,10 @@ describe('compatibility app-token authentication', () => {
         expect(verifier).toHaveLength(32);
         expect(verifier).not.toEqual(new TextEncoder().encode(apiKey));
         await expect(
-            Effect.runPromise(service.authenticateFeverApiKey(apiKey)),
+            run(service.authenticateFeverApiKey(apiKey)),
         ).resolves.toMatchObject({ tokenId: stored?.id, user: { id: userId } });
         await expect(
-            Effect.runPromise(
+            run(
                 service.authenticateAppTokenCredential({
                     plaintextToken: created.plaintextToken,
                     requiredScope: 'google-reader',
@@ -144,10 +146,10 @@ describe('compatibility app-token authentication', () => {
             }),
         );
         await expect(
-            Effect.runPromise(service.authenticateFeverApiKey(apiKey)),
+            run(service.authenticateFeverApiKey(apiKey)),
         ).rejects.toBeInstanceOf(AuthenticationFailed);
         await expect(
-            Effect.runPromise(
+            run(
                 service.authenticateAppTokenCredential({
                     plaintextToken: created.plaintextToken,
                     requiredScope: 'google-reader',
@@ -208,7 +210,7 @@ describe('compatibility app-token authentication', () => {
                 expired: item.expired,
             });
             const feverAttempt = expect(
-                Effect.runPromise(service.authenticateFeverApiKey(apiKey)),
+                run(service.authenticateFeverApiKey(apiKey)),
             );
             if (item.feverAllowed) {
                 await feverAttempt.resolves.toMatchObject({
@@ -219,7 +221,7 @@ describe('compatibility app-token authentication', () => {
             }
 
             const googleAttempt = expect(
-                Effect.runPromise(
+                run(
                     service.authenticateAppTokenCredential({
                         plaintextToken: plaintext,
                         requiredScope: 'google-reader',

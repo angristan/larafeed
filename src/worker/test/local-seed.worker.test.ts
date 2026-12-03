@@ -10,7 +10,7 @@ import {
 import { buildSeedPlan, DAY } from '../../../scripts/seed/plan';
 import { seedStatements } from '../../../scripts/seed/sql';
 import { createApp } from '../app';
-import { makeAuthRepository } from '../auth/repository';
+import { AuthRepository } from '../auth/repository';
 import { Charts } from '../charts/service';
 import { makeD1 } from '../infrastructure/d1';
 import { makeMcpRepository } from '../mcp/repository';
@@ -184,7 +184,7 @@ describe('local development seed', () => {
         expect(opmlImport?.errors).toHaveLength(2);
 
         const tokens = await Effect.runPromise(
-            makeAuthRepository(d1).listAppTokens(USER_ID),
+            buildService(AuthRepository.make).listAppTokens(USER_ID),
         );
         expect(tokens).toHaveLength(2);
 
