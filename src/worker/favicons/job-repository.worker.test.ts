@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest';
 
 import { Database } from '../db/database';
 import { makeD1 } from '../infrastructure/d1';
-import { makeJobRepository } from '../jobs/repository';
+import { JobRepository } from '../jobs/repository';
+import { buildService } from '../test/services';
 import { FaviconJobs } from './job-repository';
 import { FAVICON_REFRESH_JOB_KIND, FAVICON_REFRESH_TOPIC } from './job-types';
 
@@ -385,8 +386,8 @@ describe('favicon durable job repository', () => {
             lease_owner: 'dispatcher',
             sent_at: null,
         });
-        const jobs = makeJobRepository(d1);
-        await jobs.cleanupTerminalJobs(now + 3_001, 100);
+        const jobs = buildService(JobRepository.make);
+        await Effect.runPromise(jobs.cleanupTerminalJobs(now + 3_001, 100));
         await expect(jobExists()).resolves.toBe(true);
 
         await expect(
@@ -404,7 +405,7 @@ describe('favicon durable job repository', () => {
             sent_at: now + 61_001,
         });
 
-        await jobs.cleanupTerminalJobs(now + 3_001, 100);
+        await Effect.runPromise(jobs.cleanupTerminalJobs(now + 3_001, 100));
         await expect(jobExists()).resolves.toBe(false);
         await expect(outbox()).resolves.toBeNull();
     });

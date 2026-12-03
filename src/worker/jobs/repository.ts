@@ -35,7 +35,6 @@ import {
 } from '../db/schema';
 import { InvariantError, NotFound } from '../errors';
 import { MAX_PUBLISHER_REFRESH_INTERVAL_MS } from '../feeds/limits';
-import type { D1 } from '../infrastructure/d1';
 import { parseStoredFilterRules } from '../subscriptions/filter';
 import { RefreshLeaseLostError } from './errors';
 import {
@@ -1895,33 +1894,3 @@ export class JobRepository extends Context.Service<JobRepository>()(
 ) {
     static readonly layer = Layer.effect(JobRepository, make);
 }
-
-/**
- * The Promise API that favicons/job-repository.worker.test.ts still calls.
- * New code uses JobRepository.
- */
-export const makeJobRepository = (d1: D1) => ({
-    cleanupTerminalJobs: (cutoff: number, limit: number) =>
-        Effect.runPromise(
-            d1
-                .run({
-                    sql: `DELETE FROM jobs
-                        WHERE id IN (
-                            SELECT j.id FROM jobs j
-                            WHERE j.state IN ('succeeded', 'dead_lettered', 'canceled')
-                              AND j.completed_at < ?
-                              AND NOT EXISTS (
-                                SELECT 1 FROM outbox_messages o
-                                WHERE o.job_id = j.id AND o.state = 'leased'
-                              )
-                            ORDER BY j.completed_at, j.id LIMIT ?
-                        )
-                        RETURNING id`,
-                    bindings: [
-                        cutoff,
-                        boundedLimit(limit, MAX_TERMINAL_JOB_CLEANUP),
-                    ],
-                })
-                .pipe(Effect.map((result) => result.results.length)),
-        ),
-});

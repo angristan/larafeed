@@ -15,27 +15,3 @@ export class ManualRefreshCooldownError extends Schema.TaggedError<ManualRefresh
     'ManualRefreshCooldownError',
     { feedId: Schema.Number, retryAt: Schema.Number },
 ) {}
-
-// The favicon job repository still throws these two. New code uses the
-// shared StorageError and InvariantError.
-export class JobStorageError extends Error {
-    readonly _tag = 'JobStorageError';
-    readonly operation: string;
-
-    constructor(operation: string, cause: unknown) {
-        super(`Job storage operation failed: ${operation}`, { cause });
-        this.name = 'JobStorageError';
-        this.operation = operation;
-    }
-}
-
-export class JobInvariantError extends Error {
-    readonly _tag = 'JobInvariantError';
-    readonly operation: string;
-
-    constructor(operation: string, message: string) {
-        super(`Job invariant failed during ${operation}: ${message}`);
-        this.name = 'JobInvariantError';
-        this.operation = operation;
-    }
-}
