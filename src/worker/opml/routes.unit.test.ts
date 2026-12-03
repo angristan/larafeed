@@ -248,4 +248,28 @@ describe('OPML routes', () => {
             error: { code: 'not_found', message: 'Not found' },
         });
     });
+
+    it('answers 503 when the rate limiter fails', async () => {
+        const exportOpml = vi.fn(() => Effect.succeed('<opml />'));
+        const app = opmlApp({
+            auth: { authenticateSession: () => Effect.succeed(session) },
+            opml: { exportOpml },
+            limit: () => Promise.reject(new Error('limiter unavailable')),
+        });
+
+        const result = await app.request(
+            '/api/opml/export',
+            { headers: { Cookie: `${config.sessionCookie.name}=session` } },
+            {} as Env,
+        );
+
+        expect(result.status).toBe(503);
+        await expect(result.json()).resolves.toEqual({
+            error: {
+                code: 'service_unavailable',
+                message: 'Service unavailable',
+            },
+        });
+        expect(exportOpml).not.toHaveBeenCalled();
+    });
 });

@@ -2,7 +2,7 @@ import { Cause, Clock, Context, Effect, Layer } from 'effect';
 
 import { generateRandomToken, generateSafeId } from '../auth/crypto';
 import { Database } from '../db/database';
-import { RateLimited } from '../errors';
+import { RateLimited, StorageError } from '../errors';
 import { type FeedRefreshError, isFeedRefreshError } from '../feeds/errors';
 import { validateFeedUrl } from '../feeds/policy';
 import {
@@ -626,11 +626,13 @@ const make = (options: OpmlOptions) =>
                 : Effect.fail(new OpmlFeatureDisabled()),
             /** Fails with RateLimited when the user used up `route`. */
             limit: (userId: number, route: 'create' | 'read' | 'export') =>
-                Effect.promise(() =>
-                    options.rateLimiter.limit({
-                        key: `opml:${route}:${userId}`,
-                    }),
-                ).pipe(
+                Effect.tryPromise({
+                    try: () =>
+                        options.rateLimiter.limit({
+                            key: `opml:${route}:${userId}`,
+                        }),
+                    catch: (cause) => new StorageError({ cause }),
+                }).pipe(
                     Effect.flatMap((outcome) =>
                         outcome.success
                             ? Effect.void
