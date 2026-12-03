@@ -12,8 +12,8 @@ import {
     ChartsPage,
     ReadingChartsPage,
     RefreshChartsPage,
-    refreshAttemptSeries,
 } from './ChartsPage';
+import { refreshAttemptSeries } from './charts/charts';
 
 const request: ChartRequest = {
     range: '30',
