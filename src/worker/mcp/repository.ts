@@ -12,7 +12,6 @@ import {
     users,
 } from '../db/schema';
 import { InvariantError, StorageError } from '../errors';
-import type { D1 } from '../infrastructure/d1';
 
 /*
  * The per-user MCP opt-in (users.mcp_enabled_at) and one row per connected
@@ -266,34 +265,3 @@ export class McpRepository extends Context.Service<McpRepository>()(
 ) {
     static readonly layer = Layer.effect(McpRepository, make);
 }
-
-/**
- * The two reads test/local-seed.worker.test.ts makes, on the old D1 wrapper.
- * Delete once that test uses McpRepository.
- */
-export const makeMcpRepository = (d1: D1) => ({
-    getAccess: (userId: number) =>
-        d1
-            .first<{ enabled: number }>({
-                sql: `SELECT mcp_enabled_at IS NOT NULL AS enabled FROM users
-                      WHERE id = ? AND disabled_at IS NULL`,
-                bindings: [userId],
-            })
-            .pipe(
-                Effect.map((row) => ({ enabled: row?.enabled === 1 })),
-                Effect.mapError((cause) => new StorageError({ cause })),
-            ),
-    activeConnectionIds: (userId: number) =>
-        d1
-            .all<{ id: number }>({
-                sql: `SELECT id FROM mcp_connections
-                      WHERE user_id = ? AND revoked_at IS NULL`,
-                bindings: [userId],
-            })
-            .pipe(
-                Effect.map(
-                    ({ results }) => new Set(results.map((row) => row.id)),
-                ),
-                Effect.mapError((cause) => new StorageError({ cause })),
-            ),
-});

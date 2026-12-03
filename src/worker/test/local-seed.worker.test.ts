@@ -12,8 +12,7 @@ import { seedStatements } from '../../../scripts/seed/sql';
 import { createApp } from '../app';
 import { AuthRepository } from '../auth/repository';
 import { Charts } from '../charts/service';
-import { makeD1 } from '../infrastructure/d1';
-import { makeMcpRepository } from '../mcp/repository';
+import { McpRepository } from '../mcp/repository';
 import { OpmlRepository } from '../opml/repository';
 import { Reader } from '../reader/service';
 import { toFtsQuery } from '../search/query';
@@ -45,8 +44,6 @@ const runSeed = async () => {
     );
     return plan;
 };
-
-const d1 = makeD1(env.DB);
 
 describe('local development seed', () => {
     let plan: Awaited<ReturnType<typeof runSeed>>;
@@ -188,10 +185,8 @@ describe('local development seed', () => {
         );
         expect(tokens).toHaveLength(2);
 
-        const mcp = makeMcpRepository(d1);
-        expect((await Effect.runPromise(mcp.getAccess(USER_ID))).enabled).toBe(
-            true,
-        );
+        const mcp = buildService(McpRepository.make);
+        expect(await Effect.runPromise(mcp.hasAccess(USER_ID))).toBe(true);
         expect(
             await Effect.runPromise(mcp.activeConnectionIds(USER_ID)),
         ).toEqual(new Set([plan.mcpConnection.id]));
