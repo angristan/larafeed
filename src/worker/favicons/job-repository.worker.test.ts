@@ -3,13 +3,12 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { Database } from '../db/database';
-import { makeD1 } from '../infrastructure/d1';
 import { JobRepository } from '../jobs/repository';
+import { d1 } from '../test/d1';
 import { buildService } from '../test/services';
 import { FaviconJobs } from './job-repository';
 import { FAVICON_REFRESH_JOB_KIND, FAVICON_REFRESH_TOPIC } from './job-types';
 
-const d1 = makeD1(env.DB);
 const jobService = await Effect.runPromise(
     FaviconJobs.make.pipe(Effect.provide(Database.layer(env.DB))),
 );

@@ -1,8 +1,7 @@
-import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { makeD1 } from '../infrastructure/d1';
+import { d1 } from '../test/d1';
 import { atTime, buildService } from '../test/services';
 import { OpmlRepository } from './repository';
 import {
@@ -11,7 +10,6 @@ import {
     OPML_IMPORT_TOPIC,
 } from './types';
 
-const d1 = makeD1(env.DB);
 const repository = buildService(OpmlRepository.make);
 const run = <A>(effect: Effect.Effect<A, unknown>) => Effect.runPromise(effect);
 const at = <A>(now: number, effect: Effect.Effect<A, unknown>) =>

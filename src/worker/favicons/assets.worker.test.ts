@@ -4,10 +4,9 @@ import { describe, expect, it } from 'vitest';
 
 import { createApp } from '../app';
 import { Database } from '../db/database';
-import { makeD1 } from '../infrastructure/d1';
+import { d1 } from '../test/d1';
 import { FaviconAssets, normalizeFavicon } from './assets';
 
-const d1 = makeD1(env.DB);
 const assets = await Effect.runPromise(
     FaviconAssets.make.pipe(Effect.provide(Database.layer(env.DB))),
 );

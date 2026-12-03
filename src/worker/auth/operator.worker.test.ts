@@ -3,7 +3,7 @@ import { Effect } from 'effect';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { NotFound } from '../errors';
-import { makeD1 } from '../infrastructure/d1';
+import { d1 } from '../test/d1';
 import { atTime, buildService } from '../test/services';
 import type { AuthConfig } from './config';
 import { sha256Bytes } from './crypto';
@@ -13,7 +13,6 @@ import { makeAuthOperator, OPERATOR_ACCESS_LINK_TTL_MS } from './operator';
 const now = 2_100_200_000_000;
 const operatorSecret = 'operator-secret-only-from-a-worker-secret';
 const authorization = `Bearer ${operatorSecret}`;
-const d1 = makeD1(env.DB);
 
 const config: AuthConfig = {
     environment: 'test',

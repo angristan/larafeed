@@ -2,14 +2,13 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { makeD1 } from '../infrastructure/d1';
+import { d1 } from '../test/d1';
 import { buildService } from '../test/services';
 import { sha256Bytes } from './crypto';
 import { AuthenticationFailed } from './errors';
 import { AuthRepository } from './repository';
 import { AUTH_CLEANUP_BATCH_SIZE } from './service';
 
-const d1 = makeD1(env.DB);
 const repository = buildService(AuthRepository.make);
 const now = 2_100_000_000_000;
 

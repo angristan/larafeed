@@ -3,14 +3,13 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { NotFound } from '../errors';
-import { makeD1 } from '../infrastructure/d1';
+import { d1 } from '../test/d1';
 import { atTime, buildService } from '../test/services';
 import { SummaryContentChanged, SummaryGenerationInProgress } from './errors';
 import { SummaryRepository } from './repository';
 import { Summaries } from './service';
 import { SUMMARY_EMPTY_CONTENT_HTML } from './text';
 
-const d1 = makeD1(env.DB);
 const repository = buildService(SummaryRepository.make);
 const now = 1_900_000_000_000;
 const bytes = (value: number) => new Uint8Array(32).fill(value % 255 || 1);

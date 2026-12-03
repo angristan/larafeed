@@ -5,11 +5,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { Database } from '../db/database';
 import { NotFound } from '../errors';
-import { makeD1 } from '../infrastructure/d1';
+import { d1 } from '../test/d1';
 import { FaviconAssets } from './assets';
 import { FaviconConflict, Favicons } from './service';
 
-const d1 = makeD1(env.DB);
 const now = 1_900_000_000_000;
 const svg =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M0 0h32v32H0z"/></svg>';

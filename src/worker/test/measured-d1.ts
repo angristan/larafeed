@@ -35,8 +35,6 @@ export const measuredD1 = (inner: D1Database) => {
     };
     const d1: D1Database = {
         prepare: (query: string) => wrap(inner.prepare(query)),
-        // For makeD1, which runs everything in a session.
-        withSession: () => d1,
         batch: (statements: D1PreparedStatement[]) =>
             inner
                 .batch(

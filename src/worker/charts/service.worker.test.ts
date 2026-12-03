@@ -3,11 +3,10 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { NotFound } from '../errors';
-import { makeD1 } from '../infrastructure/d1';
+import { d1 } from '../test/d1';
 import { buildService } from '../test/services';
 import { Charts } from './service';
 
-const d1 = makeD1(env.DB);
 const charts = buildService(Charts.make);
 const bytes = (value: number) => new Uint8Array(32).fill(value % 255 || 1);
 const day = 24 * 60 * 60_000;

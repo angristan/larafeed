@@ -1,9 +1,8 @@
 import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
-
-import { makeD1 } from '../infrastructure/d1';
 import { Reader } from '../reader/service';
+import { d1 } from '../test/d1';
 import { atTime, buildService } from '../test/services';
 import {
     Compat,
@@ -11,7 +10,6 @@ import {
     MAX_GOOGLE_CONTENT_ITEMS,
 } from './repository';
 
-const d1 = makeD1(env.DB);
 const repository = buildService(Compat.make);
 const reader = buildService(Reader.make({ proxyImages: false }));
 const now = 1_850_000_000_000;

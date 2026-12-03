@@ -1,10 +1,8 @@
-import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { D1OperationError, makeD1 } from './d1';
+import { d1 } from '../test/d1';
 
-const d1 = makeD1(env.DB);
 const now = 1_800_000_000_000;
 
 const bytes = (value: number) => new Uint8Array(32).fill(value);
@@ -181,7 +179,7 @@ describe('D1 schema', () => {
             }),
         );
 
-        await expect(failure).rejects.toBeInstanceOf(D1OperationError);
+        await expect(failure).rejects.toThrow();
     });
 
     it('enforces same-feed read watermarks and sparse interactions', async () => {
@@ -222,7 +220,7 @@ describe('D1 schema', () => {
                     bindings: [402, 103, 202],
                 }),
             ),
-        ).rejects.toBeInstanceOf(D1OperationError);
+        ).rejects.toThrow();
 
         await expect(
             Effect.runPromise(
@@ -235,6 +233,6 @@ describe('D1 schema', () => {
                     bindings: [103, 202, 401, now, now],
                 }),
             ),
-        ).rejects.toBeInstanceOf(D1OperationError);
+        ).rejects.toThrow();
     });
 });

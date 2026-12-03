@@ -13,8 +13,8 @@ import type {
 import { Database } from '../db/database';
 import type { FullContentService } from '../fullcontent/service';
 import { Auth } from '../http/route';
-import { makeD1 } from '../infrastructure/d1';
 import { runSearchIndexer } from '../search/indexer';
+import { d1 } from '../test/d1';
 import { buildService } from '../test/services';
 import { McpRepository } from './repository';
 import { mcpServices, registerMcpRoutes } from './routes';
@@ -32,7 +32,6 @@ const REDIRECT_URI = 'http://127.0.0.1:43123/callback';
 // In the past: the reader service stamps writes with the real clock, and
 // tables check that updated_at is not before created_at.
 const now = 1_760_000_000_000;
-const d1 = makeD1(env.DB);
 const repository = buildService(McpRepository.make);
 
 const OWNER = 7_610_001;

@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { makeD1 } from '../infrastructure/d1';
+import { d1 } from '../test/d1';
 import { atTime, buildService } from '../test/services';
 import type { AuthConfig } from './config';
 import { sha256Bytes } from './crypto';
@@ -19,7 +19,6 @@ import type { WebAuthn } from './webauthn';
 const now = 2_100_100_000_000;
 const rpId = 'larafeed-test.stanislas.cloud';
 const origin = `https://${rpId}`;
-const d1 = makeD1(env.DB);
 
 const config: AuthConfig = {
     environment: 'test',

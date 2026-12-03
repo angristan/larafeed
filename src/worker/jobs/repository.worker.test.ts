@@ -1,12 +1,11 @@
-import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { Compat } from '../compat/repository';
-import { makeD1 } from '../infrastructure/d1';
 import { OPML_IMPORT_JOB_KIND, OPML_IMPORT_TOPIC } from '../opml/types';
 import { Reader } from '../reader/service';
 import { SubscriptionRepository } from '../subscriptions/repository';
+import { d1 } from '../test/d1';
 import { atTime, buildService } from '../test/services';
 import { RefreshLeaseLostError } from './errors';
 import {
@@ -44,7 +43,6 @@ const promised = <S extends object>(service: S, now?: number): Promised<S> =>
         ]),
     ) as Promised<S>;
 
-const d1 = makeD1(env.DB);
 const jobRepository = buildService(JobRepository.make);
 const repository = promised(jobRepository);
 const orchestrator = (options: JobOrchestratorOptions, now: number) =>

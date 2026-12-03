@@ -9,10 +9,9 @@ import { AuthRepository } from '../auth/repository';
 import { makeAuthService } from '../auth/service';
 import type { TurnstileValidator } from '../auth/turnstile';
 import type { WebAuthn } from '../auth/webauthn';
-import { makeD1 } from '../infrastructure/d1';
+import { d1 } from '../test/d1';
 import { atTime, buildService } from '../test/services';
 
-const d1 = makeD1(env.DB);
 const now = 1_920_000_000_000;
 const bytes = (value: number) => new Uint8Array(32).fill(value % 251 || 1);
 const config = {

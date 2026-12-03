@@ -1,14 +1,12 @@
-import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { Forbidden } from '../auth/errors';
-import { makeD1 } from '../infrastructure/d1';
+import { d1 } from '../test/d1';
 import { buildService } from '../test/services';
 import { AccountConflict } from './errors';
 import { AccountRepository } from './repository';
 
-const d1 = makeD1(env.DB);
 const repository = buildService(AccountRepository.make);
 const now = 1_900_000_000_000;
 const bytes = (value: number) => new Uint8Array(32).fill(value % 251 || 1);

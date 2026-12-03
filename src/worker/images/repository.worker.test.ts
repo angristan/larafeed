@@ -3,10 +3,9 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { Database } from '../db/database';
-import { makeD1 } from '../infrastructure/d1';
+import { d1 } from '../test/d1';
 import { ImageSources } from './repository';
 
-const d1 = makeD1(env.DB);
 const repository = await Effect.runPromise(
     ImageSources.make.pipe(Effect.provide(Database.layer(env.DB))),
 );
