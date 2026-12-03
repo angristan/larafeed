@@ -5,7 +5,7 @@ import {
 } from '@tanstack/react-query';
 import { Effect } from 'effect';
 
-import { readCsrfToken } from '../api/auth';
+import { requireCsrfToken } from '../api/auth';
 import {
     createCategory,
     createSubscription,
@@ -68,19 +68,6 @@ export const subscriptionManagementQueryOptions = queryOptions({
     retry: false,
 });
 
-function requireCsrfToken(): string {
-    const csrfToken = readCsrfToken();
-    if (csrfToken === undefined) {
-        throw new SubscriptionClientError(
-            'status',
-            'Your session security token is missing. Sign in again.',
-            401,
-            'unauthenticated',
-        );
-    }
-    return csrfToken;
-}
-
 export async function invalidateSubscriptionReadModels(
     queryClient: QueryClient,
 ): Promise<void> {
@@ -130,7 +117,7 @@ export function createCategoryMutationOptions(queryClient: QueryClient) {
             Effect.runPromise(
                 createCategory({
                     name: input.name,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(SubscriptionClientError),
                 }),
             ),
         onSuccess: async () => invalidateCategoryReadModels(queryClient),
@@ -150,7 +137,7 @@ export function updateCategoryMutationOptions(queryClient: QueryClient) {
             Effect.runPromise(
                 updateCategory({
                     ...input,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(SubscriptionClientError),
                 }),
             ),
         onSuccess: async () => invalidateCategoryReadModels(queryClient),
@@ -169,7 +156,7 @@ export function deleteCategoryMutationOptions(queryClient: QueryClient) {
             Effect.runPromise(
                 deleteCategory({
                     ...input,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(SubscriptionClientError),
                 }),
             ),
         onSuccess: async () => invalidateCategoryReadModels(queryClient),
@@ -197,7 +184,7 @@ export function createSubscriptionMutationOptions(queryClient: QueryClient) {
             Effect.runPromise(
                 createSubscription({
                     ...input,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(SubscriptionClientError),
                 }),
             ),
         onSuccess: async (result) =>
@@ -222,7 +209,7 @@ export function updateSubscriptionMutationOptions(queryClient: QueryClient) {
             Effect.runPromise(
                 updateSubscription({
                     ...input,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(SubscriptionClientError),
                 }),
             ),
         onSuccess: async () => invalidateSubscriptionReadModels(queryClient),
@@ -241,7 +228,7 @@ export function unsubscribeMutationOptions(queryClient: QueryClient) {
             Effect.runPromise(
                 unsubscribe({
                     ...input,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(SubscriptionClientError),
                 }),
             ),
         onSuccess: async () => {
@@ -264,7 +251,7 @@ export function moveSubscriptionMutationOptions(queryClient: QueryClient) {
             Effect.runPromise(
                 moveSubscription({
                     ...input,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(SubscriptionClientError),
                 }),
             ),
         onSuccess: async (result) => {
@@ -292,7 +279,7 @@ export function dismissMovedFeedMutationOptions(queryClient: QueryClient) {
             Effect.runPromise(
                 dismissMovedFeed({
                     ...input,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(SubscriptionClientError),
                 }),
             ),
         onSuccess: async () => invalidateSubscriptionManagement(queryClient),
@@ -307,7 +294,7 @@ export function refreshSubscriptionMutationOptions(queryClient: QueryClient) {
             Effect.runPromise(
                 refreshSubscription({
                     ...input,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(SubscriptionClientError),
                 }),
             ),
         onSuccess: async () => invalidateSubscriptionManagement(queryClient),
@@ -325,7 +312,7 @@ export function refreshFaviconMutationOptions(queryClient: QueryClient) {
             Effect.runPromise(
                 refreshFavicon({
                     ...input,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(SubscriptionClientError),
                 }),
             ),
         onSuccess: async () => invalidateSubscriptionManagement(queryClient),

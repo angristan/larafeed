@@ -1,8 +1,4 @@
-import {
-    ApiErrorResponse,
-    FaviconRefreshResponse,
-    RefreshCommandResponse,
-} from '@shared/http';
+import { FaviconRefreshResponse, RefreshCommandResponse } from '@shared/http';
 import {
     CategoryMutationResponse,
     type CreateCategoryRequest,
@@ -21,6 +17,8 @@ import {
     type UpdateSubscriptionRequest,
 } from '@shared/schemas/subscriptions';
 import { Effect, Schema } from 'effect';
+
+import { ApiClientError, jsonClient } from './jsonClient';
 
 // The shared schemas decode to Schema.Class instances, which TanStack Query
 // cannot share structurally between refetches. The cached management payload
@@ -115,122 +113,12 @@ export interface RefreshSubscriptionInput {
     readonly csrfToken: string;
 }
 
-export type SubscriptionClientErrorKind = 'transport' | 'status' | 'decode';
-
-export class SubscriptionClientError extends Error {
+export class SubscriptionClientError extends ApiClientError {
     readonly _tag = 'SubscriptionClientError';
-
-    constructor(
-        readonly kind: SubscriptionClientErrorKind,
-        message: string,
-        readonly status?: number,
-        readonly code?: typeof ApiErrorResponse.Type.error.code,
-        cause?: unknown,
-    ) {
-        super(message, { cause });
-        this.name = 'SubscriptionClientError';
-    }
+    override readonly name = 'SubscriptionClientError';
 }
 
-interface JsonRequestOptions {
-    readonly method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
-    readonly body?: unknown;
-    readonly csrfToken?: string;
-    readonly idempotencyKey?: string;
-}
-
-const readJson = (response: Response) =>
-    Effect.tryPromise({
-        try: async () => {
-            const json: unknown = await response.json();
-            return json;
-        },
-        catch: (cause) =>
-            new SubscriptionClientError(
-                'decode',
-                'The subscription service returned invalid JSON.',
-                response.status,
-                undefined,
-                cause,
-            ),
-    });
-
-const statusError = (response: Response, body: unknown) =>
-    Schema.decodeUnknownEffect(ApiErrorResponse)(body).pipe(
-        Effect.match({
-            onFailure: () =>
-                new SubscriptionClientError(
-                    'status',
-                    `The subscription service returned status ${response.status}.`,
-                    response.status,
-                ),
-            onSuccess: ({ error }) =>
-                new SubscriptionClientError(
-                    'status',
-                    error.message,
-                    response.status,
-                    error.code,
-                ),
-        }),
-    );
-
-const requestJson = <A>(
-    path: string,
-    schema: Schema.Decoder<A, never>,
-    options: JsonRequestOptions = {},
-): Effect.Effect<A, SubscriptionClientError> =>
-    Effect.gen(function* () {
-        const method = options.method ?? 'GET';
-        const response = yield* Effect.tryPromise({
-            try: (signal) =>
-                fetch(path, {
-                    method,
-                    credentials: 'same-origin',
-                    headers: {
-                        Accept: 'application/json',
-                        ...(method === 'GET'
-                            ? {}
-                            : { 'Content-Type': 'application/json' }),
-                        ...(options.csrfToken === undefined
-                            ? {}
-                            : { 'X-CSRF-Token': options.csrfToken }),
-                        ...(options.idempotencyKey === undefined
-                            ? {}
-                            : { 'Idempotency-Key': options.idempotencyKey }),
-                    },
-                    ...(options.body === undefined
-                        ? {}
-                        : { body: JSON.stringify(options.body) }),
-                    signal,
-                }),
-            catch: (cause) =>
-                new SubscriptionClientError(
-                    'transport',
-                    'The subscription service is unavailable.',
-                    undefined,
-                    undefined,
-                    cause,
-                ),
-        });
-
-        const body = yield* readJson(response);
-        if (!response.ok) {
-            return yield* Effect.fail(yield* statusError(response, body));
-        }
-
-        return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
-            Effect.mapError(
-                (cause) =>
-                    new SubscriptionClientError(
-                        'decode',
-                        'The subscription response has an invalid shape.',
-                        response.status,
-                        undefined,
-                        cause,
-                    ),
-            ),
-        );
-    });
+const { requestJson } = jsonClient('subscription', SubscriptionClientError);
 
 export const listManagedSubscriptions = Effect.fn(
     'SubscriptionClient.listManaged',
@@ -352,7 +240,7 @@ export const refreshSubscription = Effect.fn(
         method: 'POST',
         body: {},
         csrfToken: input.csrfToken,
-        idempotencyKey: crypto.randomUUID(),
+        headers: { 'Idempotency-Key': crypto.randomUUID() },
     }),
 );
 

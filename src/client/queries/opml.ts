@@ -5,7 +5,7 @@ import {
 } from '@tanstack/react-query';
 import { Effect } from 'effect';
 
-import { readCsrfToken } from '../api/auth';
+import { requireCsrfToken } from '../api/auth';
 import {
     createOpmlImport,
     getOpmlImport,
@@ -64,20 +64,6 @@ export function opmlImportDetailQueryOptions(importId: number) {
     });
 }
 
-function requireCsrfToken(): string {
-    const csrfToken = readCsrfToken();
-    if (csrfToken === undefined) {
-        throw new OpmlClientError(
-            'status',
-            'Your session security token is missing. Sign in again.',
-            401,
-            'unauthenticated',
-        );
-    }
-
-    return csrfToken;
-}
-
 export interface CreateOpmlImportVariables {
     readonly opml: string;
     readonly filename?: string;
@@ -91,7 +77,7 @@ export function createOpmlImportMutationOptions(queryClient: QueryClient) {
             Effect.runPromise(
                 createOpmlImport({
                     ...input,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(OpmlClientError),
                 }),
             ),
         onSuccess: async (opmlImport) => {

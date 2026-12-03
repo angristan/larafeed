@@ -6,7 +6,7 @@ import {
 } from '@tanstack/react-query';
 import { Effect } from 'effect';
 
-import { readCsrfToken } from '../api/auth';
+import { requireCsrfToken } from '../api/auth';
 import {
     markCategoryReadThrough,
     markFeedReadThrough,
@@ -23,20 +23,6 @@ import {
     subscriptionKeys,
 } from './reader';
 
-function requireCsrfToken(): string {
-    const csrfToken = readCsrfToken();
-    if (csrfToken === undefined) {
-        throw new ReaderClientError(
-            'status',
-            'Your session security token is missing. Sign in again.',
-            401,
-            'unauthenticated',
-        );
-    }
-
-    return csrfToken;
-}
-
 export function entryReadMutationOptions(
     queryClient: QueryClient,
     entryId: number,
@@ -50,7 +36,7 @@ export function entryReadMutationOptions(
                 setEntryRead({
                     entryId,
                     read,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(ReaderClientError),
                 }),
             ),
         onSuccess: async (interaction) => {
@@ -73,7 +59,7 @@ export function entryStarMutationOptions(
                 setEntryStarred({
                     entryId,
                     starred,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(ReaderClientError),
                 }),
             ),
         onSuccess: async (interaction) => {
@@ -96,7 +82,7 @@ export function entryArchiveMutationOptions(
                 setEntryArchived({
                     entryId,
                     archived,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(ReaderClientError),
                 }),
             ),
         onSuccess: async (interaction) => {
@@ -122,7 +108,7 @@ export function categoryReadThroughMutationOptions(
             Effect.runPromise(
                 markCategoryReadThrough({
                     categoryId,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(ReaderClientError),
                 }),
             ),
         onSuccess: async () => {
@@ -143,7 +129,7 @@ export function readThroughMutationOptions(
             Effect.runPromise(
                 markFeedReadThrough({
                     feedId,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(ReaderClientError),
                 }),
             ),
         onSuccess: async () => {

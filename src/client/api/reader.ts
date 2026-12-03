@@ -1,5 +1,4 @@
 import {
-    ApiErrorResponse,
     ReaderCategoryListResponse,
     ReaderCountsResponse,
     ReaderEntryDetail,
@@ -11,8 +10,8 @@ import {
     ReaderReadThroughResponse,
     ReaderSubscriptionListResponse,
 } from '@shared/http';
-import { Effect, Schema } from 'effect';
-
+import { Effect } from 'effect';
+import { jsonClient } from './jsonClient';
 import type {
     ReaderCategoryListData,
     ReaderCountsData,
@@ -23,7 +22,7 @@ import type {
 import { ReaderClientError } from './readerError';
 import { readerEntryListPath } from './readerRequest';
 
-export { ReaderClientError, type ReaderClientErrorKind } from './readerError';
+export { ReaderClientError } from './readerError';
 
 // Cached reader data is decoded to plain objects (see readerDecoders.ts).
 export type ReaderCategoryList = ReaderCategoryListData;
@@ -73,101 +72,7 @@ export interface CategoryReadThroughInput {
     readonly csrfToken: string;
 }
 
-interface JsonRequestOptions {
-    readonly method?: 'GET' | 'PUT';
-    readonly body?: Readonly<Record<string, boolean>>;
-    readonly csrfToken?: string;
-}
-
-const readJson = (response: Response) =>
-    Effect.tryPromise({
-        try: async () => {
-            const json: unknown = await response.json();
-            return json;
-        },
-        catch: (cause) =>
-            new ReaderClientError(
-                'decode',
-                'The reader service returned invalid JSON.',
-                response.status,
-                undefined,
-                cause,
-            ),
-    });
-
-const statusError = (response: Response, body: unknown) =>
-    Schema.decodeUnknownEffect(ApiErrorResponse)(body).pipe(
-        Effect.match({
-            onFailure: () =>
-                new ReaderClientError(
-                    'status',
-                    `The reader service returned status ${response.status}.`,
-                    response.status,
-                ),
-            onSuccess: ({ error }) =>
-                new ReaderClientError(
-                    'status',
-                    error.message,
-                    response.status,
-                    error.code,
-                ),
-        }),
-    );
-
-const requestJson = <A>(
-    path: string,
-    schema: Schema.Decoder<A, never>,
-    options: JsonRequestOptions = {},
-): Effect.Effect<A, ReaderClientError> =>
-    Effect.gen(function* () {
-        const response = yield* Effect.tryPromise({
-            try: (signal) =>
-                fetch(path, {
-                    method: options.method ?? 'GET',
-                    credentials: 'same-origin',
-                    headers: {
-                        Accept: 'application/json',
-                        ...(options.body === undefined
-                            ? {}
-                            : { 'Content-Type': 'application/json' }),
-                        ...(options.csrfToken === undefined
-                            ? {}
-                            : { 'X-CSRF-Token': options.csrfToken }),
-                    },
-                    ...(options.body === undefined
-                        ? {}
-                        : { body: JSON.stringify(options.body) }),
-                    signal,
-                }),
-            catch: (cause) =>
-                new ReaderClientError(
-                    'transport',
-                    'The reader service is unavailable.',
-                    undefined,
-                    undefined,
-                    cause,
-                ),
-        });
-
-        const body = yield* readJson(response);
-
-        if (!response.ok) {
-            return yield* Effect.fail(yield* statusError(response, body));
-        }
-
-        return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
-            Effect.mapError(
-                (cause) =>
-                    new ReaderClientError(
-                        'decode',
-                        'The reader response has an invalid shape.',
-                        response.status,
-                        undefined,
-                        cause,
-                    ),
-            ),
-        );
-    });
+const { requestJson } = jsonClient('reader', ReaderClientError);
 
 export const listCategories = Effect.fn('ReaderClient.listCategories')(() =>
     requestJson('/api/categories', ReaderCategoryListResponse),

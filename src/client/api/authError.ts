@@ -2,6 +2,8 @@ import type { ApiErrorResponse } from '@shared/http';
 
 export type AuthClientErrorKind = 'transport' | 'status' | 'decode';
 
+// Same shape as ApiClientError, but standalone: the initial chunk uses this
+// class, and extending ApiClientError would pull jsonClient and Effect in.
 export class AuthClientError extends Error {
     readonly _tag = 'AuthClientError';
 

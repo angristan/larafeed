@@ -5,7 +5,7 @@ import {
 } from '@tanstack/react-query';
 import { Effect } from 'effect';
 
-import { readCsrfToken } from '../api/auth';
+import { requireCsrfToken } from '../api/auth';
 import {
     generateEntrySummary,
     getEntrySummary,
@@ -31,19 +31,6 @@ export function entrySummaryQueryOptions(entryId: number) {
     });
 }
 
-const requireCsrfToken = (): string => {
-    const csrfToken = readCsrfToken();
-    if (csrfToken === undefined) {
-        throw new SummaryClientError(
-            'status',
-            'Your session security token is missing. Sign in again.',
-            401,
-            'unauthenticated',
-        );
-    }
-    return csrfToken;
-};
-
 export function generateEntrySummaryMutationOptions(
     queryClient: QueryClient,
     entryId: number,
@@ -54,7 +41,10 @@ export function generateEntrySummaryMutationOptions(
         retry: false,
         mutationFn: () =>
             Effect.runPromise(
-                generateEntrySummary(entryId, requireCsrfToken()),
+                generateEntrySummary(
+                    entryId,
+                    requireCsrfToken(SummaryClientError),
+                ),
             ),
         onSuccess: (response) => {
             queryClient.setQueryData(summaryKeys.detail(entryId), response);

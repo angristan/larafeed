@@ -5,7 +5,7 @@ import {
 } from '@tanstack/react-query';
 import { Effect } from 'effect';
 
-import { readCsrfToken } from '../api/auth';
+import { requireCsrfToken } from '../api/auth';
 import {
     FullContentClientError,
     fetchEntryFullContent,
@@ -35,19 +35,6 @@ export function entryFullContentQueryOptions(entryId: number) {
     });
 }
 
-const requireCsrfToken = (): string => {
-    const csrfToken = readCsrfToken();
-    if (csrfToken === undefined) {
-        throw new FullContentClientError(
-            'status',
-            'Your session security token is missing. Sign in again.',
-            401,
-            'unauthenticated',
-        );
-    }
-    return csrfToken;
-};
-
 export function fetchEntryFullContentMutationOptions(
     queryClient: QueryClient,
     entryId: number,
@@ -58,7 +45,10 @@ export function fetchEntryFullContentMutationOptions(
         retry: false,
         mutationFn: () =>
             Effect.runPromise(
-                fetchEntryFullContent(entryId, requireCsrfToken()),
+                fetchEntryFullContent(
+                    entryId,
+                    requireCsrfToken(FullContentClientError),
+                ),
             ),
         onSuccess: (response) => {
             queryClient.setQueryData(fullContentKeys.detail(entryId), response);
@@ -76,7 +66,10 @@ export function summarizeEntryFullContentMutationOptions(
         retry: false,
         mutationFn: () =>
             Effect.runPromise(
-                summarizeEntryFullContent(entryId, requireCsrfToken()),
+                summarizeEntryFullContent(
+                    entryId,
+                    requireCsrfToken(FullContentClientError),
+                ),
             ),
         onSuccess: (response) => {
             queryClient.setQueryData(fullContentKeys.detail(entryId), response);

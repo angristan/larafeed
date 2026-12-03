@@ -5,7 +5,7 @@ import {
 } from '@tanstack/react-query';
 import { Effect } from 'effect';
 
-import { readCsrfToken } from '../api/auth';
+import { requireCsrfToken } from '../api/auth';
 import {
     disconnectMcpClient,
     getMcpSettings,
@@ -29,18 +29,6 @@ export const mcpSettingsQueryOptions = queryOptions({
     staleTime: 30_000,
 });
 
-function requireCsrfToken(): string {
-    const csrfToken = readCsrfToken();
-    if (csrfToken === undefined) {
-        throw new McpClientError(
-            'Your session security token is missing. Sign in again.',
-            401,
-            'unauthenticated',
-        );
-    }
-    return csrfToken;
-}
-
 // Each mutation answers with the full settings, so write them straight into
 // the cache instead of refetching.
 const storeSettings = (queryClient: QueryClient) => (settings: McpSettings) => {
@@ -53,7 +41,10 @@ export function updateMcpSettingsMutationOptions(queryClient: QueryClient) {
         retry: false,
         mutationFn: (enabled: boolean) =>
             Effect.runPromise(
-                updateMcpSettings({ enabled, csrfToken: requireCsrfToken() }),
+                updateMcpSettings({
+                    enabled,
+                    csrfToken: requireCsrfToken(McpClientError),
+                }),
             ),
         onSuccess: storeSettings(queryClient),
     });
@@ -65,7 +56,10 @@ export function disconnectMcpClientMutationOptions(queryClient: QueryClient) {
         retry: false,
         mutationFn: (grantId: string) =>
             Effect.runPromise(
-                disconnectMcpClient({ grantId, csrfToken: requireCsrfToken() }),
+                disconnectMcpClient({
+                    grantId,
+                    csrfToken: requireCsrfToken(McpClientError),
+                }),
             ),
         onSuccess: storeSettings(queryClient),
     });

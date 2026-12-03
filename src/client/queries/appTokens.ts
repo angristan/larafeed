@@ -13,7 +13,7 @@ import {
     listAppTokens,
     revokeAppToken,
 } from '../api/appTokens';
-import { readCsrfToken } from '../api/auth';
+import { requireCsrfToken } from '../api/auth';
 import { protectedQueryKeys } from './auth';
 
 export const appTokenKeys = {
@@ -31,20 +31,6 @@ export const appTokenListQueryOptions = queryOptions({
     retry: false,
     staleTime: 30_000,
 });
-
-function requireCsrfToken(): string {
-    const csrfToken = readCsrfToken();
-    if (csrfToken === undefined) {
-        throw new AppTokenClientError(
-            'status',
-            'Your session security token is missing. Sign in again.',
-            401,
-            'unauthenticated',
-        );
-    }
-
-    return csrfToken;
-}
 
 export interface CreateAppTokenVariables {
     readonly name: string;
@@ -66,7 +52,7 @@ export function createAppTokenMutationOptions(
             const created = await Effect.runPromise(
                 createAppToken({
                     ...input,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(AppTokenClientError),
                 }),
             );
 
@@ -94,7 +80,7 @@ export function revokeAppTokenMutationOptions(
             Effect.runPromise(
                 revokeAppToken({
                     tokenId,
-                    csrfToken: requireCsrfToken(),
+                    csrfToken: requireCsrfToken(AppTokenClientError),
                 }),
             ),
         onSuccess: async () => {

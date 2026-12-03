@@ -33,7 +33,7 @@ import { Effect } from 'effect';
 import type { ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
 
-import { AuthClientError, logout, readCsrfToken } from '../api/auth';
+import { AuthClientError, logout, requireCsrfToken } from '../api/auth';
 import { accountQueryOptions } from '../queries/account';
 import {
     authKeys,
@@ -118,22 +118,8 @@ export function ApplicationHeader({
     const logoutMutation = useMutation({
         mutationKey: [...authKeys.all, 'logout'],
         retry: false,
-        mutationFn: () => {
-            const csrfToken = readCsrfToken();
-            if (csrfToken === undefined) {
-                return Effect.runPromise(
-                    Effect.fail(
-                        new AuthClientError(
-                            'status',
-                            'Your session security token is missing. Sign in again.',
-                            401,
-                            'unauthenticated',
-                        ),
-                    ),
-                );
-            }
-            return Effect.runPromise(logout(csrfToken));
-        },
+        mutationFn: () =>
+            Effect.runPromise(logout(requireCsrfToken(AuthClientError))),
         onSuccess: () => {
             clearAuthenticatedCache(queryClient);
             void navigate('/login', { replace: true });

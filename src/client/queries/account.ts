@@ -17,7 +17,7 @@ import {
     updateAccount,
     wipeAccount,
 } from '../api/account';
-import { listPasskeys, readCsrfToken } from '../api/auth';
+import { listPasskeys, readCsrfToken, requireCsrfToken } from '../api/auth';
 import { authKeys, protectedQueryKeys } from './auth';
 
 export const accountKeys = {
@@ -45,18 +45,8 @@ export const adminOverviewQueryOptions = queryOptions({
     retry: false,
 });
 
-export function requireAccountCsrf(): string {
-    const value = readCsrfToken();
-    if (value === undefined) {
-        throw new AccountClientError(
-            'status',
-            'Your session security token is missing. Sign in again.',
-            401,
-            'unauthenticated',
-        );
-    }
-    return value;
-}
+export const requireAccountCsrf = () => requireCsrfToken(AccountClientError);
+
 export const updateAccountMutationOptions = (queryClient: QueryClient) =>
     mutationOptions({
         mutationKey: [...accountKeys.profile(), 'update'],
@@ -66,7 +56,10 @@ export const updateAccountMutationOptions = (queryClient: QueryClient) =>
             readonly displayName: string;
         }) =>
             Effect.runPromise(
-                updateAccount({ ...input, csrfToken: requireAccountCsrf() }),
+                updateAccount({
+                    ...input,
+                    csrfToken: requireAccountCsrf(),
+                }),
             ),
         onSuccess: async () => {
             await Promise.all([
@@ -125,7 +118,10 @@ export const setUserDisabledMutationOptions = (queryClient: QueryClient) =>
             readonly disabled: boolean;
         }) =>
             Effect.runPromise(
-                setUserDisabled({ ...input, csrfToken: requireAccountCsrf() }),
+                setUserDisabled({
+                    ...input,
+                    csrfToken: requireAccountCsrf(),
+                }),
             ),
         onSuccess: async () =>
             queryClient.invalidateQueries({ queryKey: accountKeys.admin() }),
@@ -169,7 +165,10 @@ export const revokeAccessLinkMutationOptions = (queryClient: QueryClient) =>
         retry: false,
         mutationFn: (input: { readonly linkId: number }) =>
             Effect.runPromise(
-                revokeAccessLink({ ...input, csrfToken: requireAccountCsrf() }),
+                revokeAccessLink({
+                    ...input,
+                    csrfToken: requireAccountCsrf(),
+                }),
             ),
         onSuccess: async () =>
             queryClient.invalidateQueries({ queryKey: accountKeys.admin() }),
