@@ -1,62 +1,39 @@
 import {
-    ActionIcon,
     Alert,
     Box,
     Button,
     Center,
     Flex,
     Group,
-    Menu,
     ScrollArea,
     Skeleton,
-    Space,
     Stack,
     Text,
     Title,
-    Tooltip,
     Typography,
 } from '@mantine/core';
 import {
-    IconArchive,
-    IconArchiveOff,
     IconArrowLeft,
-    IconArticleFilled,
     IconBook,
-    IconCircle,
-    IconCircleFilled,
     IconExternalLink,
     IconFileText,
     IconRefresh,
-    IconRobot,
-    IconStar,
-    IconStarFilled,
-    IconWorldDownload,
 } from '@tabler/icons-react';
-import {
-    useMutation,
-    useMutationState,
-    useQuery,
-    useQueryClient,
-} from '@tanstack/react-query';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { ReaderEntry, ReaderEntryPage } from '../../api/reader';
-import {
-    entryFullContentQueryOptions,
-    fetchEntryFullContentMutationOptions,
-    fullContentKeys,
-    summarizeEntryFullContentMutationOptions,
-} from '../../queries/fullContent';
-import { subscriptionManagementQueryOptions } from '../../queries/subscriptions';
-import {
-    entrySummaryQueryOptions,
-    generateEntrySummaryMutationOptions,
-} from '../../queries/summaries';
+import { formatRelativeTime } from '../../formatTime';
 import { useArticleTextSettings } from '../../readerPreferences';
-import { ArticleTextControl } from './ArticleTextControl';
-import { externalizeArticleLinks, prepareArticleHtml } from './articleHtml';
-import { FeedActions } from './FeedActions';
-import { FeedFavicon } from './FeedFavicon';
+import { prepareArticleHtml } from './articleHtml';
+import {
+    ArticleHtml,
+    EntrySummary,
+    FullArticle,
+    FullArticleSummary,
+    PaneSkeleton,
+    SummarySkeleton,
+} from './EntryContentPanes';
+import { EntryToolbar } from './EntryToolbar';
 import classes from './Reader.module.css';
 import { estimateReadingTime, readingTimeLabel } from './readingTime';
 
@@ -86,303 +63,135 @@ interface ReaderEntryDetailProps {
 
 const SINGLE_PANE_MEDIA_QUERY = '(max-width: 68.74em)';
 
-const relativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, {
-    numeric: 'auto',
-});
-
-function formatRelativeTime(timestamp: number): string {
-    const seconds = Math.round((timestamp - Date.now()) / 1_000);
-    const ranges = [
-        ['year', 31_536_000],
-        ['month', 2_592_000],
-        ['week', 604_800],
-        ['day', 86_400],
-        ['hour', 3_600],
-        ['minute', 60],
-    ] as const;
-
-    for (const [unit, duration] of ranges) {
-        if (Math.abs(seconds) >= duration) {
-            return relativeTimeFormatter.format(
-                Math.round(seconds / duration),
-                unit,
-            );
-        }
-    }
-
-    return relativeTimeFormatter.format(seconds, 'second');
-}
-
-function PaneSkeleton({ label }: { readonly label: string }) {
+function NoEntrySelected() {
     return (
-        <div
-            aria-label={label}
-            className={classes.articleContent}
-            role="status"
-        >
-            <Skeleton height={8} radius="xl" width="95%" />
-            <Skeleton height={8} mt={6} radius="xl" width="100%" />
-            <Skeleton height={8} mt={6} radius="xl" width="89%" />
-            <Skeleton height={8} mt={6} radius="xl" width="92%" />
-            <Box mt={16} />
-            <Skeleton height={8} radius="xl" width="97%" />
-            <Skeleton height={8} mt={6} radius="xl" width="85%" />
-            <Skeleton height={8} mb={20} mt={6} radius="xl" width="91%" />
-        </div>
-    );
-}
-
-function SummarySkeleton() {
-    return <PaneSkeleton label="Loading summary" />;
-}
-
-function ReaderEntryFullContent({ entryId }: { readonly entryId: number }) {
-    const queryClient = useQueryClient();
-    const contentQuery = useQuery(entryFullContentQueryOptions(entryId));
-    const fetchMutation = useMutation(
-        fetchEntryFullContentMutationOptions(queryClient, entryId),
-    );
-    const fullContent = contentQuery.data?.fullContent ?? null;
-    const fetchContent = fetchMutation.mutate;
-    const fullHtml = useMemo(
-        () =>
-            fullContent === null
-                ? null
-                : externalizeArticleLinks(fullContent.html),
-        [fullContent],
-    );
-
-    useEffect(() => {
-        if (
-            contentQuery.isSuccess &&
-            fullContent === null &&
-            fetchMutation.isIdle
-        ) {
-            fetchContent();
-        }
-    }, [
-        fetchContent,
-        fetchMutation.isIdle,
-        fullContent,
-        contentQuery.isSuccess,
-    ]);
-
-    if (contentQuery.error !== null) {
-        return (
-            <Alert color="red" title="Full article unavailable">
-                <Stack gap="sm">
-                    <Text size="sm">{contentQuery.error.message}</Text>
-                    <Button
-                        onClick={() => void contentQuery.refetch()}
-                        size="xs"
-                        variant="light"
-                    >
-                        Retry
-                    </Button>
-                </Stack>
-            </Alert>
-        );
-    }
-
-    if (fetchMutation.error !== null) {
-        return (
-            <Alert color="red" role="alert" title="Full article unavailable">
-                <Stack gap="sm">
-                    <Text size="sm">{fetchMutation.error.message}</Text>
-                    <Text c="dimmed" size="sm">
-                        You can still open the original article on the
-                        publisher’s website.
+        <section aria-label="Entry detail" className={classes.detailPane}>
+            <Center className={classes.emptyDetail}>
+                <Stack align="center" gap="xs" ta="center">
+                    <IconBook aria-hidden="true" size={28} stroke={1.4} />
+                    <Text fw={650} size="sm">
+                        Select an entry to read
                     </Text>
-                    <Button
-                        onClick={() => fetchMutation.mutate()}
-                        size="xs"
-                        variant="light"
-                    >
-                        Retry
-                    </Button>
+                    <Text c="dimmed" maw={300} size="xs">
+                        Choose an article from the reading queue. You can use J
+                        and K to move through entries.
+                    </Text>
                 </Stack>
-            </Alert>
-        );
-    }
-
-    if (fullContent === null || fetchMutation.isPending) {
-        return <PaneSkeleton label="Loading full article" />;
-    }
-
-    return (
-        <div
-            className={classes.articleContent}
-            // Full article HTML is sanitized by the Worker before storage.
-            dangerouslySetInnerHTML={{ __html: fullHtml ?? '' }}
-        />
+            </Center>
+        </section>
     );
 }
 
-function ReaderEntryFullSummary({ entryId }: { readonly entryId: number }) {
-    const queryClient = useQueryClient();
-    const contentQuery = useQuery(entryFullContentQueryOptions(entryId));
-    const summarizeMutation = useMutation(
-        summarizeEntryFullContentMutationOptions(queryClient, entryId),
-    );
-    // The article pane owns fetching; observe its mutation to surface errors.
-    const fetchStates = useMutationState({
-        filters: { mutationKey: fullContentKeys.fetch(entryId) },
-        select: (mutation) => ({
-            status: mutation.state.status,
-            error: mutation.state.error,
-        }),
-    });
-    const latestFetch = fetchStates[fetchStates.length - 1];
-    const fullContent = contentQuery.data?.fullContent ?? null;
-    const summary = fullContent?.summary ?? null;
-    const generate = summarizeMutation.mutate;
-    const summaryHtml = useMemo(
-        () => (summary === null ? null : externalizeArticleLinks(summary.html)),
-        [summary],
-    );
-
-    useEffect(() => {
-        if (
-            fullContent !== null &&
-            summary === null &&
-            summarizeMutation.isIdle
-        ) {
-            generate();
-        }
-    }, [fullContent, generate, summary, summarizeMutation.isIdle]);
-
-    if (contentQuery.error !== null) {
-        return (
-            <Alert color="red" title="Summary unavailable">
-                <Stack gap="sm">
-                    <Text size="sm">{contentQuery.error.message}</Text>
-                    <Button
-                        onClick={() => void contentQuery.refetch()}
-                        size="xs"
-                        variant="light"
-                    >
-                        Retry
-                    </Button>
-                </Stack>
-            </Alert>
-        );
-    }
-
-    if (fullContent === null && latestFetch?.status === 'error') {
-        return (
-            <Alert color="red" role="alert" title="Full article unavailable">
-                <Text size="sm">
-                    {latestFetch.error?.message ??
-                        'Could not fetch the full article.'}{' '}
-                    Switch to the article view to retry.
-                </Text>
-            </Alert>
-        );
-    }
-
-    if (summarizeMutation.error !== null) {
-        return (
-            <Alert color="red" role="alert" title="Summary unavailable">
-                <Stack gap="sm">
-                    <Text size="sm">{summarizeMutation.error.message}</Text>
-                    <Button
-                        onClick={() => summarizeMutation.mutate()}
-                        size="xs"
-                        variant="light"
-                    >
-                        Retry
-                    </Button>
-                </Stack>
-            </Alert>
-        );
-    }
-
-    if (summary === null || summarizeMutation.isPending) {
-        return <SummarySkeleton />;
-    }
-
+function EntryLoading() {
     return (
-        <>
-            <div
-                className={classes.articleContent}
-                // Summary HTML is sanitized by the Worker before storage.
-                dangerouslySetInnerHTML={{ __html: summaryHtml ?? '' }}
-            />
-            <Space mt={20} />
-        </>
+        <section
+            aria-busy="true"
+            aria-label="Loading entry"
+            className={classes.detailPane}
+        >
+            <Stack gap="md" p="lg">
+                <Skeleton height={30} width="70%" />
+                <Skeleton height={16} width="35%" />
+                <Skeleton height={12} mt="lg" />
+                <Skeleton height={12} />
+                <Skeleton height={12} width="92%" />
+                <Skeleton height={180} mt="md" />
+            </Stack>
+        </section>
     );
 }
 
-function ReaderEntrySummary({ entryId }: { readonly entryId: number }) {
-    const queryClient = useQueryClient();
-    const summaryQuery = useQuery(entrySummaryQueryOptions(entryId));
-    const generateMutation = useMutation(
-        generateEntrySummaryMutationOptions(queryClient, entryId),
-    );
-    const summary = summaryQuery.data?.summary ?? null;
-    const generate = generateMutation.mutate;
-    const summaryHtml = useMemo(
-        () => (summary === null ? null : externalizeArticleLinks(summary.html)),
-        [summary],
-    );
-
-    useEffect(() => {
-        if (
-            summaryQuery.isSuccess &&
-            summary === null &&
-            generateMutation.isIdle
-        ) {
-            generate();
-        }
-    }, [generate, generateMutation.isIdle, summary, summaryQuery.isSuccess]);
-
-    if (summaryQuery.error !== null) {
-        return (
-            <Alert color="red" title="Summary unavailable">
-                <Stack gap="sm">
-                    <Text size="sm">{summaryQuery.error.message}</Text>
-                    <Button
-                        onClick={() => void summaryQuery.refetch()}
-                        size="xs"
-                        variant="light"
-                    >
-                        Retry
-                    </Button>
-                </Stack>
-            </Alert>
-        );
-    }
-
-    if (generateMutation.error !== null) {
-        return (
-            <Alert color="red" role="alert" title="Summary unavailable">
-                <Stack gap="sm">
-                    <Text size="sm">{generateMutation.error.message}</Text>
-                    <Button
-                        onClick={() => generateMutation.mutate()}
-                        size="xs"
-                        variant="light"
-                    >
-                        Retry
-                    </Button>
-                </Stack>
-            </Alert>
-        );
-    }
-
-    if (summary === null || generateMutation.isPending) {
-        return <SummarySkeleton />;
-    }
-
+function RetryButton({ onRetry }: { readonly onRetry: () => void }) {
     return (
-        <>
-            <div
-                className={classes.articleContent}
-                // Summary HTML is sanitized by the Worker before persistence.
-                dangerouslySetInnerHTML={{ __html: summaryHtml ?? '' }}
-            />
-            <Space mt={20} />
-        </>
+        <Button
+            leftSection={<IconRefresh aria-hidden="true" size={15} />}
+            onClick={onRetry}
+            size="xs"
+            variant="light"
+        >
+            Retry
+        </Button>
+    );
+}
+
+function EntryError({
+    error,
+    onBack,
+    onRetry,
+}: {
+    readonly error: Error;
+    readonly onBack: () => void;
+    readonly onRetry: () => void;
+}) {
+    return (
+        <section aria-label="Entry error" className={classes.detailPane}>
+            <Alert color="red" m="lg" title="Entry unavailable">
+                <Stack gap="sm">
+                    <Text size="sm">{error.message}</Text>
+                    <Group>
+                        <Button
+                            className={classes.mobileOnly}
+                            leftSection={
+                                <IconArrowLeft aria-hidden="true" size={15} />
+                            }
+                            onClick={onBack}
+                            size="xs"
+                            variant="default"
+                        >
+                            Back to entries
+                        </Button>
+                        <RetryButton onRetry={onRetry} />
+                    </Group>
+                </Stack>
+            </Alert>
+        </section>
+    );
+}
+
+function NoFeedText({
+    url,
+    onFetchFullArticle,
+}: {
+    readonly url: string | null;
+    readonly onFetchFullArticle: () => void;
+}) {
+    return (
+        <Alert color="gray" title="The feed has no text for this entry">
+            {url === null ? null : (
+                <Stack align="flex-start" gap="sm">
+                    <Text size="sm">
+                        Fetch the full article here, or read it on the
+                        publisher’s site.
+                    </Text>
+                    <Group gap="xs">
+                        <Button
+                            leftSection={<IconFileText size={15} stroke={2} />}
+                            onClick={onFetchFullArticle}
+                            size="xs"
+                            variant="light"
+                        >
+                            Fetch the full article
+                        </Button>
+                        <Button
+                            component="a"
+                            href={url}
+                            rel="noopener noreferrer"
+                            rightSection={
+                                <IconExternalLink
+                                    aria-hidden="true"
+                                    size={14}
+                                />
+                            }
+                            size="xs"
+                            target="_blank"
+                            variant="default"
+                        >
+                            Open original
+                        </Button>
+                    </Group>
+                </Stack>
+            )}
+        </Alert>
     );
 }
 
@@ -404,11 +213,7 @@ export const ReaderEntryDetail = memo(function ReaderEntryDetail({
     onSetStarred,
     onSetArchived,
 }: ReaderEntryDetailProps) {
-    const management = useQuery(subscriptionManagementQueryOptions);
     const shownEntry = entry ?? previewEntry;
-    const managedSubscription = management.data?.subscriptions.find(
-        (subscription) => subscription.feedId === shownEntry?.feedId,
-    );
     const detailHeading = useRef<HTMLHeadingElement>(null);
     const focusedEntry = useRef<number | null>(null);
     const viewport = useRef<HTMLDivElement>(null);
@@ -426,7 +231,6 @@ export const ReaderEntryDetail = memo(function ReaderEntryDetail({
         () => (article === null ? null : estimateReadingTime(article.text)),
         [article],
     );
-    const articleHtml = article?.html ?? null;
     const scrollToTop = useCallback(
         () => viewport.current?.scrollTo({ top: 0, behavior: 'instant' }),
         [],
@@ -434,6 +238,10 @@ export const ReaderEntryDetail = memo(function ReaderEntryDetail({
 
     const [fullArticle, setFullArticle] = useState(false);
     const [articleText] = useArticleTextSettings();
+    const toggleFullArticle = useCallback(
+        () => setFullArticle((value) => !value),
+        [],
+    );
 
     const entryId = shownEntry?.id;
     useEffect(() => {
@@ -442,6 +250,7 @@ export const ReaderEntryDetail = memo(function ReaderEntryDetail({
         scrollToTop();
     }, [entryId, scrollToTop]);
 
+    // In the single-pane layout, opening an entry moves focus to its title.
     useEffect(() => {
         if (!selected) {
             focusedEntry.current = null;
@@ -463,85 +272,14 @@ export const ReaderEntryDetail = memo(function ReaderEntryDetail({
         }
     }, [shownEntry, selected]);
 
-    if (!selected) {
-        return (
-            <section aria-label="Entry detail" className={classes.detailPane}>
-                <Center className={classes.emptyDetail}>
-                    <Stack align="center" gap="xs" ta="center">
-                        <IconBook aria-hidden="true" size={28} stroke={1.4} />
-                        <Text fw={650} size="sm">
-                            Select an entry to read
-                        </Text>
-                        <Text c="dimmed" maw={300} size="xs">
-                            Choose an article from the reading queue. You can
-                            use J and K to move through entries.
-                        </Text>
-                    </Stack>
-                </Center>
-            </section>
-        );
-    }
-
-    if (isPending && shownEntry === undefined) {
-        return (
-            <section
-                aria-busy="true"
-                aria-label="Loading entry"
-                className={classes.detailPane}
-            >
-                <Stack gap="md" p="lg">
-                    <Skeleton height={30} width="70%" />
-                    <Skeleton height={16} width="35%" />
-                    <Skeleton height={12} mt="lg" />
-                    <Skeleton height={12} />
-                    <Skeleton height={12} width="92%" />
-                    <Skeleton height={180} mt="md" />
-                </Stack>
-            </section>
-        );
-    }
-
+    if (!selected) return <NoEntrySelected />;
+    if (isPending && shownEntry === undefined) return <EntryLoading />;
     if (error !== null && shownEntry === undefined) {
-        return (
-            <section aria-label="Entry error" className={classes.detailPane}>
-                <Alert color="red" m="lg" title="Entry unavailable">
-                    <Stack gap="sm">
-                        <Text size="sm">{error.message}</Text>
-                        <Group>
-                            <Button
-                                className={classes.mobileOnly}
-                                leftSection={
-                                    <IconArrowLeft
-                                        aria-hidden="true"
-                                        size={15}
-                                    />
-                                }
-                                onClick={onBack}
-                                size="xs"
-                                variant="default"
-                            >
-                                Back to entries
-                            </Button>
-                            <Button
-                                leftSection={
-                                    <IconRefresh aria-hidden="true" size={15} />
-                                }
-                                onClick={onRetry}
-                                size="xs"
-                                variant="light"
-                            >
-                                Retry
-                            </Button>
-                        </Group>
-                    </Stack>
-                </Alert>
-            </section>
-        );
+        return <EntryError error={error} onBack={onBack} onRetry={onRetry} />;
     }
-
     if (shownEntry === undefined) return null;
 
-    const feedName = shownEntry.customFeedName ?? shownEntry.feedName;
+    const showFullArticle = fullArticle && entry?.url != null;
 
     return (
         <Flex
@@ -550,268 +288,20 @@ export const ReaderEntryDetail = memo(function ReaderEntryDetail({
             direction="column"
             w="100%"
         >
-            <div className={classes.detailToolbar} data-entry-toolbar>
-                <div className={classes.detailHeader}>
-                    <Group
-                        className={classes.sourceIdentity}
-                        data-toolbar-source
-                        gap="xs"
-                        wrap="nowrap"
-                    >
-                        <Button
-                            aria-label="Back to entry list"
-                            className={classes.mobileOnly}
-                            leftSection={
-                                <IconArrowLeft aria-hidden="true" size={16} />
-                            }
-                            onClick={onBack}
-                            size="xs"
-                            variant="subtle"
-                        >
-                            Back
-                        </Button>
-                        <span className={classes.sourceFavicon}>
-                            <FeedFavicon
-                                isDark={shownEntry.faviconIsDark}
-                                name={feedName}
-                                size={18}
-                                src={shownEntry.faviconUrl}
-                            />
-                        </span>
-                        <Text
-                            c="dimmed"
-                            className={classes.sourceName}
-                            lineClamp={1}
-                            size="xs"
-                        >
-                            {feedName}
-                        </Text>
-                    </Group>
-
-                    <Group
-                        className={classes.toolbarControls}
-                        gap={0}
-                        wrap="nowrap"
-                    >
-                        <ArticleTextControl />
-                        {shownEntry.url !== null && (
-                            <>
-                                <Group
-                                    className={classes.accessActions}
-                                    data-toolbar-content
-                                    gap={2}
-                                    wrap="nowrap"
-                                >
-                                    <Tooltip
-                                        label={
-                                            fullArticle
-                                                ? 'Show the feed version'
-                                                : 'Fetch the full article'
-                                        }
-                                    >
-                                        <ActionIcon
-                                            aria-label={
-                                                fullArticle
-                                                    ? 'Show the feed version'
-                                                    : 'Fetch the full article'
-                                            }
-                                            className={classes.fullToggle}
-                                            data-full-article={
-                                                fullArticle || undefined
-                                            }
-                                            color="gray"
-                                            onClick={() =>
-                                                setFullArticle(
-                                                    (value) => !value,
-                                                )
-                                            }
-                                            size={36}
-                                            variant="subtle"
-                                        >
-                                            {fullArticle ? (
-                                                <IconArticleFilled size={16} />
-                                            ) : (
-                                                <IconWorldDownload
-                                                    size={16}
-                                                    stroke={2}
-                                                />
-                                            )}
-                                        </ActionIcon>
-                                    </Tooltip>
-                                    <Tooltip label="Open original article in a new tab">
-                                        <ActionIcon
-                                            aria-label="Open original article in a new tab"
-                                            color="gray"
-                                            component="a"
-                                            href={shownEntry.url}
-                                            rel="noopener noreferrer"
-                                            size={36}
-                                            target="_blank"
-                                            variant="subtle"
-                                        >
-                                            <IconExternalLink
-                                                size={16}
-                                                stroke={2}
-                                            />
-                                        </ActionIcon>
-                                    </Tooltip>
-                                </Group>
-                                <span
-                                    aria-hidden="true"
-                                    className={classes.toolbarDivider}
-                                />
-                            </>
-                        )}
-
-                        <Group
-                            className={classes.entryActions}
-                            data-toolbar-actions
-                            gap={2}
-                            wrap="nowrap"
-                        >
-                            <Tooltip
-                                label={
-                                    shownEntry.starred
-                                        ? 'Remove from favorites'
-                                        : 'Add to favorites'
-                                }
-                            >
-                                <ActionIcon
-                                    aria-label={
-                                        shownEntry.starred
-                                            ? 'Remove entry from favorites'
-                                            : 'Add entry to favorites'
-                                    }
-                                    color="gray"
-                                    loading={starPending}
-                                    onClick={() =>
-                                        onSetStarred(!shownEntry.starred)
-                                    }
-                                    size={36}
-                                    variant="subtle"
-                                >
-                                    {shownEntry.starred ? (
-                                        <IconStarFilled
-                                            size={16}
-                                            stroke={2.5}
-                                        />
-                                    ) : (
-                                        <IconStar size={16} stroke={2.5} />
-                                    )}
-                                </ActionIcon>
-                            </Tooltip>
-
-                            <Tooltip
-                                label={
-                                    shownEntry.read
-                                        ? 'Mark as unread'
-                                        : 'Mark as read'
-                                }
-                            >
-                                <ActionIcon
-                                    aria-label={
-                                        shownEntry.read
-                                            ? 'Mark entry as unread'
-                                            : 'Mark entry as read'
-                                    }
-                                    color="gray"
-                                    data-direct-read-action
-                                    loading={readPending}
-                                    onClick={() => onSetRead(!shownEntry.read)}
-                                    size={36}
-                                    variant="subtle"
-                                >
-                                    {shownEntry.read ? (
-                                        <IconCircle size={16} stroke={2.5} />
-                                    ) : (
-                                        <IconCircleFilled
-                                            size={16}
-                                            stroke={2.5}
-                                        />
-                                    )}
-                                </ActionIcon>
-                            </Tooltip>
-
-                            {/* Entry actions do not depend on the feed
-                                management data; FeedActions disables the
-                                feed items that need it until it loads. */}
-                            <FeedActions
-                                categories={management.data?.categories ?? []}
-                                entrySection={
-                                    <>
-                                        <Menu.Label>Entry</Menu.Label>
-                                        <Menu.Item
-                                            leftSection={
-                                                summarize ? (
-                                                    <IconBook size={14} />
-                                                ) : (
-                                                    <IconRobot size={14} />
-                                                )
-                                            }
-                                            onClick={() =>
-                                                onSetSummarize(!summarize)
-                                            }
-                                        >
-                                            {summarize
-                                                ? 'Show article'
-                                                : 'Show AI summary'}
-                                        </Menu.Item>
-                                        <Menu.Item
-                                            disabled={readPending}
-                                            leftSection={
-                                                shownEntry.read ? (
-                                                    <IconCircle size={14} />
-                                                ) : (
-                                                    <IconCircleFilled
-                                                        size={14}
-                                                    />
-                                                )
-                                            }
-                                            onClick={() =>
-                                                onSetRead(!shownEntry.read)
-                                            }
-                                        >
-                                            {shownEntry.read
-                                                ? 'Mark as unread'
-                                                : 'Mark as read'}
-                                        </Menu.Item>
-                                        <Menu.Item
-                                            disabled={archivePending}
-                                            leftSection={
-                                                shownEntry.archived ? (
-                                                    <IconArchiveOff size={14} />
-                                                ) : (
-                                                    <IconArchive size={14} />
-                                                )
-                                            }
-                                            onClick={() =>
-                                                onSetArchived(
-                                                    !shownEntry.archived,
-                                                )
-                                            }
-                                        >
-                                            {shownEntry.archived
-                                                ? 'Restore entry'
-                                                : 'Archive entry'}
-                                        </Menu.Item>
-                                        <Menu.Divider />
-                                    </>
-                                }
-                                managed={managedSubscription}
-                                onUnsubscribed={onBack}
-                                subscription={{
-                                    feedId: shownEntry.feedId,
-                                    feedName: shownEntry.feedName,
-                                    customFeedName: shownEntry.customFeedName,
-                                    unreadCount:
-                                        managedSubscription?.unreadCount ?? 0,
-                                }}
-                                trigger="toolbar"
-                            />
-                        </Group>
-                    </Group>
-                </div>
-            </div>
+            <EntryToolbar
+                archivePending={archivePending}
+                entry={shownEntry}
+                fullArticle={fullArticle}
+                onBack={onBack}
+                onSetArchived={onSetArchived}
+                onSetRead={onSetRead}
+                onSetStarred={onSetStarred}
+                onSetSummarize={onSetSummarize}
+                onToggleFullArticle={toggleFullArticle}
+                readPending={readPending}
+                starPending={starPending}
+                summarize={summarize}
+            />
 
             <ScrollArea
                 className={classes.detailScroll}
@@ -853,19 +343,7 @@ export const ReaderEntryDetail = memo(function ReaderEntryDetail({
                             >
                                 <Stack gap="sm">
                                     <Text size="sm">{error.message}</Text>
-                                    <Button
-                                        leftSection={
-                                            <IconRefresh
-                                                aria-hidden="true"
-                                                size={15}
-                                            />
-                                        }
-                                        onClick={onRetry}
-                                        size="xs"
-                                        variant="light"
-                                    >
-                                        Retry
-                                    </Button>
+                                    <RetryButton onRetry={onRetry} />
                                 </Stack>
                             </Alert>
                         )}
@@ -877,64 +355,18 @@ export const ReaderEntryDetail = memo(function ReaderEntryDetail({
                                 error === null ? (
                                     <PaneSkeleton label="Loading entry" />
                                 ) : null
-                            ) : fullArticle && entry.url !== null ? (
-                                <ReaderEntryFullContent entryId={entry.id} />
+                            ) : showFullArticle ? (
+                                <FullArticle entryId={entry.id} />
                             ) : entry.contentHtml === null ||
                               entry.contentHtml.trim().length === 0 ? (
-                                <Alert
-                                    color="gray"
-                                    title="The feed has no text for this entry"
-                                >
-                                    {entry.url === null ? null : (
-                                        <Stack align="flex-start" gap="sm">
-                                            <Text size="sm">
-                                                Fetch the full article here, or
-                                                read it on the publisher’s site.
-                                            </Text>
-                                            <Group gap="xs">
-                                                <Button
-                                                    leftSection={
-                                                        <IconFileText
-                                                            size={15}
-                                                            stroke={2}
-                                                        />
-                                                    }
-                                                    onClick={() =>
-                                                        setFullArticle(true)
-                                                    }
-                                                    size="xs"
-                                                    variant="light"
-                                                >
-                                                    Fetch the full article
-                                                </Button>
-                                                <Button
-                                                    component="a"
-                                                    href={entry.url}
-                                                    rel="noopener noreferrer"
-                                                    rightSection={
-                                                        <IconExternalLink
-                                                            aria-hidden="true"
-                                                            size={14}
-                                                        />
-                                                    }
-                                                    size="xs"
-                                                    target="_blank"
-                                                    variant="default"
-                                                >
-                                                    Open original
-                                                </Button>
-                                            </Group>
-                                        </Stack>
-                                    )}
-                                </Alert>
-                            ) : (
-                                <div
-                                    className={classes.articleContent}
-                                    // Content is sanitized before persistence by the Worker.
-                                    dangerouslySetInnerHTML={{
-                                        __html: articleHtml ?? '',
-                                    }}
+                                <NoFeedText
+                                    onFetchFullArticle={() =>
+                                        setFullArticle(true)
+                                    }
+                                    url={entry.url}
                                 />
+                            ) : (
+                                <ArticleHtml html={article?.html ?? ''} />
                             )}
                         </div>
                         <section aria-label="AI summary" hidden={!summarize}>
@@ -962,12 +394,10 @@ export const ReaderEntryDetail = memo(function ReaderEntryDetail({
                             {summarize &&
                                 (entry === undefined ? (
                                     <SummarySkeleton />
-                                ) : fullArticle && entry.url !== null ? (
-                                    <ReaderEntryFullSummary
-                                        entryId={entry.id}
-                                    />
+                                ) : showFullArticle ? (
+                                    <FullArticleSummary entryId={entry.id} />
                                 ) : (
-                                    <ReaderEntrySummary entryId={entry.id} />
+                                    <EntrySummary entryId={entry.id} />
                                 ))}
                         </section>
                     </Typography>

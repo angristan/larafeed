@@ -16,6 +16,7 @@ import type {
     ManagedSubscription,
 } from '../../api/subscriptions';
 import { feedHealthNote } from '../../feedHealth';
+import { formatDateTime } from '../../formatTime';
 import { CategoryActions } from './CategoryActions';
 import { FeedActions } from './FeedActions';
 import { FeedFavicon } from './FeedFavicon';
@@ -250,20 +251,13 @@ export const FeedRow = memo(function FeedRow({
     );
 });
 
-const refreshTimeFormatter = new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-});
-
 function feedRefreshStatus(
     subscription: ManagedSubscription | undefined,
 ): string {
     if (subscription?.lastAttemptAt === null || subscription === undefined) {
         return 'Never refreshed';
     }
-    const timestamp = refreshTimeFormatter.format(
-        new Date(subscription.lastAttemptAt),
-    );
+    const timestamp = formatDateTime(subscription.lastAttemptAt);
     if (subscription.movedToUrl !== null) {
         return 'Feed moved. Switch to the new URL in Subscriptions.';
     }
