@@ -1,6 +1,6 @@
 # Operations
 
-D1 is authoritative for users, reader data, sessions, imports, summaries, feed schedules, favicon jobs, and outbox messages. Workflow instances and Queue messages carry only IDs. They provide execution and delivery, not durable history.
+D1 is authoritative for users, reader data, sessions, imports, summaries, and feed and favicon schedules. Background work runs as Workflow instances, which carry only IDs. They provide execution and retries, not durable history.
 
 ## Routine commands
 
@@ -53,7 +53,7 @@ D1 migrations are forward-only. Apply a corrective migration instead of editing 
 | `IMAGES_ENABLED` | Rejects article and favicon transformations. |
 | `AI_SUMMARY_ENABLED` | Stops provider calls. Cached summaries remain readable. |
 
-`REFRESH_DUE_LIMIT` controls how many due feeds each Cron run starts and must stay between 1 and 100. Pausing a Queue consumer is separate from disabling its producer.
+`REFRESH_DUE_LIMIT` controls how many due feeds each Cron run starts and must stay between 1 and 100.
 
 ## Background jobs
 
@@ -69,20 +69,9 @@ Cron or request
 
 The D1 batch moves `next_refresh_at` last, so a refresh that runs twice, or races another instance for the same slot, stores its result once. The step retries D1 and runtime errors 3 times with exponential backoff from 30 seconds. A failed fetch is not retried: it is stored with the feed's backoff. Inspect a refresh with `wrangler workflows instances describe larafeed-feed-refresh <instanceId>`.
 
-Favicon refresh uses a dedicated Queue. Every message contains one operation ID, and every consumer batch contains one message.
+Favicon refreshes run as a Workflow too, with params `{ feedId, since }`, where `since` is the feed's `favicon_updated_at`. The refresh stores its result only while the feed still has that value, so running it twice stores it once. Each Cron run starts `favicon-<feedId>-<since>` for up to 20 subscribed feeds whose favicon is older than 30 days; a feed refresh and a new subscription start the same ID for their feed. The refresh button starts `favicon-manual-<feedId>-<token>`, even for a recent favicon. The step makes 6 attempts, 30 seconds to 8 minutes apart. When all fail, a stale favicon counts as checked 29 days ago, so the Cron tries it again a day later. Inspect a refresh with `wrangler workflows instances describe larafeed-favicon-refresh <instanceId>`.
 
-```text
-refresh or Cron
-  -> D1 job + outbox row
-  -> Queue { operationId }
-  -> consumer claims D1 lease
-  -> bounded external work
-  -> atomic D1 completion
-```
-
-Duplicate delivery is safe. Cron reclaims stale leases and redrives lost delivery with the same operation ID. D1 records bounded attempts, failure classes, and terminal state. Larafeed does not use Queue DLQs.
-
-OPML imports run as a Workflow instead, one instance per import (`opml-import-<importId>`). Each feed is one step with up to 5 attempts and exponential backoff from 30 seconds. A feed that fails every attempt is recorded as failed and the import goes on. The Cron fails imports whose Workflow never started within 10 minutes, and imports with no progress for 15 minutes whose Workflow errored or was terminated. Inspect a stuck import with `wrangler workflows instances describe larafeed-opml-import opml-import-<importId>`.
+OPML imports run as a Workflow, one instance per import (`opml-import-<importId>`). Each feed is one step with up to 5 attempts and exponential backoff from 30 seconds. A feed that fails every attempt is recorded as failed and the import goes on. The Cron fails imports whose Workflow never started within 10 minutes, and imports with no progress for 15 minutes whose Workflow errored or was terminated. Inspect a stuck import with `wrangler workflows instances describe larafeed-opml-import opml-import-<importId>`.
 
 Successful feed refreshes use an adaptive interval. A refresh that creates entries resets the interval to 15 minutes. Consecutive unchanged responses use 30 minutes, 1 hour, 2 hours, 6 hours, and then 24 hours. RSS `ttl`, HTTP `Cache-Control: max-age`, and HTTP `Expires` can increase that interval up to 24 hours. A 200 response replaces or clears the stored publisher hint; a 304 without a hint preserves it. Feed archive length does not affect scheduling because it does not measure publishing activity.
 
@@ -100,7 +89,7 @@ These are application bounds, not Cloudflare platform limits.
 | Article images | At most 100 sources per entry, 2 MiB source, fixed 1600 px scale-down, ownership required. |
 | AI summaries | 50 KiB input, 15-second deadline, one retry, 512 output tokens, 32 KiB stored HTML. |
 
-Feed refresh details are retained for 90 days. Daily chart aggregates are retained for 365 days. Finished favicon jobs and their outbox rows are retained for 7 days. Refresh Workflow instances are retained for 1 day, or 7 days when they errored. Authentication cleanup is bounded and preserves live sessions, credentials, links, and challenges.
+Feed refresh details are retained for 90 days. Daily chart aggregates are retained for 365 days. Feed refresh Workflow instances are retained for 1 day, or 7 days when they errored. Favicon refresh instances are retained for 1 day. Authentication cleanup is bounded and preserves live sessions, credentials, links, and challenges.
 
 ## Security rules
 
@@ -114,29 +103,26 @@ Feed refresh details are retained for 90 days. Daily chart aggregates are retain
 
 ## Monitoring
 
-Logs, invocation logs, and traces are persisted at 100% sampling in every environment. Handled retries, discarded Queue messages, degraded Cron passes, HTTP failures, and favicon pipeline stages emit bounded structured fields. Use the parent trace to correlate detailed child failures with the Queue or scheduled invocation. Custom telemetry must never contain payloads, article text, credentials, raw URLs, or raw error messages.
+Logs, invocation logs, and traces are persisted at 100% sampling in every environment. Handled failures, degraded Cron passes, HTTP failures, and favicon pipeline stages emit bounded structured fields. Use the parent trace to correlate detailed child failures with the Workflow or scheduled invocation. Custom telemetry must never contain payloads, article text, credentials, raw URLs, or raw error messages.
 
 Watch these signals separately for each environment:
 
 - Worker errors, CPU time, and latency.
 - Authentication failures and security events.
 - D1 size, latency, rows read and written, errors, overload, and primary-versus-replica traffic by region.
-- Queue backlog, oldest message age, retries, and consumer errors.
-- Errored refresh Workflow instances.
-- D1 outbox age, stale leases, terminal jobs, and oldest due feed.
+- Errored feed refresh and favicon refresh Workflow instances.
+- Oldest due feed.
 - Stalled OPML imports and external fetch failure classes.
 - Images transformations and AI Gateway usage, errors, and cost.
 
-Investigate outbox age above 15 minutes, oldest due feeds above 60 minutes, or OPML imports stalled above 30 minutes. Configure provider budget alerts before enabling Images or AI.
+Investigate oldest due feeds above 60 minutes, or OPML imports stalled above 30 minutes. Configure provider budget alerts before enabling Images or AI.
 
 ## Incident response
 
-1. Disable the producer with the relevant rollout control.
-2. Pause its Queue consumer if accepted work must also stop.
-3. Inspect the complete trace and its structured logs for the failed stage and safe error class. Use D1 only for authoritative job and outbox state.
-4. Fix the cause. Do not create a new operation ID to replay existing work.
-5. Resume the consumer at low concurrency.
-6. Resume dispatch before scheduling.
+1. Disable new work with the relevant rollout control.
+2. Pause or terminate the Workflow instances if started work must also stop.
+3. Inspect the complete trace and its structured logs for the failed stage and safe error class.
+4. Fix the cause, then turn the rollout control back on.
 
 For an authentication incident, revoke affected sessions and app tokens. Use operator recovery only when no enabled administrator can act.
 
@@ -150,11 +136,11 @@ bunx --no-install wrangler deployments list
 bunx --no-install wrangler rollback VERSION_ID --message "rollback"
 ```
 
-Use `build:production` for the named production environment. A Worker rollback does not reverse D1 migrations, data changes, Queue deliveries, Images transformations, or AI calls.
+Use `build:production` for the named production environment. A Worker rollback does not reverse D1 migrations, data changes, started Workflow instances, Images transformations, or AI calls.
 
 ## D1 recovery
 
-An in-place Time Travel restore is destructive. Disable background producers, pause consumers, and record the current Worker version, bookmark, Queue backlog, and incident time before proceeding.
+An in-place Time Travel restore is destructive. Disable background work with the rollout controls, and record the current Worker version, bookmark, and incident time before proceeding.
 
 Inspect a recovery point without changing data:
 
@@ -179,8 +165,7 @@ After restore:
 1. Reapply migrations newer than the restored point.
 2. Deploy schema-compatible Worker code.
 3. Verify health, foreign keys, administrator access, and sampled reader data.
-4. Reconcile D1 favicon jobs and outbox rows with the Queue backlog. Refresh instances that started before the restore point are harmless: their D1 batch applies only while the feed is still at their slot.
-5. Resume consumers and dispatch at low concurrency before scheduling.
+4. Turn background work back on. Workflow instances that started before the restore point are harmless: they store their result only while the feed still has the value they started from.
 
 ## Search index
 

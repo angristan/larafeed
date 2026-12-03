@@ -11,7 +11,6 @@ import type {
 } from '../auth/service';
 import { Auth } from '../http/route';
 import { type FaviconAsset, FaviconAssets } from './assets';
-import { FaviconOrchestrator } from './orchestration';
 import { FaviconRefreshLimiter, registerFaviconRoutes } from './routes';
 import { Favicons } from './service';
 
@@ -70,9 +69,11 @@ const app = (
             feedId,
             faviconUrl: 'https://publisher.example/icon.png',
             faviconAssetHash: 'a'.repeat(64),
+            faviconUpdatedAt: 1_000,
         });
-    const scheduleFeed = vi.fn((_feedId: number, _force?: boolean) =>
-        Effect.succeed(true),
+    const refreshNow = vi.fn(
+        (_feed: { feedId: number; faviconUpdatedAt: number | null }) =>
+            Effect.void,
     );
     registerFaviconRoutes(hono, {
         enabled: () => enabled,
@@ -81,10 +82,8 @@ const app = (
                 Layer.succeed(Auth, auth),
                 Layer.succeed(Favicons, {
                     findOwned,
+                    refreshNow,
                 } as unknown as Favicons['Service']),
-                Layer.succeed(FaviconOrchestrator, {
-                    scheduleFeed,
-                } as unknown as FaviconOrchestrator['Service']),
                 Layer.succeed(FaviconRefreshLimiter, {
                     limit: () => Promise.resolve({ success: rateSuccess }),
                 }),
@@ -100,7 +99,7 @@ const app = (
                   cache: assets.cache,
               }),
     });
-    return { hono, scheduleFeed };
+    return { hono, refreshNow };
 };
 const decode = async <S extends Schema.ConstraintDecoder<unknown>>(
     response: Response,
@@ -118,8 +117,9 @@ const request = () => ({
 });
 
 describe('favicon routes', () => {
-    it('returns only the opaque owned favicon URL', async () => {
-        const response = await app().hono.request(
+    it('starts a refresh and returns only the opaque owned favicon URL', async () => {
+        const routes = app();
+        const response = await routes.hono.request(
             '/api/feeds/12/favicon/refresh',
             request(),
         );
@@ -133,6 +133,9 @@ describe('favicon routes', () => {
             },
         );
         expect(rawBody).not.toContain('publisher.example');
+        expect(routes.refreshNow).toHaveBeenCalledWith(
+            expect.objectContaining({ feedId: 12, faviconUpdatedAt: 1_000 }),
+        );
     });
 
     it('serves durable assets through a public immutable edge cache', async () => {
@@ -286,6 +289,6 @@ describe('favicon routes', () => {
                 },
             },
         );
-        expect(disabled.scheduleFeed).not.toHaveBeenCalled();
+        expect(disabled.refreshNow).not.toHaveBeenCalled();
     });
 });

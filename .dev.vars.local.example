@@ -13,7 +13,6 @@ REFRESH_DUE_LIMIT="5"
 OPML_IMPORT_ENABLED="true"
 FAVICON_REFRESH_ENABLED="true"
 IMAGES_ENABLED="true"
-FAVICON_REFRESH_QUEUE_NAME="larafeed-template-favicon-refresh"
 TURNSTILE_ENABLED="false"
 # Passkey-free login for local development. Auth config fails if this is
 # "true" outside AUTH_ENVIRONMENT="development" or a loopback AUTH_ORIGIN.

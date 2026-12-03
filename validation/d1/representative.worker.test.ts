@@ -107,8 +107,6 @@ describe('production-shaped D1 validation', () => {
             'feeds',
             'entries',
             'subscription_categories',
-            'jobs',
-            'outbox_messages',
             'feed_refreshes',
             'entry_summaries',
             'opml_imports',
@@ -343,7 +341,6 @@ describe('production-shaped D1 validation', () => {
                 2,
             'reader.detail': fixture.semantics.lateOldEntryId,
             'refresh.due': 10_000,
-            'outbox.lease': 3_000_000,
             'history.cleanup': 4_000_000,
         };
         for (const [name, expectedId] of Object.entries(expectedFirstIds)) {

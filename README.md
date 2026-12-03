@@ -39,7 +39,7 @@ flowchart LR
     Browser["React + Mantine<br/>React Router + TanStack Query"]
     Worker["Cloudflare Worker<br/>Hono + Effect"]
     D1[(D1)]
-    Queues[Cloudflare Queues<br/>and Workflows]
+    Workflows[Cloudflare Workflows]
     Cron[Cron Triggers]
     Images[Cloudflare Images]
     AI[AI Gateway]
@@ -48,7 +48,7 @@ flowchart LR
 
     Browser <--> Worker
     Worker <--> D1
-    Worker <--> Queues
+    Worker <--> Workflows
     Cron --> Worker
     Worker --> Images
     Worker --> AI --> WorkersAI
@@ -57,8 +57,8 @@ flowchart LR
 
 - The TypeScript backend runs on [Cloudflare Workers](https://workers.cloudflare.com/) with [Hono](https://hono.dev/) for routing and [Effect](https://effect.website/) for application logic.
 - The frontend uses React with the amazing [Mantine](https://mantine.dev/) components and hooks, React Router, and TanStack Query.
-- D1 stores users, subscriptions, entries, sessions, feed schedules, and favicon job state.
-- Workflows run feed refreshes and OPML imports. A Queue processes favicons one feed at a time.
+- D1 stores users, subscriptions, entries, sessions, and feed schedules.
+- Workflows run feed refreshes, favicon refreshes, and OPML imports.
 - Feed requests use conditional HTTP headers to avoid downloading unchanged content, then adapt their next refresh from observed changes and publisher cache hints.
 - Cloudflare Images proxies article images for privacy and performance.
 - AI summaries use Workers AI through Cloudflare AI Gateway and are cached in D1.
@@ -70,7 +70,7 @@ flowchart LR
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/angristan/larafeed)
 
-The installer provisions the Worker, D1 database, KV namespaces, and Queues, then applies all D1 migrations. It asks for the public HTTPS origin and a private operator secret used to create the first administrator enrollment link.
+The installer provisions the Worker, D1 database, KV namespaces, and Workflows, then applies all D1 migrations. It asks for the public HTTPS origin and a private operator secret used to create the first administrator enrollment link.
 
 See the [deployment guide](docs/deployment.md) for administrator enrollment and optional integrations. Operational and reader-client details are in the [operations](docs/operations.md), [compatibility API](docs/compatibility-apis.md), and [MCP](docs/mcp.md) guides.
 

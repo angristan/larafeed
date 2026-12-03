@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     operationNames,
     recordHandledFailure,
-    recordQueueDecision,
     spanNames,
     traceOperation,
 } from './observability';
@@ -11,12 +10,7 @@ import {
 describe('native operation tracing', () => {
     it('returns the operation result', async () => {
         await expect(
-            traceOperation(
-                operationNames.faviconQueue,
-                'queue',
-                { batchSize: 1 },
-                async () => 'done',
-            ),
+            traceOperation(operationNames.faviconCron, async () => 'done'),
         ).resolves.toBe('done');
     });
 
@@ -27,14 +21,9 @@ describe('native operation tracing', () => {
         const failure = new Error('private upstream details');
 
         await expect(
-            traceOperation(
-                operationNames.opmlCron,
-                'scheduled',
-                {},
-                async () => {
-                    throw failure;
-                },
-            ),
+            traceOperation(operationNames.opmlCron, async () => {
+                throw failure;
+            }),
         ).rejects.toBe(failure);
 
         expect(log).toHaveBeenCalledWith({
@@ -49,7 +38,7 @@ describe('native operation tracing', () => {
         log.mockRestore();
     });
 
-    it('records handled failures and Queue retries without raw errors', () => {
+    it('records handled failures without raw errors', () => {
         const error = vi
             .spyOn(console, 'error')
             .mockImplementation(() => undefined);
@@ -70,11 +59,6 @@ describe('native operation tracing', () => {
                 retryable: true,
             },
         );
-        recordQueueDecision('favicon', {
-            action: 'retry',
-            reason: 'retryable_failure',
-            retryDelaySeconds: 30,
-        });
 
         expect(error).toHaveBeenCalledWith({
             message:
@@ -86,13 +70,6 @@ describe('native operation tracing', () => {
             'app.failure.class': 'FaviconAssetCandidateError',
             'app.failure.stage': 'transform',
             'app.failure.retryable': true,
-        });
-        expect(warn).toHaveBeenCalledWith({
-            event: 'app.queue.decision',
-            'app.subsystem': 'favicon',
-            'app.queue.action': 'retry',
-            'app.queue.reason': 'retryable_failure',
-            'app.queue.retry_delay_seconds': 30,
         });
         const recorded = JSON.stringify([error.mock.calls, warn.mock.calls]);
         expect(recorded).not.toContain('private');

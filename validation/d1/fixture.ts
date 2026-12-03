@@ -6,7 +6,6 @@ export interface FixtureConfig {
     readonly feeds: number;
     readonly entriesPerFeed: number;
     readonly normalContentBytes: number;
-    readonly historicalJobs: number;
 }
 
 export type FixtureValue = null | string | number | Uint8Array;
@@ -52,7 +51,6 @@ export const FIXTURE_PROFILES: Readonly<
         feeds: 8,
         entriesPerFeed: 32,
         normalContentBytes: 2_048,
-        historicalJobs: 256,
     },
     large: {
         profile: 'large',
@@ -60,7 +58,6 @@ export const FIXTURE_PROFILES: Readonly<
         feeds: 60,
         entriesPerFeed: 200,
         normalContentBytes: 8_192,
-        historicalJobs: 16_000,
     },
 };
 
@@ -141,36 +138,6 @@ const TABLE_COLUMNS = {
         'starred_at',
         'archived_at',
         'filtered_at',
-        'created_at',
-        'updated_at',
-    ],
-    jobs: [
-        'id',
-        'operation_id',
-        'kind',
-        'state',
-        'payload_json',
-        'attempt_count',
-        'max_attempts',
-        'available_at',
-        'lease_owner',
-        'lease_expires_at',
-        'started_at',
-        'completed_at',
-        'created_at',
-        'updated_at',
-    ],
-    outbox_messages: [
-        'id',
-        'job_id',
-        'topic',
-        'payload_json',
-        'state',
-        'attempt_count',
-        'available_at',
-        'lease_owner',
-        'lease_expires_at',
-        'sent_at',
         'created_at',
         'updated_at',
     ],
@@ -285,11 +252,6 @@ export const resolveFixtureConfig = (
             'normalContentBytes',
             overrides.normalContentBytes ?? base.normalContentBytes,
             256,
-        ),
-        historicalJobs: integer(
-            'historicalJobs',
-            overrides.historicalJobs ?? base.historicalJobs,
-            0,
         ),
     };
 };
@@ -414,46 +376,6 @@ export const generateRepresentativeFixture = async (
             }
         }
 
-        const jobId = 2_000_000 + feedIndex;
-        const operationId = `favicon:fixture:${id}`;
-        const stateIndex = feedIndex % 4;
-        const jobState = ['pending', 'pending', 'queued', 'dead_lettered'][
-            stateIndex
-        ] as string;
-        const completedAt = jobState === 'dead_lettered' ? FIXTURE_NOW : null;
-        rows.jobs.push([
-            jobId,
-            operationId,
-            'favicon_refresh',
-            jobState,
-            JSON.stringify({ feedId: id }),
-            stateIndex === 3 ? 5 : 0,
-            5,
-            FIXTURE_NOW - 60_000,
-            null,
-            null,
-            null,
-            completedAt,
-            FIXTURE_NOW - 120_000,
-            FIXTURE_NOW,
-        ]);
-        const outboxState = ['pending', 'leased', 'sent', 'dead_lettered'][
-            stateIndex
-        ] as string;
-        rows.outbox_messages.push([
-            3_000_000 + feedIndex,
-            jobId,
-            'favicon-refresh',
-            JSON.stringify({ operationId }),
-            outboxState,
-            stateIndex === 3 ? 5 : 0,
-            FIXTURE_NOW - 30_000,
-            outboxState === 'leased' ? 'expired-fixture-worker' : null,
-            outboxState === 'leased' ? FIXTURE_NOW - 1 : null,
-            outboxState === 'sent' ? FIXTURE_NOW - 10_000 : null,
-            FIXTURE_NOW - 120_000,
-            FIXTURE_NOW,
-        ]);
         for (let historyIndex = 0; historyIndex < 3; historyIndex += 1) {
             const refreshedAt =
                 FIXTURE_NOW -
@@ -473,47 +395,6 @@ export const generateRepresentativeFixture = async (
                 refreshedAt,
             ]);
         }
-    }
-
-    for (
-        let historyIndex = 0;
-        historyIndex < checked.historicalJobs;
-        historyIndex += 1
-    ) {
-        const jobId = 20_000_000 + historyIndex;
-        const outboxId = 30_000_000 + historyIndex;
-        const operationId = `favicon:fixture:historical:${historyIndex}`;
-        const completedAt = FIXTURE_NOW - (historyIndex + 1) * 1_000;
-        rows.jobs.push([
-            jobId,
-            operationId,
-            'favicon_refresh',
-            'succeeded',
-            JSON.stringify({ feedId: feedId(historyIndex % checked.feeds) }),
-            1,
-            5,
-            completedAt,
-            null,
-            null,
-            completedAt - 1_000,
-            completedAt,
-            completedAt - 2_000,
-            completedAt,
-        ]);
-        rows.outbox_messages.push([
-            outboxId,
-            jobId,
-            'favicon-refresh',
-            JSON.stringify({ operationId }),
-            'sent',
-            0,
-            completedAt - 2_000,
-            null,
-            null,
-            completedAt - 1_000,
-            completedAt - 2_000,
-            completedAt,
-        ]);
     }
 
     for (let userIndex = 0; userIndex < checked.users; userIndex += 1) {

@@ -19,7 +19,6 @@ import {
 } from './assets';
 import { faviconRefreshEnabled } from './cron';
 import { faviconDarknessEnabled } from './darkness';
-import { FaviconOrchestrator } from './orchestration';
 import { faviconLayer } from './runtime';
 import { Favicons } from './service';
 
@@ -62,10 +61,7 @@ const assetServices = (env: Env) =>
 export interface FaviconRouteDependencies {
     readonly services?: (
         env: Env,
-    ) => Layer.Layer<
-        Favicons | FaviconOrchestrator | FaviconRefreshLimiter | Auth,
-        unknown
-    >;
+    ) => Layer.Layer<Favicons | FaviconRefreshLimiter | Auth, unknown>;
     readonly assets?: (env: Env) => Layer.Layer<FaviconAssets, unknown>;
     readonly enabled?: (env: Env) => boolean;
     readonly cache?: Pick<Cache, 'match' | 'put'>;
@@ -215,10 +211,9 @@ export const registerFaviconRoutes = (
                 if (!rate.success) return yield* new RateLimited();
 
                 const favicons = yield* Favicons;
-                const orchestrator = yield* FaviconOrchestrator;
                 const target = yield* favicons.findOwned(userId, ids.feedId);
-                yield* orchestrator
-                    .scheduleFeed(target.feedId, true)
+                yield* favicons
+                    .refreshNow(target)
                     .pipe(Effect.mapError(() => new FaviconSchedulingError()));
                 return {
                     feedId: target.feedId,

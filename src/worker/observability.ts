@@ -1,7 +1,6 @@
 import { tracing } from 'cloudflare:workers';
 
 export const operationNames = {
-    faviconQueue: 'app.favicon.queue.consume',
     refreshCron: 'app.refresh.cron',
     opmlCron: 'app.opml.cron',
     faviconCron: 'app.favicon.cron',
@@ -10,9 +9,7 @@ export const operationNames = {
 
 export const spanNames = {
     httpFailure: 'app.http.failure',
-    queueDecision: 'app.queue.decision',
     jobFailure: 'app.job.failure',
-    dispatchFailure: 'app.queue.dispatch.failure',
     cronResult: 'app.cron.result',
     faviconPageFetch: 'app.favicon.page.fetch',
     faviconManifestFetch: 'app.favicon.manifest.fetch',
@@ -26,15 +23,10 @@ export type OperationName =
 export type TelemetrySpanName =
     | OperationName
     | (typeof spanNames)[keyof typeof spanNames];
-export type OperationTrigger = 'queue' | 'scheduled';
 export type TelemetryValue = boolean | number | string;
 export type TelemetryAttributes = Readonly<
     Record<string, TelemetryValue | undefined>
 >;
-
-export interface OperationAttributes {
-    readonly batchSize?: number;
-}
 
 export interface TelemetryFailure {
     readonly errorClass: string;
@@ -192,55 +184,9 @@ export const recordCronResult = (
     });
 };
 
-export const recordQueueDecision = (
-    subsystem: 'favicon' | 'opml' | 'refresh',
-    decision:
-        | { readonly action: 'ack' | 'dead'; readonly reason: string }
-        | {
-              readonly action: 'retry';
-              readonly reason: string;
-              readonly retryDelaySeconds: number;
-          },
-): void => {
-    const attributes: TelemetryAttributes = {
-        'app.subsystem': subsystem,
-        'app.queue.action': decision.action,
-        'app.queue.reason': decision.reason,
-        'app.queue.retry_delay_seconds':
-            decision.action === 'retry'
-                ? Math.max(1, Math.trunc(decision.retryDelaySeconds))
-                : undefined,
-    };
-    tracing.enterSpan(spanNames.queueDecision, (span) => {
-        setAttributes(span, attributes);
-        span.setAttribute(
-            'app.outcome',
-            decision.action === 'ack'
-                ? 'succeeded'
-                : decision.action === 'retry'
-                  ? 'retrying'
-                  : 'discarded',
-        );
-        if (decision.action !== 'ack') {
-            console.warn({
-                event: 'app.queue.decision',
-                ...definedAttributes(attributes),
-            });
-        }
-    });
-};
-
+/** Traces a scheduled operation. */
 export const traceOperation = <A>(
     name: OperationName,
-    trigger: OperationTrigger,
-    attributes: OperationAttributes,
     operation: () => Promise<A>,
 ): Promise<A> =>
-    traceAsync(
-        name,
-        {
-            'app.trigger': trigger,
-            'app.batch.size': attributes.batchSize,
-        },
-        async () => operation(),
-    );
+    traceAsync(name, { 'app.trigger': 'scheduled' }, async () => operation());

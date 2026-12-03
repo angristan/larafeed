@@ -7,8 +7,8 @@ import {
     spanNames,
 } from '../observability';
 import { FaviconAssets } from './assets';
-import { FaviconOrchestrator } from './orchestration';
-import { runFaviconJobs } from './runtime';
+import { runFavicons } from './runtime';
+import { Favicons } from './service';
 
 export const FAVICON_CRON_LIMIT = 20;
 export const FAVICON_ORPHAN_CLEANUP_LIMIT = 100;
@@ -52,15 +52,11 @@ export const handleFaviconCron = async (env: Env): Promise<void> => {
         return;
     }
 
-    const [result, deletedOrphans] = await runFaviconJobs(
+    const [scheduled, deletedOrphans] = await runFavicons(
         env,
         Effect.all([
-            FaviconOrchestrator.use((orchestrator) =>
-                orchestrator.runCron({
-                    reserveLimit: FAVICON_CRON_LIMIT,
-                    dispatchLimit: FAVICON_CRON_LIMIT * 2,
-                    recoveryLimit: FAVICON_CRON_LIMIT,
-                }),
+            Favicons.use((favicons) =>
+                favicons.scheduleStale(FAVICON_CRON_LIMIT),
             ),
             deleteOrphans,
         ]),
@@ -69,19 +65,10 @@ export const handleFaviconCron = async (env: Env): Promise<void> => {
         'favicon',
         {
             'app.cron.enabled': true,
-            'app.cron.recovered_jobs': result.recoveredJobs,
-            'app.cron.redriven_jobs': result.redrivenJobs,
-            'app.cron.dead_lettered_jobs': result.deadLetteredJobs,
-            'app.cron.reserved_jobs': result.reservedJobs,
-            'app.cron.dispatched_messages': result.dispatched.sent,
-            'app.cron.released_messages': result.dispatched.released,
-            'app.cron.ambiguous_messages': result.dispatched.ambiguous,
+            'app.cron.stale_favicons': scheduled.stale,
+            'app.cron.started_refreshes': scheduled.started,
             'app.cron.deleted_orphans': deletedOrphans ?? 0,
-            'app.cron.jobs_deleted': result.deletedJobs,
         },
-        deletedOrphans === null ||
-            result.deadLetteredJobs > 0 ||
-            result.dispatched.released > 0 ||
-            result.dispatched.ambiguous > 0,
+        deletedOrphans === null,
     );
 };

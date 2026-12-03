@@ -13,6 +13,7 @@ import {
     compileFilterRules,
     matchesSubscriptionFilter,
 } from '../subscriptions/filter';
+import { startInstances } from '../workflows';
 import { prepareRefreshEntry } from './entries';
 import { Refresh, type RefreshStart } from './service';
 import type {
@@ -272,50 +273,19 @@ export const makeRefreshProcessor = (
     });
 };
 
-const alreadyExists = (error: unknown) =>
-    error instanceof Error && /already.exists/u.test(error.message);
-
-/**
- * Starts refresh workflow instances. An existing ID means the refresh
- * already started, which is what the caller wants.
- */
+/** Starts refresh workflow instances; an existing ID counts as started. */
 export const startRefreshes =
     (workflow: Pick<Workflow<RefreshTarget>, 'create'>) =>
     (refreshes: readonly RefreshStart[]) =>
-        Effect.forEach(
+        startInstances(workflow, { success: '1 day', error: '7 days' })(
             refreshes,
-            ({ id, target }) =>
-                Effect.tryPromise({
-                    try: async (): Promise<number> => {
-                        try {
-                            await workflow.create({
-                                id,
-                                params: target,
-                                retention: {
-                                    successRetention: '1 day',
-                                    errorRetention: '7 days',
-                                },
-                            });
-                            return 1;
-                        } catch (error) {
-                            if (alreadyExists(error)) return 0;
-                            throw error;
-                        }
-                    },
-                    catch: (cause) => new RefreshUnavailable({ cause }),
-                }),
-            { concurrency: 10 },
-        ).pipe(
-            Effect.map((created) => ({
-                started: created.reduce((sum, n) => sum + n, 0),
-            })),
-        );
+        ).pipe(Effect.mapError((cause) => new RefreshUnavailable({ cause })));
 
 const refreshOptions = (env: Env) =>
     Effect.try({
         try: () => {
             const favicon = faviconRefreshEnabled(env)
-                ? makeFaviconRuntime(env).orchestrator
+                ? makeFaviconRuntime(env)
                 : null;
             return {
                 start: startRefreshes(env.FEED_REFRESH_WORKFLOW),

@@ -13,7 +13,7 @@ const field = (row: unknown, name: string): unknown =>
         : undefined;
 
 describe('D1 migration upgrades', () => {
-    it('reconciles duplicate active refresh jobs, then deletes them for the workflow', async () => {
+    it('reconciles duplicate active refresh jobs, then deletes jobs for the workflows', async () => {
         const database = new DatabaseSync(':memory:');
         try {
             database.exec('PRAGMA foreign_keys = ON');
@@ -102,18 +102,29 @@ describe('D1 migration upgrades', () => {
             ) VALUES (
                 104, 'favicon:pending', 'favicon_refresh', 'pending',
                 '{"feedId":1}', 6, 120, 120, 120
+            );
+            INSERT INTO outbox_messages (
+                id, job_id, topic, payload_json, state, available_at,
+                created_at, updated_at
+            ) VALUES (
+                204, 104, 'favicon-refresh', '{"operationId":"favicon:pending"}',
+                'pending', 120, 120, 120
             )`);
-            for (const migration of migrations.filter(
-                (name) => name >= workflowMigration,
-            )) {
-                await apply(migration);
-            }
-            expect(
+            const jobIds = () =>
                 database
                     .prepare('SELECT id FROM jobs ORDER BY id')
                     .all()
-                    .map((row) => field(row, 'id')),
-            ).toEqual([104]);
+                    .map((row) => field(row, 'id'));
+            const faviconMigration = '0034_favicon_refresh_workflow.sql';
+            await apply(workflowMigration);
+            // Feed refresh jobs are gone; the favicon job stays.
+            expect(jobIds()).toEqual([104]);
+            for (const migration of migrations.filter(
+                (name) => name >= faviconMigration,
+            )) {
+                await apply(migration);
+            }
+            expect(jobIds()).toEqual([]);
             expect(
                 field(
                     database

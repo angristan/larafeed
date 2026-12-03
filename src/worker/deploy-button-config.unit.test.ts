@@ -147,8 +147,8 @@ describe('Deploy-to-Cloudflare configuration', () => {
         for (const binding of [
             'AUTH_OPERATOR_SECRET',
             'AUTH_ORIGIN',
-            'FAVICON_REFRESH_QUEUE_NAME',
             'FEED_REFRESH_WORKFLOW',
+            'FAVICON_REFRESH_WORKFLOW',
         ]) {
             expect(descriptions[binding]?.description, binding).toBeTruthy();
         }

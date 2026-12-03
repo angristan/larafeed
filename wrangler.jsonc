@@ -24,8 +24,7 @@
         "REFRESH_DUE_LIMIT": "5",
         "OPML_IMPORT_ENABLED": "true",
         "FAVICON_REFRESH_ENABLED": "false",
-        "IMAGES_ENABLED": "false",
-        "FAVICON_REFRESH_QUEUE_NAME": "larafeed-template-favicon-refresh"
+        "IMAGES_ENABLED": "false"
     },
     "assets": {
         "not_found_handling": "single-page-application",
@@ -75,23 +74,6 @@
             "simple": { "limit": 600, "period": 60 }
         }
     ],
-    "queues": {
-        "producers": [
-            {
-                "binding": "FAVICON_REFRESH_QUEUE",
-                "queue": "larafeed-template-favicon-refresh"
-            }
-        ],
-        "consumers": [
-            {
-                "queue": "larafeed-template-favicon-refresh",
-                "max_batch_size": 1,
-                "max_batch_timeout": 1,
-                "max_retries": 5,
-                "max_concurrency": 1
-            }
-        ]
-    },
     "workflows": [
         {
             "name": "larafeed-template-opml-import",
@@ -102,6 +84,11 @@
             "name": "larafeed-template-feed-refresh",
             "binding": "FEED_REFRESH_WORKFLOW",
             "class_name": "FeedRefreshWorkflow"
+        },
+        {
+            "name": "larafeed-template-favicon-refresh",
+            "binding": "FAVICON_REFRESH_WORKFLOW",
+            "class_name": "FaviconRefreshWorkflow"
         }
     ],
     "triggers": { "crons": ["*/10 * * * *"] },
@@ -141,8 +128,7 @@
                 "REFRESH_DUE_LIMIT": "10",
                 "OPML_IMPORT_ENABLED": "true",
                 "FAVICON_REFRESH_ENABLED": "true",
-                "IMAGES_ENABLED": "true",
-                "FAVICON_REFRESH_QUEUE_NAME": "larafeed-favicon-refresh"
+                "IMAGES_ENABLED": "true"
             },
             "routes": [
                 {
@@ -187,23 +173,6 @@
                     "simple": { "limit": 600, "period": 60 }
                 }
             ],
-            "queues": {
-                "producers": [
-                    {
-                        "binding": "FAVICON_REFRESH_QUEUE",
-                        "queue": "larafeed-favicon-refresh"
-                    }
-                ],
-                "consumers": [
-                    {
-                        "queue": "larafeed-favicon-refresh",
-                        "max_batch_size": 1,
-                        "max_batch_timeout": 1,
-                        "max_retries": 5,
-                        "max_concurrency": 1
-                    }
-                ]
-            },
             "workflows": [
                 {
                     "name": "larafeed-opml-import",
@@ -214,6 +183,11 @@
                     "name": "larafeed-feed-refresh",
                     "binding": "FEED_REFRESH_WORKFLOW",
                     "class_name": "FeedRefreshWorkflow"
+                },
+                {
+                    "name": "larafeed-favicon-refresh",
+                    "binding": "FAVICON_REFRESH_WORKFLOW",
+                    "class_name": "FaviconRefreshWorkflow"
                 }
             ],
             "triggers": { "crons": ["*/5 * * * *"] },
@@ -250,8 +224,7 @@
                 "REFRESH_DUE_LIMIT": "5",
                 "OPML_IMPORT_ENABLED": "true",
                 "FAVICON_REFRESH_ENABLED": "true",
-                "IMAGES_ENABLED": "true",
-                "FAVICON_REFRESH_QUEUE_NAME": "larafeed-test-favicon-refresh"
+                "IMAGES_ENABLED": "true"
             },
             "images": { "binding": "IMAGES" },
             "kv_namespaces": [
@@ -289,23 +262,6 @@
                     "simple": { "limit": 1000, "period": 60 }
                 }
             ],
-            "queues": {
-                "producers": [
-                    {
-                        "binding": "FAVICON_REFRESH_QUEUE",
-                        "queue": "larafeed-test-favicon-refresh"
-                    }
-                ],
-                "consumers": [
-                    {
-                        "queue": "larafeed-test-favicon-refresh",
-                        "max_batch_size": 1,
-                        "max_batch_timeout": 1,
-                        "max_retries": 5,
-                        "max_concurrency": 1
-                    }
-                ]
-            },
             "workflows": [
                 {
                     "name": "larafeed-test-opml-import",
@@ -316,6 +272,11 @@
                     "name": "larafeed-test-feed-refresh",
                     "binding": "FEED_REFRESH_WORKFLOW",
                     "class_name": "FeedRefreshWorkflow"
+                },
+                {
+                    "name": "larafeed-test-favicon-refresh",
+                    "binding": "FAVICON_REFRESH_WORKFLOW",
+                    "class_name": "FaviconRefreshWorkflow"
                 }
             ]
         }

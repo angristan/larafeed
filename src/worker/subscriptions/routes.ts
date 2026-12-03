@@ -68,9 +68,7 @@ const logFeedDiscoveryFailure = (rawUrl: string, error: unknown) =>
  */
 export const subscriptionOptions = (env: Env): SubscriptionOptions => {
     const feedService = makeFeedRefreshService();
-    const favicon = faviconRefreshEnabled(env)
-        ? makeFaviconRuntime(env).orchestrator
-        : null;
+    const favicon = faviconRefreshEnabled(env) ? makeFaviconRuntime(env) : null;
     return {
         discoverFeeds: (url) =>
             feedService

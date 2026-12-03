@@ -168,26 +168,6 @@ export const queryPlanSpecs = (
             required: ['feeds_due_refresh'],
         },
         {
-            name: 'outbox.lease',
-            sql: `SELECT id FROM outbox_messages
-                WHERE state = 'pending' AND available_at <= ?
-                ORDER BY available_at, id LIMIT 10`,
-            bindings: [fixture.generatedAt],
-            required: ['outbox_messages_pending'],
-        },
-        {
-            // Stale-lease recovery finds the jobs it just dead-lettered.
-            name: 'recovery.stale_lease_jobs',
-            sql: `SELECT id FROM jobs
-                WHERE state IN ('succeeded', 'dead_lettered', 'canceled')
-                    AND completed_at = ?
-                    AND kind = 'favicon_refresh' AND state = 'dead_lettered'
-                    AND last_error_class = 'stale_lease'
-                    AND updated_at = ?`,
-            bindings: [fixture.generatedAt, fixture.generatedAt],
-            required: ['jobs_terminal_completed (completed_at=?)'],
-        },
-        {
             name: 'history.cleanup',
             sql: `SELECT old.id FROM feed_refreshes old
                 WHERE old.refreshed_at < ?
