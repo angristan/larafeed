@@ -790,15 +790,9 @@
     }
 }
 
-/* With the read toggle always shown, a phone-width toolbar keeps the
-   favicon and drops the feed name so the Back button stays whole. */
+/* A phone-width toolbar has room for Back and the eight actions only, so
+   it drops the feed name and icon rather than clip them. */
 @container detail-pane (max-width: 26rem) {
-    .sourceName {
-        display: none;
-    }
-}
-
-@container detail-pane (max-width: 22rem) {
     .sourceFavicon,
     .sourceName {
         display: none;
