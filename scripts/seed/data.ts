@@ -622,15 +622,9 @@ export const FEEDS: readonly SeedFeed[] = [
     }),
 
     // Real public feeds. Each URL answered 200 with a feed body when it was
-    // added. Most of them ship full articles. The seed adds no entries for
-    // them: the local refresh fetches them.
-    real({
-        slug: 'cloudflare-blog',
-        category: 'infrastructure',
-        name: 'The Cloudflare Blog',
-        feedUrl: 'https://blog.cloudflare.com/rss/',
-        siteUrl: 'https://blog.cloudflare.com/',
-    }),
+    // added. Most of them ship full articles, and the ones after Joel on
+    // Software ship inline images. The seed adds no entries for them: the
+    // local refresh fetches them.
     real({
         slug: 'simon-willison',
         category: 'programming',
@@ -688,13 +682,6 @@ export const FEEDS: readonly SeedFeed[] = [
         siteUrl: 'https://stanislas.blog/',
     }),
     real({
-        slug: 'lwn',
-        category: 'infrastructure',
-        name: 'LWN.net',
-        feedUrl: 'https://lwn.net/headlines/rss',
-        siteUrl: 'https://lwn.net/',
-    }),
-    real({
         slug: 'fly-blog',
         category: 'infrastructure',
         name: 'The Fly Blog',
@@ -714,20 +701,6 @@ export const FEEDS: readonly SeedFeed[] = [
         name: 'Krebs on Security',
         feedUrl: 'https://krebsonsecurity.com/feed/',
         siteUrl: 'https://krebsonsecurity.com/',
-    }),
-    real({
-        slug: 'schneier',
-        category: 'infrastructure',
-        name: 'Schneier on Security',
-        feedUrl: 'https://www.schneier.com/feed/atom/',
-        siteUrl: 'https://www.schneier.com/',
-    }),
-    real({
-        slug: 'quanta',
-        category: 'science',
-        name: 'Quanta Magazine',
-        feedUrl: 'https://www.quantamagazine.org/feed/',
-        siteUrl: 'https://www.quantamagazine.org/',
     }),
     real({
         slug: 'what-if',
@@ -758,18 +731,60 @@ export const FEEDS: readonly SeedFeed[] = [
         siteUrl: 'https://alistapart.com/',
     }),
     real({
-        slug: 'daring-fireball',
-        category: 'reading',
-        name: 'Daring Fireball',
-        feedUrl: 'https://daringfireball.net/feeds/main',
-        siteUrl: 'https://daringfireball.net/',
-    }),
-    real({
         slug: 'joel-on-software',
         category: 'reading',
         name: 'Joel on Software',
         feedUrl: 'https://www.joelonsoftware.com/feed/',
         siteUrl: 'https://www.joelonsoftware.com/',
+    }),
+    real({
+        slug: 'raspberry-pi',
+        category: 'infrastructure',
+        name: 'Raspberry Pi News',
+        feedUrl: 'https://www.raspberrypi.com/news/feed/',
+        siteUrl: 'https://www.raspberrypi.com/news/',
+    }),
+    real({
+        slug: 'hackaday',
+        category: 'science',
+        name: 'Hackaday',
+        feedUrl: 'https://hackaday.com/blog/feed/',
+        siteUrl: 'https://hackaday.com/',
+    }),
+    real({
+        slug: 'xkcd',
+        category: 'science',
+        name: 'xkcd',
+        feedUrl: 'https://xkcd.com/atom.xml',
+        siteUrl: 'https://xkcd.com/',
+    }),
+    real({
+        slug: 'low-tech-magazine',
+        category: 'science',
+        name: 'Low←Tech Magazine',
+        feedUrl: 'https://solar.lowtechmagazine.com/posts/index.xml',
+        siteUrl: 'https://solar.lowtechmagazine.com/',
+    }),
+    real({
+        slug: 'colossal',
+        category: 'design',
+        name: 'Colossal',
+        feedUrl: 'https://www.thisiscolossal.com/feed/',
+        siteUrl: 'https://www.thisiscolossal.com/',
+    }),
+    real({
+        slug: 'the-marginalian',
+        category: 'reading',
+        name: 'The Marginalian',
+        feedUrl: 'https://www.themarginalian.org/feed/',
+        siteUrl: 'https://www.themarginalian.org/',
+    }),
+    real({
+        slug: 'austin-kleon',
+        category: 'reading',
+        name: 'Austin Kleon',
+        feedUrl: 'https://austinkleon.com/feed/',
+        siteUrl: 'https://austinkleon.com/',
     }),
 ];
 
