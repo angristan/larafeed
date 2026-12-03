@@ -3,24 +3,23 @@ import {
     AccountProfile,
     ApiErrorResponse,
 } from '@shared/http';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 
 import type { AuthConfig } from '../auth/config';
+import { Forbidden } from '../auth/errors';
 import type { AuthRuntime } from '../auth/routes';
 import type { AuthenticatedSession, AuthService } from '../auth/service';
-import {
-    AccountConflict,
-    AccountForbidden,
-    AccountValidationError,
-} from './errors';
-import type { AccountRepository } from './repository';
+import { Auth } from '../http/route';
+import { AccountConflict, AccountValidationError } from './errors';
+import { AccountRepository } from './repository';
 import { registerAccountRoutes } from './routes';
 import {
+    Account,
     type AccountService,
     FRESH_AUTHENTICATION_WINDOW_MS,
-    makeAccountService,
 } from './service';
 
 const origin = 'https://larafeed-test.stanislas.cloud';
@@ -92,10 +91,14 @@ const app = () => {
                     ),
         deleteAccount: () =>
             Effect.succeed(AccountActionResponse.make({ success: true })),
-        adminOverview: () => Effect.fail(new AccountForbidden()),
+        adminOverview: () => Effect.fail(new Forbidden()),
     } as unknown as AccountService;
     registerAccountRoutes(hono, {
-        runtimeFactory: () => Effect.succeed({ auth, service }),
+        services: () =>
+            Layer.merge(
+                Layer.succeed(Auth, auth),
+                Layer.succeed(Account, service),
+            ),
     });
     return hono;
 };
@@ -113,17 +116,21 @@ const freshAuthApp = (createdAt: number) => {
     const accountRepository = {
         wipeReaderData: () => Effect.void,
         deleteAccount: () => Effect.void,
-    } as unknown as AccountRepository;
+    } as unknown as AccountRepository['Service'];
+    const clockAtCurrentTime = Layer.effectDiscard(
+        TestClock.setTime(currentTime),
+    ).pipe(Layer.provideMerge(TestClock.layer()));
     registerAccountRoutes(hono, {
-        runtimeFactory: () =>
-            Effect.succeed({
-                auth,
-                service: makeAccountService({
-                    repository: accountRepository,
-                    now: () => currentTime,
-                    safeId: () => Effect.succeed(77),
-                }),
-            }),
+        services: () =>
+            Layer.mergeAll(
+                Layer.succeed(Auth, auth),
+                Layer.effect(Account, Account.make).pipe(
+                    Layer.provide(
+                        Layer.succeed(AccountRepository, accountRepository),
+                    ),
+                ),
+                clockAtCurrentTime,
+            ),
     });
     return hono;
 };

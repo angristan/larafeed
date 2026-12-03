@@ -1,14 +1,15 @@
 import { Effect } from 'effect';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it, vi } from 'vitest';
 
+import { Forbidden } from '../auth/errors';
 import type { AuthenticatedSession } from '../auth/service';
 import {
-    AccountForbidden,
     AccountFreshAuthenticationRequired,
     AccountValidationError,
 } from './errors';
-import type { AccountRepository } from './repository';
-import { FRESH_AUTHENTICATION_WINDOW_MS, makeAccountService } from './service';
+import { AccountRepository } from './repository';
+import { Account, FRESH_AUTHENTICATION_WINDOW_MS } from './service';
 
 const currentTime = 2_000_000_000_000;
 const session = (
@@ -34,10 +35,11 @@ const profile = {
     isAdmin: false,
     createdAt: 1,
 };
-const repository = (): AccountRepository =>
+type Repository = AccountRepository['Service'];
+const repository = (): Repository =>
     ({
         getProfile: () => Effect.succeed(profile),
-        updateProfile: (input) =>
+        updateProfile: (input: { email: string; displayName: string }) =>
             Effect.succeed({
                 ...profile,
                 email: input.email,
@@ -54,15 +56,25 @@ const repository = (): AccountRepository =>
                 passkeyCount: 1,
                 subscriptionCount: 0,
             }),
-    }) as AccountRepository;
+    }) as unknown as Repository;
+const buildService = (accountRepository: Repository = repository()) =>
+    Effect.runSync(
+        Account.make.pipe(
+            Effect.provideService(AccountRepository, accountRepository),
+        ),
+    );
+/** Runs `effect` with Effect's clock at `now`. */
+const runAt = <A, E>(effect: Effect.Effect<A, E>, now = currentTime) =>
+    Effect.runPromise(
+        TestClock.setTime(now).pipe(
+            Effect.andThen(effect),
+            Effect.provide(TestClock.layer()),
+        ),
+    );
 
 describe('account service', () => {
     it('normalizes valid profile fields and rejects invalid email', async () => {
-        const service = makeAccountService({
-            repository: repository(),
-            now: () => 10,
-            safeId: () => Effect.succeed(11),
-        });
+        const service = buildService();
 
         await expect(
             Effect.runPromise(
@@ -111,14 +123,10 @@ describe('account service', () => {
         const accountRepository = repository();
         const wipe = vi.spyOn(accountRepository, 'wipeReaderData');
         const remove = vi.spyOn(accountRepository, 'deleteAccount');
-        const service = makeAccountService({
-            repository: accountRepository,
-            now: () => currentTime,
-            safeId: () => Effect.succeed(11),
-        });
+        const service = buildService(accountRepository);
 
         await expect(
-            Effect.runPromise(service.wipeReaderData(session(), 'wrong')),
+            runAt(service.wipeReaderData(session(), 'wrong')),
         ).rejects.toBeInstanceOf(AccountValidationError);
         expect(wipe).not.toHaveBeenCalled();
 
@@ -127,33 +135,28 @@ describe('account service', () => {
             currentTime - FRESH_AUTHENTICATION_WINDOW_MS - 1,
         );
         await expect(
-            Effect.runPromise(service.wipeReaderData(stale, 'reader')),
+            runAt(service.wipeReaderData(stale, 'reader')),
         ).rejects.toBeInstanceOf(AccountFreshAuthenticationRequired);
         await expect(
-            Effect.runPromise(
-                service.deleteAccount(session(false, null), 'reader'),
-            ),
+            runAt(service.deleteAccount(session(false, null), 'reader')),
         ).rejects.toBeInstanceOf(AccountFreshAuthenticationRequired);
         expect(wipe).not.toHaveBeenCalled();
         expect(remove).not.toHaveBeenCalled();
 
         await expect(
-            Effect.runPromise(service.wipeReaderData(session(), ' reader ')),
+            runAt(service.wipeReaderData(session(), ' reader ')),
         ).resolves.toMatchObject({ success: true });
         await expect(
-            Effect.runPromise(service.deleteAccount(session(), 'reader')),
+            runAt(service.deleteAccount(session(), 'reader')),
         ).resolves.toMatchObject({ success: true });
     });
 
     it('keeps admin overview and lifecycle actions admin-only', async () => {
-        const service = makeAccountService({
-            repository: repository(),
-            safeId: () => Effect.succeed(11),
-        });
+        const service = buildService();
 
         await expect(
             Effect.runPromise(service.adminOverview(session(false))),
-        ).rejects.toBeInstanceOf(AccountForbidden);
+        ).rejects.toBeInstanceOf(Forbidden);
         await expect(
             Effect.runPromise(service.adminOverview(session(true))),
         ).resolves.toMatchObject({ users: [] });

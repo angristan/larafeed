@@ -2,12 +2,14 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
+import { Forbidden } from '../auth/errors';
 import { makeD1 } from '../infrastructure/d1';
-import { AccountConflict, AccountForbidden } from './errors';
-import { makeAccountRepository } from './repository';
+import { buildService } from '../test/services';
+import { AccountConflict } from './errors';
+import { AccountRepository } from './repository';
 
 const d1 = makeD1(env.DB);
-const repository = makeAccountRepository(d1);
+const repository = buildService(AccountRepository.make);
 const now = 1_900_000_000_000;
 const bytes = (value: number) => new Uint8Array(32).fill(value % 251 || 1);
 
@@ -317,6 +319,20 @@ describe('account D1 repository', () => {
                             now,
                         ],
                     },
+                    {
+                        sql: `INSERT INTO passkeys (
+                                id, user_id, credential_id, public_key, name,
+                                created_at, updated_at
+                            ) VALUES (?, ?, ?, ?, 'Key', ?, ?)`,
+                        bindings: [
+                            951_003,
+                            memberId,
+                            bytes(14),
+                            bytes(15),
+                            now,
+                            now,
+                        ],
+                    },
                 ]);
             }),
         );
@@ -325,7 +341,12 @@ describe('account D1 repository', () => {
             Effect.runPromise(repository.adminOverview()),
         ).resolves.toMatchObject({
             users: expect.arrayContaining([
-                expect.objectContaining({ id: memberId, disabledAt: null }),
+                expect.objectContaining({
+                    id: memberId,
+                    disabledAt: null,
+                    passkeyCount: 1,
+                    subscriptionCount: 0,
+                }),
             ]),
             accessLinks: [
                 expect.objectContaining({
@@ -344,7 +365,7 @@ describe('account D1 repository', () => {
                     now: now + 1,
                 }),
             ),
-        ).rejects.toBeInstanceOf(AccountForbidden);
+        ).rejects.toBeInstanceOf(Forbidden);
         await expect(
             Effect.runPromise(
                 repository.setUserDisabled({

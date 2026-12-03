@@ -1,573 +1,500 @@
-import type {
-    AccountProfile,
-    AdminAccessLink,
-    AdminOverviewResponse,
-    AdminSecurityEvent,
-    AdminUser,
-} from '@shared/schemas/account';
-import { Effect, Schema } from 'effect';
-
-import type { D1, D1OperationError } from '../infrastructure/d1';
 import {
-    AccountConflict,
-    AccountForbidden,
-    AccountInvariantError,
-    AccountNotFound,
-    AccountStorageError,
-} from './errors';
+    and,
+    asc,
+    desc,
+    eq,
+    exists,
+    gte,
+    inArray,
+    isNotNull,
+    isNull,
+    ne,
+    notExists,
+    or,
+    type SQL,
+    sql,
+} from 'drizzle-orm';
+import {
+    alias,
+    integer,
+    type SQLiteTable,
+    sqliteTable,
+} from 'drizzle-orm/sqlite-core';
+import { Context, Effect, Layer } from 'effect';
+import { Forbidden } from '../auth/errors';
+import {
+    changedOne,
+    changes,
+    insertEvent,
+    noTable,
+    one,
+} from '../auth/repository';
+import { Database } from '../db/database';
+import {
+    feedSubscriptions,
+    feeds,
+    passkeys,
+    securityEvents,
+    sessions,
+    subscriptionCategories,
+    userAccessLinks,
+    users,
+} from '../db/schema';
+import { InvariantError, NotFound } from '../errors';
+import { AccountConflict } from './errors';
 
-const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const ProfileRow = Schema.Struct({
-    id: Schema.Int,
-    username: Schema.String,
-    email: Schema.String,
-    display_name: Schema.String,
-    is_admin: Schema.Int,
-    created_at: Schema.Int,
-});
-const AdminUserRow = Schema.Struct({
-    ...ProfileRow.fields,
-    disabled_at: Schema.NullOr(Schema.Int),
-    passkey_count: Count,
-    subscription_count: Count,
-});
-const LinkRow = Schema.Struct({
-    id: Schema.Int,
-    user_id: Schema.Int,
-    username: Schema.String,
-    purpose: Schema.Literals(['enrollment', 'recovery']),
-    expires_at: Schema.Int,
-    consumed_at: Schema.NullOr(Schema.Int),
-    revoked_at: Schema.NullOr(Schema.Int),
-    created_at: Schema.Int,
-});
-const EventRow = Schema.Struct({
-    id: Schema.Int,
-    user_id: Schema.NullOr(Schema.Int),
-    actor_user_id: Schema.NullOr(Schema.Int),
-    kind: Schema.String,
-    created_at: Schema.Int,
+// The OPML import tables belong to the opml module; these name only the
+// columns an account wipe or deletion filters on.
+const jobs = sqliteTable('jobs', { id: integer() });
+const opmlImports = sqliteTable('opml_imports', { userId: integer() });
+const opmlImportItems = sqliteTable('opml_import_items', {
+    userId: integer(),
+    jobId: integer(),
 });
 
-export interface AccountRepository {
-    readonly getProfile: (
-        userId: number,
-    ) => Effect.Effect<
-        AccountProfile,
-        AccountNotFound | AccountStorageError | AccountInvariantError
-    >;
-    readonly updateProfile: (input: {
-        readonly userId: number;
-        readonly email: string;
-        readonly displayName: string;
-        readonly eventId: number;
-        readonly now: number;
-    }) => Effect.Effect<
-        AccountProfile,
-        | AccountNotFound
-        | AccountConflict
-        | AccountStorageError
-        | AccountInvariantError
-    >;
-    readonly wipeReaderData: (input: {
-        readonly userId: number;
-        readonly sessionId: number;
-        readonly eventId: number;
-        readonly now: number;
-    }) => Effect.Effect<
-        void,
-        | AccountNotFound
-        | AccountConflict
-        | AccountStorageError
-        | AccountInvariantError
-    >;
-    readonly deleteAccount: (input: {
-        readonly userId: number;
-        readonly sessionId: number;
-        readonly eventId: number;
-        readonly now: number;
-    }) => Effect.Effect<
-        void,
-        | AccountNotFound
-        | AccountConflict
-        | AccountStorageError
-        | AccountInvariantError
-    >;
-    readonly adminOverview: () => Effect.Effect<
-        AdminOverviewResponse,
-        AccountStorageError | AccountInvariantError
-    >;
-    readonly setUserDisabled: (input: {
-        readonly actorUserId: number;
-        readonly targetUserId: number;
-        readonly disabled: boolean;
-        readonly eventId: number;
-        readonly now: number;
-    }) => Effect.Effect<
-        AdminUser,
-        | AccountNotFound
-        | AccountConflict
-        | AccountForbidden
-        | AccountStorageError
-        | AccountInvariantError
-    >;
+const FRESH_SESSION_MS = 5 * 60_000;
+const l = userAccessLinks;
+const otherUser = alias(users, 'other');
+
+const profileFields = {
+    id: users.id,
+    username: users.username,
+    email: users.email,
+    displayName: users.displayName,
+    isAdmin: users.isAdmin,
+    createdAt: users.createdAt,
+};
+/**
+ * Counts the rows of `table` that match `where`, per user. `where` stays a
+ * nested condition: Drizzle drops the table names of top-level columns in a
+ * single-table select, which would turn `users.id` into the counted table's id.
+ */
+const countPerUser = (table: SQLiteTable, where: SQL) =>
+    sql<number>`(SELECT COUNT(*) FROM ${table} WHERE ${where})`.mapWith(Number);
+const adminUserFields = {
+    ...profileFields,
+    disabledAt: users.disabledAt,
+    passkeyCount: countPerUser(passkeys, eq(passkeys.userId, users.id)).as(
+        'passkey_count',
+    ),
+    subscriptionCount: countPerUser(
+        feedSubscriptions,
+        eq(feedSubscriptions.userId, users.id),
+    ).as('subscription_count'),
+};
+
+interface DestructiveAction {
+    readonly userId: number;
+    readonly sessionId: number;
+    readonly eventId: number;
+    readonly now: number;
 }
 
-const invariant = (operation: string) =>
-    new AccountInvariantError({ operation });
-const withStorage = <A, R>(
-    operation: string,
-    effect: Effect.Effect<A, D1OperationError, R>,
-): Effect.Effect<A, AccountStorageError, R> =>
-    effect.pipe(
-        Effect.mapError(
-            (cause) => new AccountStorageError({ operation, cause }),
-        ),
+const make = Effect.gen(function* () {
+    const { db, query, batch } = yield* Database;
+
+    const adminUser = (userId: number) =>
+        db.select(adminUserFields).from(users).where(eq(users.id, userId));
+    const profile = (userId: number) =>
+        db.select(profileFields).from(users).where(eq(users.id, userId));
+
+    /** Another active admin remains when `users` loses its admin rights. */
+    const anotherActiveAdmin = exists(
+        db
+            .select({ one })
+            .from(otherUser)
+            .where(
+                and(
+                    eq(otherUser.isAdmin, true),
+                    isNull(otherUser.disabledAt),
+                    ne(otherUser.id, users.id),
+                ),
+            ),
     );
-const decode = <S extends Schema.ConstraintDecoder<unknown>>(
-    operation: string,
-    schema: S,
-    value: unknown,
-): Effect.Effect<S['Type'], AccountInvariantError> =>
-    Effect.try({
-        try: () => Schema.decodeUnknownSync(schema)(value),
-        catch: () => invariant(operation),
-    });
-const decodeRows = <S extends Schema.ConstraintDecoder<unknown>>(
-    operation: string,
-    schema: S,
-    rows: readonly unknown[],
-) => Effect.forEach(rows, (row) => decode(operation, schema, row));
-const changes = (
-    operation: string,
-    result: D1Result<unknown> | undefined,
-): Effect.Effect<number, AccountInvariantError> => {
-    const value = result?.meta.changes;
-    return typeof value === 'number' &&
-        Number.isSafeInteger(value) &&
-        value >= 0
-        ? Effect.succeed(value)
-        : Effect.fail(invariant(operation));
-};
-const profile = (row: typeof ProfileRow.Type): AccountProfile => ({
-    id: row.id,
-    username: row.username,
-    email: row.email,
-    displayName: row.display_name,
-    isAdmin: row.is_admin === 1,
-    createdAt: row.created_at,
-});
-const adminUser = (row: typeof AdminUserRow.Type): AdminUser => ({
-    ...profile(row),
-    disabledAt: row.disabled_at,
-    passkeyCount: row.passkey_count,
-    subscriptionCount: row.subscription_count,
-});
-const profileSql = `SELECT id, username, email, display_name, is_admin, created_at
-    FROM users WHERE id = ?`;
-const adminUserSql = `SELECT u.id, u.username, u.email, u.display_name,
-        u.is_admin, u.disabled_at, u.created_at,
-        (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = u.id) AS passkey_count,
-        (SELECT COUNT(*) FROM feed_subscriptions fs WHERE fs.user_id = u.id) AS subscription_count
-    FROM users u`;
+    /** The session is the user's, live, and signed in within five minutes. */
+    const freshSession = (input: DestructiveAction) =>
+        exists(
+            db
+                .select({ one })
+                .from(sessions)
+                .where(
+                    and(
+                        eq(sessions.id, input.sessionId),
+                        eq(sessions.userId, users.id),
+                        isNull(sessions.revokedAt),
+                        gte(sessions.createdAt, input.now - FRESH_SESSION_MS),
+                    ),
+                ),
+        );
+    /**
+     * The first statement of the batch recorded event `eventId`: the
+     * statements after it change nothing when the action was refused.
+     */
+    const recorded = (eventId: number, kind: string) =>
+        exists(
+            db
+                .select({ one })
+                .from(securityEvents)
+                .where(
+                    and(
+                        eq(securityEvents.id, eventId),
+                        eq(securityEvents.kind, kind),
+                    ),
+                ),
+        );
+    const deleteImportJobs = (input: DestructiveAction, kind: string) =>
+        db.delete(jobs).where(
+            and(
+                inArray(
+                    jobs.id,
+                    db
+                        .select({ id: opmlImportItems.jobId })
+                        .from(opmlImportItems)
+                        .where(
+                            and(
+                                eq(opmlImportItems.userId, input.userId),
+                                isNotNull(opmlImportItems.jobId),
+                            ),
+                        ),
+                ),
+                recorded(input.eventId, kind),
+            ),
+        );
+    /** Feeds nobody follows any more. */
+    const deleteOrphanFeeds = (eventId: number, kind: string) =>
+        db
+            .delete(feeds)
+            .where(
+                and(
+                    recorded(eventId, kind),
+                    notExists(
+                        db
+                            .select({ one })
+                            .from(feedSubscriptions)
+                            .where(eq(feedSubscriptions.feedId, feeds.id)),
+                    ),
+                ),
+            );
 
-export const makeAccountRepository = (d1: D1): AccountRepository => ({
-    getProfile: (userId) =>
-        Effect.gen(function* () {
-            const operation = 'account.profile.get';
-            const row = yield* withStorage(
-                operation,
-                d1.first({ sql: profileSql, bindings: [userId] }),
-            );
-            if (row === null) return yield* Effect.fail(new AccountNotFound());
-            return profile(yield* decode(operation, ProfileRow, row));
-        }),
+    return {
+        getProfile: (userId: number) =>
+            query(profile(userId).get()).pipe(
+                Effect.flatMap((row) =>
+                    row === undefined ? new NotFound() : Effect.succeed(row),
+                ),
+            ),
 
-    updateProfile: (input) =>
-        Effect.gen(function* () {
-            const operation = 'account.profile.update';
-            const results = yield* withStorage(
-                operation,
-                d1.batch([
+        updateProfile: Effect.fnUntraced(function* (input: {
+            readonly userId: number;
+            readonly email: string;
+            readonly displayName: string;
+            readonly eventId: number;
+            readonly now: number;
+        }) {
+            const duplicate = alias(users, 'duplicate');
+            const [, , rows] = yield* batch([
+                db
+                    .update(users)
+                    .set({
+                        email: input.email,
+                        displayName: input.displayName,
+                        updatedAt: input.now,
+                    })
+                    .where(
+                        and(
+                            eq(users.id, input.userId),
+                            isNull(users.disabledAt),
+                            notExists(
+                                db
+                                    .select({ one })
+                                    .from(duplicate)
+                                    .where(
+                                        and(
+                                            sql`${duplicate.email} = ${input.email} COLLATE NOCASE`,
+                                            ne(duplicate.id, input.userId),
+                                        ),
+                                    ),
+                            ),
+                            or(
+                                ne(users.email, input.email),
+                                ne(users.displayName, input.displayName),
+                            ),
+                        ),
+                    ),
+                insertEvent(
+                    db,
                     {
-                        sql: `UPDATE users
-                            SET email = ?, display_name = ?, updated_at = ?
-                            WHERE id = ? AND disabled_at IS NULL
-                              AND NOT EXISTS (
-                                SELECT 1 FROM users duplicate
-                                WHERE duplicate.email = ? COLLATE NOCASE
-                                  AND duplicate.id <> ?
-                              )
-                              AND (email <> ? OR display_name <> ?)`,
-                        bindings: [
-                            input.email,
-                            input.displayName,
-                            input.now,
-                            input.userId,
-                            input.email,
-                            input.userId,
-                            input.email,
-                            input.displayName,
-                        ],
+                        id: input.eventId,
+                        userId: input.userId,
+                        actorUserId: input.userId,
+                        kind: 'account.profile.updated',
+                        now: input.now,
                     },
-                    {
-                        sql: `INSERT INTO security_events (
-                                id, user_id, actor_user_id, kind,
-                                metadata_json, created_at
-                            )
-                            SELECT ?, ?, ?, 'account.profile.updated', '{}', ?
-                            WHERE changes() = 1`,
-                        bindings: [
-                            input.eventId,
-                            input.userId,
-                            input.userId,
-                            input.now,
-                        ],
-                    },
-                    { sql: profileSql, bindings: [input.userId] },
-                ]),
-            );
-            const updateCount = yield* changes(operation, results[0]);
-            const eventCount = yield* changes(operation, results[1]);
-            if (updateCount > 1 || eventCount !== updateCount) {
-                return yield* Effect.fail(invariant(operation));
-            }
-            const rows = results[2]?.results ?? [];
-            if (rows.length === 0)
-                return yield* Effect.fail(new AccountNotFound());
-            if (rows.length !== 1)
-                return yield* Effect.fail(invariant(operation));
-            const updated = profile(
-                yield* decode(operation, ProfileRow, rows[0]),
-            );
+                    noTable,
+                    changedOne,
+                ),
+                profile(input.userId),
+            ]);
+            const updated = rows[0];
+            if (updated === undefined) return yield* new NotFound();
+            // Unchanged values mean the update was refused.
             if (
                 updated.email.toLocaleLowerCase() !==
                 input.email.toLocaleLowerCase()
             ) {
-                return yield* Effect.fail(
-                    new AccountConflict({ field: 'email' }),
-                );
+                return yield* new AccountConflict({ field: 'email' });
             }
             if (updated.displayName !== input.displayName) {
-                return yield* Effect.fail(new AccountConflict());
+                return yield* new AccountConflict();
             }
             return updated;
         }),
 
-    wipeReaderData: (input) =>
-        Effect.gen(function* () {
-            const operation = 'account.reader.wipe';
-            const results = yield* withStorage(
-                operation,
-                d1.batch([
+        /** Deletes the user's subscriptions, categories, and OPML imports. */
+        wipeReaderData: Effect.fnUntraced(function* (input: DestructiveAction) {
+            const kind = 'account.reader.wiped';
+            const recordedWipe = recorded(input.eventId, kind);
+            const [event] = yield* batch([
+                insertEvent(
+                    db,
                     {
-                        sql: `INSERT INTO security_events (
-                                id, user_id, actor_user_id, kind,
-                                metadata_json, created_at
-                            )
-                            SELECT ?, id, id, 'account.reader.wiped', '{}', ?
-                            FROM users WHERE id = ? AND disabled_at IS NULL
-                              AND EXISTS (
-                                SELECT 1 FROM sessions s
-                                WHERE s.id = ? AND s.user_id = users.id
-                                  AND s.revoked_at IS NULL
-                                  AND s.created_at >= ?
-                              )`,
-                        bindings: [
-                            input.eventId,
-                            input.now,
-                            input.userId,
-                            input.sessionId,
-                            input.now - 5 * 60_000,
-                        ],
+                        id: input.eventId,
+                        userId: users.id,
+                        actorUserId: users.id,
+                        kind,
+                        now: input.now,
                     },
-                    {
-                        sql: `DELETE FROM jobs
-                            WHERE id IN (
-                                SELECT item.job_id FROM opml_import_items item
-                                WHERE item.user_id = ? AND item.job_id IS NOT NULL
-                            ) AND EXISTS (
-                                SELECT 1 FROM security_events
-                                WHERE id = ? AND kind = 'account.reader.wiped'
-                            )`,
-                        bindings: [input.userId, input.eventId],
-                    },
-                    {
-                        sql: `DELETE FROM opml_imports
-                            WHERE user_id = ? AND EXISTS (
-                                SELECT 1 FROM security_events
-                                WHERE id = ? AND kind = 'account.reader.wiped'
-                            )`,
-                        bindings: [input.userId, input.eventId],
-                    },
-                    {
-                        sql: `DELETE FROM feed_subscriptions
-                            WHERE user_id = ? AND EXISTS (
-                                SELECT 1 FROM security_events
-                                WHERE id = ? AND kind = 'account.reader.wiped'
-                            )`,
-                        bindings: [input.userId, input.eventId],
-                    },
-                    {
-                        sql: `DELETE FROM subscription_categories
-                            WHERE user_id = ? AND EXISTS (
-                                SELECT 1 FROM security_events
-                                WHERE id = ? AND kind = 'account.reader.wiped'
-                            )`,
-                        bindings: [input.userId, input.eventId],
-                    },
-                    {
-                        sql: `DELETE FROM feeds
-                            WHERE EXISTS (
-                                SELECT 1 FROM security_events
-                                WHERE id = ? AND kind = 'account.reader.wiped'
-                            ) AND NOT EXISTS (
-                                SELECT 1 FROM feed_subscriptions fs
-                                WHERE fs.feed_id = feeds.id
-                            )`,
-                        bindings: [input.eventId],
-                    },
-                ]),
-            );
-            if ((yield* changes(operation, results[0])) !== 1) {
-                return yield* Effect.fail(new AccountConflict());
-            }
-            yield* Effect.forEach(results.slice(1), (result) =>
-                changes(operation, result),
-            );
+                    users,
+                    and(
+                        eq(users.id, input.userId),
+                        isNull(users.disabledAt),
+                        freshSession(input),
+                    ),
+                ),
+                deleteImportJobs(input, kind),
+                db
+                    .delete(opmlImports)
+                    .where(
+                        and(eq(opmlImports.userId, input.userId), recordedWipe),
+                    ),
+                db
+                    .delete(feedSubscriptions)
+                    .where(
+                        and(
+                            eq(feedSubscriptions.userId, input.userId),
+                            recordedWipe,
+                        ),
+                    ),
+                db
+                    .delete(subscriptionCategories)
+                    .where(
+                        and(
+                            eq(subscriptionCategories.userId, input.userId),
+                            recordedWipe,
+                        ),
+                    ),
+                deleteOrphanFeeds(input.eventId, kind),
+            ]);
+            if (changes(event) !== 1) return yield* new AccountConflict();
         }),
 
-    deleteAccount: (input) =>
-        Effect.gen(function* () {
-            const operation = 'account.delete';
-            const results = yield* withStorage(
-                operation,
-                d1.batch([
+        deleteAccount: Effect.fnUntraced(function* (input: DestructiveAction) {
+            const kind = 'account.deleted';
+            const [event, , deleted] = yield* batch([
+                insertEvent(
+                    db,
                     {
-                        sql: `INSERT INTO security_events (
-                                id, user_id, actor_user_id, kind,
-                                metadata_json, created_at
-                            )
-                            SELECT ?, u.id, u.id, 'account.deleted', '{}', ?
-                            FROM users u
-                            WHERE u.id = ? AND u.disabled_at IS NULL
-                              AND (u.is_admin = 0 OR EXISTS (
-                                SELECT 1 FROM users other
-                                WHERE other.is_admin = 1
-                                  AND other.disabled_at IS NULL
-                                  AND other.id <> u.id
-                              ))
-                              AND EXISTS (
-                                SELECT 1 FROM sessions s
-                                WHERE s.id = ? AND s.user_id = u.id
-                                  AND s.revoked_at IS NULL
-                                  AND s.created_at >= ?
-                              )`,
-                        bindings: [
-                            input.eventId,
-                            input.now,
-                            input.userId,
-                            input.sessionId,
-                            input.now - 5 * 60_000,
-                        ],
+                        id: input.eventId,
+                        userId: users.id,
+                        actorUserId: users.id,
+                        kind,
+                        now: input.now,
                     },
-                    {
-                        sql: `DELETE FROM jobs
-                            WHERE id IN (
-                                SELECT item.job_id FROM opml_import_items item
-                                WHERE item.user_id = ? AND item.job_id IS NOT NULL
-                            ) AND EXISTS (
-                                SELECT 1 FROM security_events
-                                WHERE id = ? AND kind = 'account.deleted'
-                            )`,
-                        bindings: [input.userId, input.eventId],
-                    },
-                    {
-                        sql: `DELETE FROM users
-                            WHERE id = ? AND EXISTS (
-                                SELECT 1 FROM security_events
-                                WHERE id = ? AND kind = 'account.deleted'
-                                  AND user_id = users.id
-                            )
-                            RETURNING id`,
-                        bindings: [input.userId, input.eventId],
-                    },
-                    {
-                        sql: `DELETE FROM feeds
-                            WHERE EXISTS (
-                                SELECT 1 FROM security_events
-                                WHERE id = ? AND kind = 'account.deleted'
-                            ) AND NOT EXISTS (
-                                SELECT 1 FROM feed_subscriptions fs
-                                WHERE fs.feed_id = feeds.id
-                            )`,
-                        bindings: [input.eventId],
-                    },
-                ]),
+                    users,
+                    and(
+                        eq(users.id, input.userId),
+                        isNull(users.disabledAt),
+                        or(eq(users.isAdmin, false), anotherActiveAdmin),
+                        freshSession(input),
+                    ),
+                ),
+                deleteImportJobs(input, kind),
+                db
+                    .delete(users)
+                    .where(
+                        and(
+                            eq(users.id, input.userId),
+                            exists(
+                                db
+                                    .select({ one })
+                                    .from(securityEvents)
+                                    .where(
+                                        and(
+                                            eq(
+                                                securityEvents.id,
+                                                input.eventId,
+                                            ),
+                                            eq(securityEvents.kind, kind),
+                                            eq(securityEvents.userId, users.id),
+                                        ),
+                                    ),
+                            ),
+                        ),
+                    )
+                    .returning({ id: users.id }),
+                deleteOrphanFeeds(input.eventId, kind),
+            ]);
+            if (changes(event) === 1 && deleted.length === 1) return;
+            const existing = yield* query(
+                db
+                    .select({ id: users.id })
+                    .from(users)
+                    .where(eq(users.id, input.userId))
+                    .get(),
             );
-            const eventCount = yield* changes(operation, results[0]);
-            yield* changes(operation, results[1]);
-            yield* changes(operation, results[2]);
-            yield* changes(operation, results[3]);
-            const deletedRows = results[2]?.results ?? [];
-            if (eventCount === 1 && deletedRows.length === 1) return;
-            if (eventCount !== deletedRows.length || deletedRows.length > 1) {
-                return yield* Effect.fail(invariant(operation));
-            }
-            const existing = yield* withStorage(
-                operation,
-                d1.first({
-                    sql: 'SELECT is_admin FROM users WHERE id = ?',
-                    bindings: [input.userId],
-                }),
-            );
-            if (existing === null)
-                return yield* Effect.fail(new AccountNotFound());
-            return yield* Effect.fail(new AccountConflict());
+            return yield* existing === undefined
+                ? new NotFound()
+                : new AccountConflict();
         }),
 
-    adminOverview: () =>
-        Effect.gen(function* () {
-            const operation = 'account.admin.overview';
-            const results = yield* withStorage(
-                operation,
-                d1.batch([
-                    {
-                        sql: `${adminUserSql} ORDER BY u.created_at, u.id LIMIT 100`,
-                        bindings: [],
-                    },
-                    {
-                        sql: `SELECT l.id, l.user_id, u.username, l.purpose,
-                                l.expires_at, l.consumed_at, l.revoked_at, l.created_at
-                            FROM user_access_links l
-                            JOIN users u ON u.id = l.user_id
-                            ORDER BY l.created_at DESC, l.id DESC LIMIT 100`,
-                        bindings: [],
-                    },
-                    {
-                        sql: `SELECT id, user_id, actor_user_id, kind, created_at
-                            FROM security_events
-                            ORDER BY created_at DESC, id DESC LIMIT 100`,
-                        bindings: [],
-                    },
-                ]),
-            );
-            const users = (yield* decodeRows(
-                operation,
-                AdminUserRow,
-                results[0]?.results ?? [],
-            )).map(adminUser);
-            const accessLinks: AdminAccessLink[] = (yield* decodeRows(
-                operation,
-                LinkRow,
-                results[1]?.results ?? [],
-            )).map((row) => ({
-                id: row.id,
-                userId: row.user_id,
-                username: row.username,
-                purpose: row.purpose,
-                expiresAt: row.expires_at,
-                consumedAt: row.consumed_at,
-                revokedAt: row.revoked_at,
-                createdAt: row.created_at,
-            }));
-            const securityEvents: AdminSecurityEvent[] = (yield* decodeRows(
-                operation,
-                EventRow,
-                results[2]?.results ?? [],
-            )).map((row) => ({
-                id: row.id,
-                userId: row.user_id,
-                actorUserId: row.actor_user_id,
-                kind: row.kind,
-                createdAt: row.created_at,
-            }));
-            return { users, accessLinks, securityEvents };
-        }),
+        adminOverview: () =>
+            batch([
+                db
+                    .select(adminUserFields)
+                    .from(users)
+                    .orderBy(asc(users.createdAt), asc(users.id))
+                    .limit(100),
+                db
+                    .select({
+                        id: l.id,
+                        userId: l.userId,
+                        username: users.username,
+                        purpose: l.purpose,
+                        expiresAt: l.expiresAt,
+                        consumedAt: l.consumedAt,
+                        revokedAt: l.revokedAt,
+                        createdAt: l.createdAt,
+                    })
+                    .from(l)
+                    .innerJoin(users, eq(users.id, l.userId))
+                    .orderBy(desc(l.createdAt), desc(l.id))
+                    .limit(100),
+                db
+                    .select({
+                        id: securityEvents.id,
+                        userId: securityEvents.userId,
+                        actorUserId: securityEvents.actorUserId,
+                        kind: securityEvents.kind,
+                        createdAt: securityEvents.createdAt,
+                    })
+                    .from(securityEvents)
+                    .orderBy(
+                        desc(securityEvents.createdAt),
+                        desc(securityEvents.id),
+                    )
+                    .limit(100),
+            ]).pipe(
+                Effect.map(([users, accessLinks, securityEvents]) => ({
+                    users,
+                    accessLinks,
+                    securityEvents,
+                })),
+            ),
 
-    setUserDisabled: (input) =>
-        Effect.gen(function* () {
-            const operation = 'account.admin.user.setDisabled';
-            const targetValue = yield* withStorage(
-                operation,
-                d1.first({
-                    sql: `${adminUserSql} WHERE u.id = ?`,
-                    bindings: [input.targetUserId],
-                }),
-            );
-            if (targetValue === null)
-                return yield* Effect.fail(new AccountNotFound());
-            const target = adminUser(
-                yield* decode(operation, AdminUserRow, targetValue),
-            );
-            if (input.targetUserId === input.actorUserId) {
-                return yield* Effect.fail(new AccountForbidden());
-            }
-            if ((target.disabledAt !== null) === input.disabled) {
-                return target;
-            }
-            const updateSql = input.disabled
-                ? `UPDATE users SET disabled_at = ?, updated_at = ?
-                    WHERE id = ? AND disabled_at IS NULL
-                      AND (is_admin = 0 OR EXISTS (
-                        SELECT 1 FROM users other
-                        WHERE other.is_admin = 1 AND other.disabled_at IS NULL
-                          AND other.id <> users.id
-                      ))`
-                : `UPDATE users SET disabled_at = NULL, updated_at = ?
-                    WHERE id = ? AND disabled_at IS NOT NULL`;
-            const updateBindings = input.disabled
-                ? [input.now, input.now, input.targetUserId]
-                : [input.now, input.targetUserId];
-            const statements = [
-                { sql: updateSql, bindings: updateBindings },
-                {
-                    sql: `INSERT INTO security_events (
-                            id, user_id, actor_user_id, kind,
-                            metadata_json, created_at
-                        ) SELECT ?, ?, ?, ?, '{}', ? WHERE changes() = 1`,
-                    bindings: [
-                        input.eventId,
-                        input.targetUserId,
-                        input.actorUserId,
-                        input.disabled
+        setUserDisabled: Effect.fnUntraced(function* (input: {
+            readonly actorUserId: number;
+            readonly targetUserId: number;
+            readonly disabled: boolean;
+            readonly eventId: number;
+            readonly now: number;
+        }) {
+            const userId = input.targetUserId;
+            const target = yield* query(adminUser(userId).get());
+            if (target === undefined) return yield* new NotFound();
+            if (userId === input.actorUserId) return yield* new Forbidden();
+            if ((target.disabledAt !== null) === input.disabled) return target;
+
+            const update = input.disabled
+                ? db
+                      .update(users)
+                      .set({ disabledAt: input.now, updatedAt: input.now })
+                      .where(
+                          and(
+                              eq(users.id, userId),
+                              isNull(users.disabledAt),
+                              or(eq(users.isAdmin, false), anotherActiveAdmin),
+                          ),
+                      )
+                : db
+                      .update(users)
+                      .set({ disabledAt: null, updatedAt: input.now })
+                      .where(
+                          and(
+                              eq(users.id, userId),
+                              isNotNull(users.disabledAt),
+                          ),
+                      );
+            // A disabled user keeps no way back in. The read before these
+            // statements does not depend on them.
+            const revokes = input.disabled
+                ? [
+                      db
+                          .update(sessions)
+                          .set({ revokedAt: input.now })
+                          .where(
+                              and(
+                                  eq(sessions.userId, userId),
+                                  isNull(sessions.revokedAt),
+                              ),
+                          ),
+                      db
+                          .update(l)
+                          .set({ revokedAt: input.now })
+                          .where(
+                              and(
+                                  eq(l.userId, userId),
+                                  isNull(l.consumedAt),
+                                  isNull(l.revokedAt),
+                              ),
+                          ),
+                  ]
+                : [];
+            const [updated, event, rows] = yield* batch([
+                update,
+                insertEvent(
+                    db,
+                    {
+                        id: input.eventId,
+                        userId,
+                        actorUserId: input.actorUserId,
+                        kind: input.disabled
                             ? 'account.disabled'
                             : 'account.reactivated',
-                        input.now,
-                    ],
-                },
-                ...(input.disabled
-                    ? [
-                          {
-                              sql: `UPDATE sessions SET revoked_at = ?
-                                  WHERE user_id = ? AND revoked_at IS NULL`,
-                              bindings: [input.now, input.targetUserId],
-                          },
-                          {
-                              sql: `UPDATE user_access_links SET revoked_at = ?
-                                  WHERE user_id = ? AND consumed_at IS NULL
-                                    AND revoked_at IS NULL`,
-                              bindings: [input.now, input.targetUserId],
-                          },
-                      ]
-                    : []),
-                {
-                    sql: `${adminUserSql} WHERE u.id = ?`,
-                    bindings: [input.targetUserId],
-                },
-            ];
-            const results = yield* withStorage(operation, d1.batch(statements));
-            const updateCount = yield* changes(operation, results[0]);
-            const eventCount = yield* changes(operation, results[1]);
-            if (updateCount !== 1 || eventCount !== 1) {
-                if (updateCount === 0 && eventCount === 0) {
-                    return yield* Effect.fail(new AccountConflict());
-                }
-                return yield* Effect.fail(invariant(operation));
+                        now: input.now,
+                    },
+                    noTable,
+                    changedOne,
+                ),
+                adminUser(userId),
+                ...revokes,
+            ]);
+            if (changes(updated) === 0 && changes(event) === 0) {
+                return yield* new AccountConflict();
             }
-            const rows = results.at(-1)?.results ?? [];
-            if (rows.length !== 1)
-                return yield* Effect.fail(invariant(operation));
-            return adminUser(yield* decode(operation, AdminUserRow, rows[0]));
+            const current = rows[0];
+            if (changes(updated) !== 1 || changes(event) !== 1 || !current) {
+                return yield* new InvariantError({
+                    operation: 'account.admin.user.setDisabled',
+                });
+            }
+            return current;
         }),
+    };
 });
+
+export class AccountRepository extends Context.Service<AccountRepository>()(
+    'larafeed/AccountRepository',
+    { make },
+) {
+    static readonly layer = Layer.effect(AccountRepository, make);
+}

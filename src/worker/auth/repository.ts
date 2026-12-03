@@ -140,6 +140,7 @@ const field = (input: Field) =>
 /**
  * Records a security event, once per row of `from` that matches `where`:
  * the condition ties the event to the statement before it in the batch.
+ * `noTable` as `from` records at most one event.
  */
 export const insertEvent = (
     db: Db,
@@ -151,7 +152,7 @@ export const insertEvent = (
         readonly metadata?: Record<string, unknown>;
         readonly now: number;
     },
-    from: SQLiteTable,
+    from: SQLiteTable | SQL,
     where: SQL | undefined,
 ) =>
     db.insert(securityEvents).select(

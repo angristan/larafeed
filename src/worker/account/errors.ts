@@ -1,5 +1,6 @@
 import { Schema } from 'effect';
 
+/** The request is invalid; `field` names the input to fix. */
 export class AccountValidationError extends Schema.TaggedError<AccountValidationError>()(
     'AccountValidationError',
     {
@@ -9,32 +10,13 @@ export class AccountValidationError extends Schema.TaggedError<AccountValidation
     },
 ) {}
 
-export class AccountNotFound extends Schema.TaggedError<AccountNotFound>()(
-    'AccountNotFound',
-    {},
-) {}
-
+/** The account changed or does not allow the action. */
 export class AccountConflict extends Schema.TaggedError<AccountConflict>()(
     'AccountConflict',
     { field: Schema.optionalKey(Schema.Literal('email')) },
 ) {}
 
-export class AccountForbidden extends Schema.TaggedError<AccountForbidden>()(
-    'AccountForbidden',
-    {},
-) {}
-
 export class AccountFreshAuthenticationRequired extends Schema.TaggedError<AccountFreshAuthenticationRequired>()(
     'AccountFreshAuthenticationRequired',
     {},
-) {}
-
-export class AccountStorageError extends Schema.TaggedError<AccountStorageError>()(
-    'AccountStorageError',
-    { operation: Schema.String, cause: Schema.Defect() },
-) {}
-
-export class AccountInvariantError extends Schema.TaggedError<AccountInvariantError>()(
-    'AccountInvariantError',
-    { operation: Schema.String },
 ) {}
