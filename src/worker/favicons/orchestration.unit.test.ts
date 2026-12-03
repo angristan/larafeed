@@ -1,31 +1,66 @@
-import { Effect } from 'effect';
+import { Effect, Layer } from 'effect';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { FaviconJobRepository } from './job-repository';
+import { FaviconJobs } from './job-repository';
 import {
     decodeFaviconQueueMessage,
+    FaviconOrchestrator,
+    FaviconQueue,
     faviconRetryBackoffMs,
-    makeFaviconOrchestrator,
 } from './orchestration';
+import { Favicons } from './service';
 
-const repository = (
-    overrides: Partial<FaviconJobRepository> = {},
-): FaviconJobRepository => ({
-    listStaleFeedIds: async () => [],
-    createJob: async () => false,
-    leaseOutbox: async () => [],
-    markDispatched: async () => undefined,
-    releaseOutbox: async () => undefined,
-    claimJob: async () => ({ type: 'missing' }),
-    completeJob: async () => undefined,
-    recordFailure: async () => ({ terminal: false }),
-    recoverStaleJobs: async () => 0,
-    reconcileStrandedJobs: async () => ({
-        redriven: 0,
-        deadLettered: 0,
-    }),
+type Jobs = FaviconJobs['Service'];
+
+const jobs = (overrides: Partial<Jobs> = {}): Jobs => ({
+    listStaleFeedIds: () => Effect.succeed([]),
+    createJob: () => Effect.succeed(false),
+    leaseOutbox: () => Effect.succeed([]),
+    markDispatched: () => Effect.void,
+    releaseOutbox: () => Effect.void,
+    claimJob: () => Effect.succeed({ type: 'missing' } as const),
+    completeJob: () => Effect.void,
+    recordFailure: () => Effect.succeed({ terminal: false }),
+    recoverStaleJobs: () => Effect.succeed(0),
+    reconcileStrandedJobs: () =>
+        Effect.succeed({ redriven: 0, deadLettered: 0 }),
     ...overrides,
 });
+
+/** Runs `use` on an orchestrator over the fakes, at time 1_000. */
+const run = <A, E>(
+    services: {
+        readonly jobs: Jobs;
+        readonly send?: FaviconQueue['Service']['send'];
+        readonly refreshIfStale?: Favicons['Service']['refreshIfStale'];
+    },
+    use: (orchestrator: FaviconOrchestrator['Service']) => Effect.Effect<A, E>,
+) =>
+    Effect.runPromise(
+        TestClock.setTime(1_000).pipe(
+            Effect.andThen(FaviconOrchestrator.use(use)),
+            Effect.provide(
+                FaviconOrchestrator.layer.pipe(
+                    Layer.provide(
+                        Layer.mergeAll(
+                            Layer.succeed(FaviconJobs, services.jobs),
+                            Layer.succeed(FaviconQueue, {
+                                send: services.send ?? (() => Effect.void),
+                            }),
+                            Layer.succeed(Favicons, {
+                                findOwned: () => Effect.die('unused'),
+                                refreshIfStale:
+                                    services.refreshIfStale ??
+                                    (() => Effect.succeed(null)),
+                            } as unknown as Favicons['Service']),
+                        ),
+                    ),
+                ),
+            ),
+            Effect.provide(TestClock.layer()),
+        ),
+    );
 
 const claim = {
     jobId: 10,
@@ -56,62 +91,65 @@ describe('favicon Queue orchestration', () => {
     });
 
     it('creates one durable operation and immediately dispatches it', async () => {
-        const createJob = vi.fn(async () => true);
-        const markDispatched = vi.fn(async () => undefined);
-        const send = vi.fn(async () => undefined);
-        const service = makeFaviconOrchestrator({
-            repository: repository({
-                createJob,
-                leaseOutbox: async () => [
-                    {
-                        id: 2,
-                        jobId: 1,
-                        operationId: 'favicon-refresh:token',
-                        attemptCount: 0,
-                        leaseOwner: 'favicon-outbox:owner',
-                        leaseExpiresAt: 61_000,
-                    },
-                ],
-                markDispatched,
-            }),
-            queue: { send },
-            processor: { refreshIfStale: () => Effect.succeed(null) },
-            now: () => 1_000,
-            generateId: async () => (createJob.mock.calls.length === 0 ? 1 : 2),
-            generateToken: async () =>
-                createJob.mock.calls.length === 0 ? 'token' : 'owner',
+        let operationId = '';
+        const createJob = vi.fn((input: { readonly operationId: string }) => {
+            operationId = input.operationId;
+            return Effect.succeed(true);
         });
-
-        await expect(service.scheduleFeed(20)).resolves.toBe(true);
-        expect(createJob).toHaveBeenCalledWith(
-            expect.objectContaining({
-                operationId: 'favicon-refresh:token',
-                feedId: 20,
-            }),
+        const markDispatched = vi.fn(() => Effect.void);
+        const send = vi.fn(() => Effect.void);
+        const leaseOutbox = vi.fn(() =>
+            Effect.succeed([
+                {
+                    id: 2,
+                    jobId: 1,
+                    operationId,
+                    attemptCount: 0,
+                    leaseOwner: 'favicon-outbox:owner',
+                    leaseExpiresAt: 61_000,
+                },
+            ]),
         );
-        expect(send).toHaveBeenCalledWith({
-            operationId: 'favicon-refresh:token',
-        });
+
+        await expect(
+            run(
+                {
+                    jobs: jobs({ createJob, leaseOutbox, markDispatched }),
+                    send,
+                },
+                (orchestrator) => orchestrator.scheduleFeed(20),
+            ),
+        ).resolves.toBe(true);
+        expect(operationId).toMatch(/^favicon-refresh:/u);
+        expect(createJob).toHaveBeenCalledWith(
+            expect.objectContaining({ feedId: 20, now: 1_000 }),
+        );
+        expect(leaseOutbox).toHaveBeenCalledWith(
+            expect.objectContaining({ operationId, limit: 1 }),
+        );
+        expect(send).toHaveBeenCalledWith({ operationId });
         expect(markDispatched).toHaveBeenCalledOnce();
     });
 
     it('completes a successful operation before acknowledging', async () => {
-        const completeJob = vi.fn(async () => undefined);
+        const completeJob = vi.fn(() => Effect.void);
         const refreshIfStale = vi.fn(() => Effect.succeed(null));
-        const service = makeFaviconOrchestrator({
-            repository: repository({
-                claimJob: async () => ({ type: 'claimed', claim }),
-                completeJob,
-            }),
-            queue: { send: async () => undefined },
-            processor: { refreshIfStale },
-            now: () => 1_000,
-        });
 
         await expect(
-            service.processQueueMessage(
-                { operationId: claim.operationId },
-                claim.leaseOwner,
+            run(
+                {
+                    jobs: jobs({
+                        claimJob: () =>
+                            Effect.succeed({ type: 'claimed', claim } as const),
+                        completeJob,
+                    }),
+                    refreshIfStale,
+                },
+                (orchestrator) =>
+                    orchestrator.processQueueMessage(
+                        { operationId: claim.operationId },
+                        claim.leaseOwner,
+                    ),
             ),
         ).resolves.toEqual({ action: 'ack', reason: 'succeeded' });
         expect(refreshIfStale).toHaveBeenCalledWith(claim.feedId);
@@ -119,26 +157,26 @@ describe('favicon Queue orchestration', () => {
     });
 
     it('records an isolated retry without completing the job', async () => {
-        const completeJob = vi.fn(async () => undefined);
-        const recordFailure = vi.fn(async () => ({ terminal: false }));
-        const service = makeFaviconOrchestrator({
-            repository: repository({
-                claimJob: async () => ({ type: 'claimed', claim }),
-                completeJob,
-                recordFailure,
-            }),
-            queue: { send: async () => undefined },
-            processor: {
-                refreshIfStale: () =>
-                    Effect.fail(new Error('publisher unavailable')),
-            },
-            now: () => 1_000,
-        });
+        const completeJob = vi.fn(() => Effect.void);
+        const recordFailure = vi.fn(() => Effect.succeed({ terminal: false }));
 
         await expect(
-            service.processQueueMessage(
-                { operationId: claim.operationId },
-                claim.leaseOwner,
+            run(
+                {
+                    jobs: jobs({
+                        claimJob: () =>
+                            Effect.succeed({ type: 'claimed', claim } as const),
+                        completeJob,
+                        recordFailure,
+                    }),
+                    refreshIfStale: () =>
+                        Effect.die(new Error('publisher unavailable')),
+                },
+                (orchestrator) =>
+                    orchestrator.processQueueMessage(
+                        { operationId: claim.operationId },
+                        claim.leaseOwner,
+                    ),
             ),
         ).resolves.toEqual({
             action: 'retry',

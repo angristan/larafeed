@@ -1,70 +1,9 @@
-const SAMPLE_SIZE = 10;
+import { concatenate, readAtMost } from '../images/bytes';
+
 const MAX_ANALYSIS_DIMENSION = 32;
 const BRIGHTNESS_THRESHOLD = 80;
-const MAX_SOURCE_BYTES = 2 * 1024 * 1024;
-const MAX_TRANSFORMED_BYTES = 16 * 1024;
+const MAX_PNG_DATA_BYTES = 16 * 1024;
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-
-export type FaviconDarknessAnalyzer = (
-    source: Uint8Array,
-) => Promise<boolean | null>;
-
-const arrayBuffer = (bytes: Uint8Array): ArrayBuffer => {
-    const copy = new ArrayBuffer(bytes.byteLength);
-    new Uint8Array(copy).set(bytes);
-    return copy;
-};
-
-const readBounded = async (
-    stream: ReadableStream<Uint8Array>,
-    maximum: number,
-): Promise<Uint8Array> => {
-    const reader = stream.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            total += value.byteLength;
-            if (total > maximum) {
-                await reader.cancel();
-                throw new Error('Image output is too large');
-            }
-            chunks.push(value);
-        }
-    } finally {
-        reader.releaseLock();
-    }
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    return bytes;
-};
-
-const transformedBytes = async (response: Response): Promise<Uint8Array> => {
-    if (!response.ok || response.body === null) throw new Error('Bad output');
-    const mime = response.headers
-        .get('content-type')
-        ?.split(';', 1)[0]
-        ?.trim()
-        .toLocaleLowerCase();
-    if (mime !== 'image/png') throw new Error('Unexpected output format');
-    const contentLength = response.headers.get('content-length');
-    if (contentLength !== null) {
-        const normalized = contentLength.trim();
-        if (!/^\d+$/u.test(normalized)) throw new Error('Bad output length');
-        const length = Number(normalized);
-        if (!Number.isSafeInteger(length) || length > MAX_TRANSFORMED_BYTES) {
-            await response.body.cancel();
-            throw new Error('Image output is too large');
-        }
-    }
-    return readBounded(response.body, MAX_TRANSFORMED_BYTES);
-};
 
 interface PngImage {
     readonly width: number;
@@ -78,17 +17,6 @@ interface PngImage {
 const equalBytes = (left: Uint8Array, right: Uint8Array): boolean =>
     left.byteLength === right.byteLength &&
     left.every((value, index) => value === right[index]);
-
-const concatenate = (chunks: readonly Uint8Array[]): Uint8Array => {
-    const size = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    return bytes;
-};
 
 const crc32 = (bytes: Uint8Array): number => {
     let crc = 0xffffffff;
@@ -140,7 +68,7 @@ const parsePng = async (bytes: Uint8Array): Promise<PngImage> => {
         const dataStart = offset + 8;
         const dataEnd = dataStart + length;
         const chunkEnd = dataEnd + 4;
-        if (length > MAX_TRANSFORMED_BYTES || chunkEnd > bytes.byteLength)
+        if (length > MAX_PNG_DATA_BYTES || chunkEnd > bytes.byteLength)
             throw new Error('Invalid PNG chunk');
         const chunkPayload = bytes.subarray(offset + 4, dataEnd);
         if (crc32(chunkPayload) !== view.getUint32(dataEnd))
@@ -199,15 +127,15 @@ const parsePng = async (bytes: Uint8Array): Promise<PngImage> => {
     const channels = channelsFor(colorType);
     const expected = height * (1 + width * channels);
     const compressed = concatenate(idat);
-    if (compressed.byteLength > MAX_TRANSFORMED_BYTES)
+    if (compressed.byteLength > MAX_PNG_DATA_BYTES)
         throw new Error('Compressed PNG is too large');
-    const compressedStream = new Response(arrayBuffer(compressed)).body;
+    const compressedStream = new Response(compressed).body;
     if (compressedStream === null) throw new Error('Missing PNG data');
-    const scanlines = await readBounded(
+    const scanlines = await readAtMost(
         compressedStream.pipeThrough(new DecompressionStream('deflate')),
         expected,
     );
-    if (scanlines.byteLength !== expected)
+    if (scanlines?.byteLength !== expected)
         throw new Error('Unexpected PNG data length');
 
     return { width, height, colorType, scanlines, palette, transparency };
@@ -346,34 +274,6 @@ export const inspectNormalizedFavicon = async (
     }
 };
 
-export const analyzeNormalizedFavicon = async (
-    bytes: Uint8Array,
-): Promise<boolean | null> => (await inspectNormalizedFavicon(bytes)).isDark;
-
 export const faviconDarknessEnabled = (
     env: Pick<Env, 'IMAGES_ENABLED'>,
 ): boolean => env.IMAGES_ENABLED === 'true';
-
-export const makeFaviconDarknessAnalyzer =
-    (images: ImagesBinding): FaviconDarknessAnalyzer =>
-    async (source) => {
-        if (source.byteLength === 0 || source.byteLength > MAX_SOURCE_BYTES)
-            return null;
-        try {
-            const stream = new Response(arrayBuffer(source)).body;
-            if (stream === null) return null;
-            const result = await images
-                .input(stream)
-                .transform({
-                    width: SAMPLE_SIZE,
-                    height: SAMPLE_SIZE,
-                    fit: 'squeeze',
-                })
-                .output({ format: 'image/png', anim: false });
-            return await analyzeNormalizedFavicon(
-                await transformedBytes(result.response()),
-            );
-        } catch {
-            return null;
-        }
-    };

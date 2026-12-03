@@ -1,3 +1,5 @@
+import { concatenate, readAtMost } from '../images/bytes';
+
 const PNG_SIGNATURE = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const MAX_SOURCE_BYTES = 2 * 1024 * 1024;
 const MAX_SVG_BYTES = 256 * 1024;
@@ -28,29 +30,8 @@ const readStream = async (
     stream: ReadableStream<Uint8Array>,
     maximum: number,
 ): Promise<Uint8Array> => {
-    const reader = stream.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            total += value.byteLength;
-            if (total > maximum) {
-                await reader.cancel();
-                throw new FaviconSourceError('invalid');
-            }
-            chunks.push(value);
-        }
-    } finally {
-        reader.releaseLock();
-    }
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
+    const bytes = await readAtMost(stream, maximum);
+    if (bytes === null) throw new FaviconSourceError('invalid');
     return bytes;
 };
 
@@ -74,16 +55,6 @@ const pngChunk = (type: string, data: Uint8Array): Uint8Array => {
         crc32(chunk.subarray(4, 8 + data.byteLength)),
     );
     return chunk;
-};
-const concatenate = (chunks: readonly Uint8Array[]): Uint8Array => {
-    const length = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
-    const bytes = new Uint8Array(length);
-    let offset = 0;
-    for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    return bytes;
 };
 const encodeRgbaPng = async (
     width: number,

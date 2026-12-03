@@ -3,11 +3,29 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { createApp } from '../app';
+import { Database } from '../db/database';
 import { makeD1 } from '../infrastructure/d1';
-import { makeD1FaviconAssetRepository, makeFaviconAssetStore } from './assets';
+import { FaviconAssets, normalizeFavicon } from './assets';
 
 const d1 = makeD1(env.DB);
-const repository = makeD1FaviconAssetRepository(d1);
+const assets = await Effect.runPromise(
+    FaviconAssets.make.pipe(Effect.provide(Database.layer(env.DB))),
+);
+const repository = {
+    find: (hash: string) => Effect.runPromise(assets.find(hash)),
+    deleteOrphans: (olderThan: number, limit: number) =>
+        Effect.runPromise(assets.deleteOrphans(olderThan, limit)),
+};
+/** Normalizes and stores `source` as the favicon refresh does. */
+const makeStore = (now: number) => ({
+    persist: async (source: Uint8Array) => {
+        const { asset, isDark } = await normalizeFavicon(env.IMAGES, source);
+        return {
+            hash: await Effect.runPromise(assets.store(asset, now)),
+            isDark,
+        };
+    },
+});
 const transparentPng = Uint8Array.from(
     atob(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -54,11 +72,7 @@ const legacyIco = (): Uint8Array => {
 
 describe('favicon D1 assets', () => {
     it('stores and deduplicates one normalized PNG', async () => {
-        const store = makeFaviconAssetStore({
-            repository,
-            images: env.IMAGES,
-            now: () => 1_900_000_000_000,
-        });
+        const store = makeStore(1_900_000_000_000);
 
         const first = await store.persist(transparentPng);
         const stored = await repository.find(first.hash);
@@ -86,11 +100,7 @@ describe('favicon D1 assets', () => {
     });
 
     it('decodes and stores a legacy ICO inside Workerd', async () => {
-        const store = makeFaviconAssetStore({
-            repository,
-            images: env.IMAGES,
-            now: () => 1_900_000_000_001,
-        });
+        const store = makeStore(1_900_000_000_001);
 
         const asset = await store.persist(legacyIco());
         const stored = await repository.find(asset.hash);
@@ -116,11 +126,7 @@ describe('favicon D1 assets', () => {
                 <path fill="#111" d="M0 0h64v64H0z" />
             </svg>`,
         );
-        const store = makeFaviconAssetStore({
-            repository,
-            images: env.IMAGES,
-            now: () => 1_900_000_000_002,
-        });
+        const store = makeStore(1_900_000_000_002);
 
         const asset = await store.persist(source);
         const stored = await repository.find(asset.hash);
@@ -172,18 +178,26 @@ describe('favicon D1 assets', () => {
 
     it('serves a stored asset through the default public route', async () => {
         const hash = await contentHash(transparentPng);
-        await expect(
-            repository.put(
-                'e'.repeat(64),
+        await Effect.runPromise(
+            assets.store(
                 { bytes: transparentPng, contentType: 'image/png' },
                 2_000,
             ),
-        ).rejects.toBeDefined();
-        await repository.put(
-            hash,
-            { bytes: transparentPng, contentType: 'image/png' },
-            2_000,
         );
+        // Bytes stored under another hash are never served.
+        const wrongHash = 'e'.repeat(64);
+        await Effect.runPromise(
+            d1.run({
+                sql: 'INSERT INTO favicon_assets (hash, png, created_at) VALUES (?, ?, ?)',
+                bindings: [wrongHash, transparentPng, 2_000],
+            }),
+        );
+        const mismatched = await createApp().request(
+            `https://larafeedcf.stanislas.cloud/api/public/favicons/v1/${wrongHash}.png`,
+            {},
+            env,
+        );
+        expect(mismatched.status).toBe(503);
 
         const response = await createApp().request(
             `https://larafeedcf.stanislas.cloud/api/public/favicons/v1/${hash}.png`,

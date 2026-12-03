@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Cause, Clock, Context, Effect, Layer } from 'effect';
 
 import { generateRandomToken, generateSafeId } from '../auth/crypto';
 import {
@@ -7,7 +7,7 @@ import {
     spanNames,
 } from '../observability';
 import { FaviconAssetCandidateError } from './assets';
-import type { FaviconJobRepository } from './job-repository';
+import { FaviconJobs } from './job-repository';
 import {
     FAVICON_JOB_LEASE_MS,
     FAVICON_MAX_BACKOFF_MS,
@@ -15,71 +15,33 @@ import {
     FAVICON_OUTBOX_LEASE_MS,
     FAVICON_QUEUE_MAX_ATTEMPTS,
     FAVICON_REDRIVE_AGE_MS,
-    type FaviconCronResult,
-    type FaviconDispatchResult,
+    type FaviconJobClaim,
     type FaviconQueueDecision,
     type FaviconQueueMessage,
+    type LeasedFaviconOutboxMessage,
 } from './job-types';
-import { FaviconConflict } from './repository';
-import { FAVICON_STALE_AFTER_MS } from './service';
+import { FAVICON_STALE_AFTER_MS, FaviconConflict, Favicons } from './service';
 
-export interface FaviconQueueSender {
-    readonly send: (message: FaviconQueueMessage) => Promise<void>;
+/** Sends favicon refresh messages to the Queue. */
+export class FaviconQueue extends Context.Service<
+    FaviconQueue,
+    {
+        /** Fails with what the binding threw: its class is recorded. */
+        readonly send: (
+            message: FaviconQueueMessage,
+        ) => Effect.Effect<void, unknown>;
+    }
+>()('larafeed/FaviconQueue') {
+    static readonly layer = (queue: Queue<FaviconQueueMessage>) =>
+        Layer.succeed(FaviconQueue, {
+            send: (message) =>
+                Effect.tryPromise({
+                    try: () => queue.send(message, { contentType: 'json' }),
+                    catch: (cause) => cause,
+                }),
+        });
 }
 
-export interface FaviconRefreshProcessor {
-    readonly refreshIfStale: (
-        feedId: number,
-    ) => Effect.Effect<unknown, unknown>;
-}
-
-export interface FaviconOrchestratorDependencies {
-    readonly repository: FaviconJobRepository;
-    readonly queue: FaviconQueueSender;
-    readonly processor: FaviconRefreshProcessor;
-    readonly now?: () => number;
-    readonly generateId?: () => Promise<number>;
-    readonly generateToken?: () => Promise<string>;
-    readonly jobLeaseMs?: number;
-    readonly outboxLeaseMs?: number;
-    readonly maxAttempts?: number;
-}
-
-export interface FaviconOrchestrator {
-    readonly reserveFeed: (
-        feedId: number,
-        force?: boolean,
-    ) => Promise<string | null>;
-    readonly reserveStale: (limit?: number) => Promise<{
-        readonly reserved: number;
-        readonly operations: readonly string[];
-    }>;
-    readonly dispatchOutbox: (
-        limit?: number,
-        operationId?: string,
-    ) => Promise<FaviconDispatchResult>;
-    readonly dispatchOperation: (
-        operationId: string,
-    ) => Promise<FaviconDispatchResult>;
-    readonly scheduleFeed: (
-        feedId: number,
-        force?: boolean,
-    ) => Promise<boolean>;
-    readonly processQueueMessage: (
-        body: unknown,
-        owner?: string,
-    ) => Promise<FaviconQueueDecision>;
-    readonly runCron: (input?: {
-        readonly reserve?: boolean;
-        readonly dispatch?: boolean;
-        readonly reserveLimit?: number;
-        readonly dispatchLimit?: number;
-        readonly recoveryLimit?: number;
-    }) => Promise<FaviconCronResult>;
-}
-
-const defaultGenerateId = () => Effect.runPromise(generateSafeId());
-const defaultGenerateToken = () => Effect.runPromise(generateRandomToken());
 const limit = (value: number | undefined, maximum: number): number =>
     Math.max(1, Math.min(maximum, Math.trunc(value ?? maximum)));
 
@@ -128,303 +90,303 @@ const failureClass = (cause: unknown): string => {
     return 'favicon_refresh_error';
 };
 
-export const makeFaviconOrchestrator = (
-    dependencies: FaviconOrchestratorDependencies,
-): FaviconOrchestrator => {
-    const {
-        repository,
-        queue,
-        processor,
-        now = Date.now,
-        generateId = defaultGenerateId,
-        generateToken = defaultGenerateToken,
-        jobLeaseMs = FAVICON_JOB_LEASE_MS,
-        outboxLeaseMs = FAVICON_OUTBOX_LEASE_MS,
-        maxAttempts = FAVICON_QUEUE_MAX_ATTEMPTS,
-    } = dependencies;
+/** Recovers from any failure or defect of `effect` with `onError`. */
+const orElse = <A, B, E, R>(
+    effect: Effect.Effect<A, unknown, R>,
+    onError: (error: unknown) => Effect.Effect<B, E, R>,
+) => Effect.catchCause(effect, (cause) => onError(Cause.squash(cause)));
 
-    const createJob = async (
+const reportFailure = (
+    span: typeof spanNames.jobFailure | typeof spanNames.dispatchFailure,
+    stage: string,
+    error: unknown,
+    attributes: Record<string, string | number> = {},
+    errorClass = safeErrorClass(error),
+) =>
+    Effect.sync(() =>
+        recordHandledFailure(
+            span,
+            {
+                'app.subsystem': 'favicon',
+                'app.failure.stage': stage,
+                ...attributes,
+            },
+            { errorClass, stage, retryable: true },
+        ),
+    );
+
+const make = Effect.gen(function* () {
+    const jobs = yield* FaviconJobs;
+    const queue = yield* FaviconQueue;
+    const favicons = yield* Favicons;
+    const token = generateRandomToken();
+
+    const createJob = Effect.fn('faviconOrchestrator.createJob')(function* (
         feedId: number,
-        currentTime: number,
+        now: number,
         force = false,
-    ) => {
-        const [jobId, outboxId, token] = await Promise.all([
-            generateId(),
-            generateId(),
-            generateToken(),
+    ) {
+        const [jobId, outboxId, operationToken] = yield* Effect.all([
+            generateSafeId(),
+            generateSafeId(),
+            token,
         ]);
-        const operationId = `favicon-refresh:${token}`;
-        const created = await repository.createJob({
+        const operationId = `favicon-refresh:${operationToken}`;
+        const created = yield* jobs.createJob({
             jobId,
             outboxId,
             operationId,
             feedId,
-            cutoff: Math.max(0, currentTime - FAVICON_STALE_AFTER_MS),
+            cutoff: Math.max(0, now - FAVICON_STALE_AFTER_MS),
             force,
-            maxAttempts,
-            now: currentTime,
+            maxAttempts: FAVICON_QUEUE_MAX_ATTEMPTS,
+            now,
         });
         return created ? operationId : null;
-    };
+    });
 
-    const reserveFeed = (feedId: number, force = false) =>
-        createJob(feedId, now(), force);
+    /** Creates jobs for up to `count` subscribed feeds with a stale favicon. */
+    const reserveStale = Effect.fn('faviconOrchestrator.reserveStale')(
+        function* (count: number | undefined, now: number) {
+            const feedIds = yield* jobs.listStaleFeedIds(
+                Math.max(0, now - FAVICON_STALE_AFTER_MS),
+                limit(count ?? 1, FAVICON_MAX_DISPATCH),
+            );
+            let reserved = 0;
+            for (const feedId of feedIds) {
+                if ((yield* createJob(feedId, now)) !== null) reserved += 1;
+            }
+            return reserved;
+        },
+    );
 
-    const reserveStale = async (requestedLimit = 1) => {
-        const currentTime = now();
-        const bounded = limit(requestedLimit, FAVICON_MAX_DISPATCH);
-        const feeds = await repository.listStaleFeedIds(
-            Math.max(0, currentTime - FAVICON_STALE_AFTER_MS),
-            bounded,
-        );
-        const operations: string[] = [];
-        for (const feedId of feeds) {
-            const operationId = await createJob(feedId, currentTime);
-            if (operationId !== null) operations.push(operationId);
-        }
-        return { reserved: operations.length, operations };
-    };
-
-    const dispatchOutbox = async (
-        requestedLimit = FAVICON_MAX_DISPATCH,
-        operationId?: string,
-    ): Promise<FaviconDispatchResult> => {
-        const currentTime = now();
-        const owner = `favicon-outbox:${await generateToken()}`;
-        const leased = await repository.leaseOutbox({
-            owner,
-            now: currentTime,
-            leaseMs: outboxLeaseMs,
-            limit: limit(requestedLimit, FAVICON_MAX_DISPATCH),
-            ...(operationId === undefined ? {} : { operationId }),
-        });
-        let sent = 0;
-        let released = 0;
-        let ambiguous = 0;
-        for (const message of leased) {
-            try {
-                await queue.send({ operationId: message.operationId });
-            } catch (cause) {
-                recordHandledFailure(
-                    spanNames.dispatchFailure,
-                    {
-                        'app.subsystem': 'favicon',
-                        'app.failure.stage': 'queue_send',
-                        'app.job.attempt': message.attemptCount + 1,
-                    },
-                    {
-                        errorClass: failureClass(cause),
-                        stage: 'queue_send',
-                        retryable: true,
-                    },
-                );
-                try {
-                    await repository.releaseOutbox({
-                        message,
-                        now: currentTime,
-                        availableAt:
-                            currentTime +
-                            faviconRetryBackoffMs(message.attemptCount + 1),
-                        errorClass: failureClass(cause),
-                    });
-                    released += 1;
-                } catch (releaseCause) {
-                    recordHandledFailure(
+    const dispatchMessage = (
+        message: LeasedFaviconOutboxMessage,
+        now: number,
+    ) =>
+        queue.send({ operationId: message.operationId }).pipe(
+            Effect.matchCauseEffect({
+                onSuccess: () =>
+                    orElse(
+                        jobs
+                            .markDispatched(message, now)
+                            .pipe(Effect.as('sent' as const)),
+                        // The message was sent but its state is unknown. It
+                        // stays leased, and the lease expiry sends the same
+                        // operation again.
+                        (error) =>
+                            reportFailure(
+                                spanNames.dispatchFailure,
+                                'outbox_mark_dispatched',
+                                error,
+                            ).pipe(Effect.as('ambiguous' as const)),
+                    ),
+                onFailure: (cause) => {
+                    const errorClass = failureClass(Cause.squash(cause));
+                    const release = jobs
+                        .releaseOutbox({
+                            message,
+                            now,
+                            availableAt:
+                                now +
+                                faviconRetryBackoffMs(message.attemptCount + 1),
+                            errorClass,
+                        })
+                        .pipe(Effect.as('released' as const));
+                    return reportFailure(
                         spanNames.dispatchFailure,
-                        {
-                            'app.subsystem': 'favicon',
-                            'app.failure.stage': 'outbox_release',
-                        },
-                        {
-                            errorClass: safeErrorClass(releaseCause),
-                            stage: 'outbox_release',
-                            retryable: true,
-                        },
+                        'queue_send',
+                        null,
+                        { 'app.job.attempt': message.attemptCount + 1 },
+                        errorClass,
+                    ).pipe(
+                        Effect.andThen(
+                            orElse(release, (error) =>
+                                reportFailure(
+                                    spanNames.dispatchFailure,
+                                    'outbox_release',
+                                    error,
+                                ).pipe(Effect.as('ambiguous' as const)),
+                            ),
+                        ),
                     );
-                    ambiguous += 1;
-                }
-                continue;
-            }
-            try {
-                await repository.markDispatched(message, currentTime);
-                sent += 1;
-            } catch (markCause) {
-                recordHandledFailure(
-                    spanNames.dispatchFailure,
-                    {
-                        'app.subsystem': 'favicon',
-                        'app.failure.stage': 'outbox_mark_dispatched',
-                    },
-                    {
-                        errorClass: safeErrorClass(markCause),
-                        stage: 'outbox_mark_dispatched',
-                        retryable: true,
-                    },
-                );
-                // A successful send followed by an unknown D1 result remains
-                // leased. Expiry safely sends the stable operation again.
-                ambiguous += 1;
-            }
-        }
-        return { leased: leased.length, sent, released, ambiguous };
-    };
+                },
+            }),
+        );
 
-    const dispatchOperation = (operationId: string) =>
-        dispatchOutbox(1, operationId);
+    /** Leases due outbox messages and sends them to the Queue. */
+    const dispatchOutbox = Effect.fn('faviconOrchestrator.dispatchOutbox')(
+        function* (count?: number, operationId?: string) {
+            const now = yield* Clock.currentTimeMillis;
+            const leased = yield* jobs.leaseOutbox({
+                owner: `favicon-outbox:${yield* token}`,
+                now,
+                leaseMs: FAVICON_OUTBOX_LEASE_MS,
+                limit: limit(count, FAVICON_MAX_DISPATCH),
+                ...(operationId === undefined ? {} : { operationId }),
+            });
+            const outcomes = yield* Effect.forEach(leased, (message) =>
+                dispatchMessage(message, now),
+            );
+            const tally = (outcome: string) =>
+                outcomes.filter((value) => value === outcome).length;
+            return {
+                leased: leased.length,
+                sent: tally('sent'),
+                released: tally('released'),
+                ambiguous: tally('ambiguous'),
+            };
+        },
+    );
 
-    const scheduleFeed = async (
-        feedId: number,
-        force = false,
-    ): Promise<boolean> => {
-        const operationId = await reserveFeed(feedId, force);
-        if (operationId === null) return false;
-        await dispatchOperation(operationId);
-        return true;
-    };
+    /**
+     * Queues a favicon refresh for the feed and sends it right away. Unless
+     * `force`, only a stale favicon is refreshed. Returns false when the feed
+     * is not subscribed, already has an active job, or is fresh.
+     */
+    const scheduleFeed = Effect.fn('faviconOrchestrator.scheduleFeed')(
+        function* (feedId: number, force = false) {
+            const operationId = yield* createJob(
+                feedId,
+                yield* Clock.currentTimeMillis,
+                force,
+            );
+            if (operationId === null) return false;
+            yield* dispatchOutbox(1, operationId);
+            return true;
+        },
+    );
 
-    const processQueueMessage = async (
-        body: unknown,
-        requestedOwner?: string,
-    ): Promise<FaviconQueueDecision> => {
+    const complete = (claim: FaviconJobClaim, reason: string) =>
+        Clock.currentTimeMillis.pipe(
+            Effect.flatMap((now) => jobs.completeJob(claim, now)),
+            Effect.as<FaviconQueueDecision>({ action: 'ack', reason }),
+        );
+
+    /** Records a failed refresh: the job retries later or is dead-lettered. */
+    const fail = Effect.fn('faviconOrchestrator.fail')(function* (
+        claim: FaviconJobClaim,
+        error: unknown,
+    ) {
+        const errorClass = failureClass(error);
+        yield* reportFailure(
+            spanNames.jobFailure,
+            'refresh',
+            error,
+            {
+                'app.feed.id': claim.feedId,
+                'app.job.attempt': claim.attemptCount,
+                'app.job.max_attempts': claim.maxAttempts,
+            },
+            errorClass,
+        );
+        const now = yield* Clock.currentTimeMillis;
+        const retryAt = now + faviconRetryBackoffMs(claim.attemptCount);
+        const { terminal } = yield* jobs.recordFailure({
+            claim,
+            now,
+            availableAt: retryAt,
+            errorClass,
+        });
+        return terminal
+            ? ({ action: 'dead', reason: 'terminal_failure' } as const)
+            : retryDecision('retryable_failure', now, retryAt);
+    });
+
+    const runClaim = (claim: FaviconJobClaim) =>
+        orElse(
+            favicons
+                .refreshIfStale(claim.feedId)
+                .pipe(Effect.andThen(complete(claim, 'succeeded'))),
+            (error) =>
+                error instanceof FaviconConflict
+                    ? complete(claim, 'superseded')
+                    : fail(claim, error),
+        );
+
+    /**
+     * Claims and runs the job a Queue message names, and decides what to do
+     * with the message.
+     */
+    const processQueueMessage = Effect.fn(
+        'faviconOrchestrator.processQueueMessage',
+    )(function* (body: unknown, owner?: string) {
         const message = decodeFaviconQueueMessage(body);
         if (message === null)
-            return { action: 'dead', reason: 'invalid_message' };
-        const currentTime = now();
-        try {
-            const owner =
-                requestedOwner ?? `favicon-job:${await generateToken()}`;
-            const result = await repository.claimJob({
+            return { action: 'dead', reason: 'invalid_message' } as const;
+        const now = yield* Clock.currentTimeMillis;
+        const process = Effect.gen(function* () {
+            const result = yield* jobs.claimJob({
                 operationId: message.operationId,
-                owner,
-                now: currentTime,
-                leaseMs: jobLeaseMs,
+                owner: owner ?? `favicon-job:${yield* token}`,
+                now,
+                leaseMs: FAVICON_JOB_LEASE_MS,
             });
             switch (result.type) {
                 case 'completed':
-                    return { action: 'ack', reason: result.state };
+                    return { action: 'ack', reason: result.state } as const;
                 case 'dead':
-                    return { action: 'dead', reason: result.state };
+                    return { action: 'dead', reason: result.state } as const;
                 case 'missing':
-                    return { action: 'dead', reason: 'missing_job' };
+                    return { action: 'dead', reason: 'missing_job' } as const;
                 case 'busy':
-                    return retryDecision(
-                        'job_busy',
-                        currentTime,
-                        result.retryAt,
-                    );
+                    return retryDecision('job_busy', now, result.retryAt);
                 case 'unavailable':
                     return retryDecision(
                         'job_unavailable',
-                        currentTime,
+                        now,
                         result.retryAt,
                     );
                 case 'claimed':
-                    break;
+                    return yield* runClaim(result.claim);
             }
+        });
+        return yield* orElse(process, (error) =>
+            reportFailure(spanNames.jobFailure, 'orchestration', error).pipe(
+                Effect.as(
+                    retryDecision('orchestration_error', now, now + 30_000),
+                ),
+            ),
+        );
+    });
 
-            try {
-                await Effect.runPromise(
-                    processor.refreshIfStale(result.claim.feedId),
-                );
-                await repository.completeJob(result.claim, now());
-                return { action: 'ack', reason: 'succeeded' };
-            } catch (cause) {
-                if (cause instanceof FaviconConflict) {
-                    await repository.completeJob(result.claim, now());
-                    return { action: 'ack', reason: 'superseded' };
-                }
-                recordHandledFailure(
-                    spanNames.jobFailure,
-                    {
-                        'app.subsystem': 'favicon',
-                        'app.feed.id': result.claim.feedId,
-                        'app.job.attempt': result.claim.attemptCount,
-                        'app.job.max_attempts': result.claim.maxAttempts,
-                    },
-                    {
-                        errorClass: failureClass(cause),
-                        stage: 'refresh',
-                        retryable: true,
-                    },
-                );
-                const failedAt = now();
-                const retryAt =
-                    failedAt + faviconRetryBackoffMs(result.claim.attemptCount);
-                const failure = await repository.recordFailure({
-                    claim: result.claim,
-                    now: failedAt,
-                    availableAt: retryAt,
-                    errorClass: failureClass(cause),
-                });
-                return failure.terminal
-                    ? { action: 'dead', reason: 'terminal_failure' }
-                    : retryDecision('retryable_failure', failedAt, retryAt);
-            }
-        } catch (cause) {
-            recordHandledFailure(
-                spanNames.jobFailure,
-                {
-                    'app.subsystem': 'favicon',
-                    'app.failure.stage': 'orchestration',
-                },
-                {
-                    errorClass: safeErrorClass(cause),
-                    stage: 'orchestration',
-                    retryable: true,
-                },
-            );
-            return retryDecision(
-                'orchestration_error',
-                currentTime,
-                currentTime + 30_000,
-            );
-        }
-    };
-
-    const runCron = async (
+    /**
+     * The Cron pass: ends expired leases, resends lost deliveries, creates
+     * jobs for stale favicons, and dispatches the outbox.
+     */
+    const runCron = Effect.fn('faviconOrchestrator.runCron')(function* (
         input: {
-            readonly reserve?: boolean;
-            readonly dispatch?: boolean;
             readonly reserveLimit?: number;
             readonly dispatchLimit?: number;
             readonly recoveryLimit?: number;
         } = {},
-    ): Promise<FaviconCronResult> => {
-        const currentTime = now();
+    ) {
+        const now = yield* Clock.currentTimeMillis;
         const recoveryLimit = limit(input.recoveryLimit, FAVICON_MAX_DISPATCH);
-        const recoveredJobs = await repository.recoverStaleJobs(
-            currentTime,
-            recoveryLimit,
-        );
-        const reconciled = await repository.reconcileStrandedJobs({
-            now: currentTime,
-            staleBefore: Math.max(0, currentTime - FAVICON_REDRIVE_AGE_MS),
+        const recoveredJobs = yield* jobs.recoverStaleJobs(now, recoveryLimit);
+        const reconciled = yield* jobs.reconcileStrandedJobs({
+            now,
+            staleBefore: Math.max(0, now - FAVICON_REDRIVE_AGE_MS),
             limit: recoveryLimit,
         });
-        const reserved =
-            input.reserve === false
-                ? { reserved: 0, operations: [] }
-                : await reserveStale(input.reserveLimit);
-        const dispatched =
-            input.dispatch === false
-                ? { leased: 0, sent: 0, released: 0, ambiguous: 0 }
-                : await dispatchOutbox(input.dispatchLimit);
+        const reservedJobs = yield* reserveStale(input.reserveLimit, now);
+        const dispatched = yield* dispatchOutbox(input.dispatchLimit);
         return {
             recoveredJobs,
             redrivenJobs: reconciled.redriven,
             deadLetteredJobs: reconciled.deadLettered,
-            reservedJobs: reserved.reserved,
+            reservedJobs,
             dispatched,
         };
-    };
+    });
 
-    return {
-        reserveFeed,
-        reserveStale,
-        dispatchOutbox,
-        dispatchOperation,
-        scheduleFeed,
-        processQueueMessage,
-        runCron,
-    };
-};
+    return { scheduleFeed, processQueueMessage, runCron };
+});
+
+/** Runs favicon refreshes through the durable job outbox and the Queue. */
+export class FaviconOrchestrator extends Context.Service<FaviconOrchestrator>()(
+    'larafeed/FaviconOrchestrator',
+    { make },
+) {
+    static readonly layer = Layer.effect(FaviconOrchestrator, make);
+}

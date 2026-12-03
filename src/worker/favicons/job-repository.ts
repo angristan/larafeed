@@ -1,10 +1,25 @@
-import { Effect } from 'effect';
-
-import type { D1 } from '../infrastructure/d1';
-import { JobInvariantError, JobStorageError } from '../jobs/errors';
 import {
-    type ClaimFaviconJobResult,
-    FAVICON_MAX_DISPATCH,
+    and,
+    eq,
+    exists,
+    gte,
+    inArray,
+    isNull,
+    lt,
+    lte,
+    ne,
+    notExists,
+    or,
+    type SQL,
+    sql,
+} from 'drizzle-orm';
+import { alias, type SQLiteColumn } from 'drizzle-orm/sqlite-core';
+import { Context, Effect, Layer } from 'effect';
+
+import { Database, insertRow, NULL, value } from '../db/database';
+import { feedSubscriptions, feeds, jobs, outboxMessages } from '../db/schema';
+import { InvariantError } from '../errors';
+import {
     FAVICON_MAX_OUTBOX_ATTEMPTS,
     FAVICON_REFRESH_JOB_KIND,
     FAVICON_REFRESH_TOPIC,
@@ -12,48 +27,234 @@ import {
     type LeasedFaviconOutboxMessage,
 } from './job-types';
 
-interface JobRow {
-    readonly id: number;
-    readonly operation_id: string;
-    readonly payload_json: string;
-    readonly state:
-        | 'pending'
-        | 'queued'
-        | 'running'
-        | 'succeeded'
-        | 'failed'
-        | 'dead_lettered'
-        | 'canceled';
-    readonly attempt_count: number;
-    readonly max_attempts: number;
-    readonly available_at: number;
-    readonly lease_expires_at: number | null;
-}
+const f = feeds;
+const fs = feedSubscriptions;
+const j = jobs;
+const o = alias(outboxMessages, 'o');
+const active = alias(jobs, 'active');
+const one = sql`1`;
 
-interface OutboxRow {
-    readonly id: number;
-    readonly job_id: number;
-    readonly payload_json: string;
-    readonly attempt_count: number;
-    readonly lease_owner: string;
-    readonly lease_expires_at: number;
-}
+/**
+ * Job and message states are inlined in the SQL text, as the partial
+ * indexes spell them.
+ */
+const literal = (state: string) => sql.raw(`'${state}'`);
+const states = (...values: string[]) =>
+    sql.raw(`(${values.map((state) => `'${state}'`).join(', ')})`);
+const ACTIVE = states('pending', 'queued', 'running', 'failed');
+const RUNNABLE = states('pending', 'failed');
+const STRANDED = states('queued', 'failed');
+const DEAD = literal('dead_lettered');
 
-interface StateRow {
-    readonly state: string;
-}
+/** The expression of the jobs_favicon_refresh_active_feed index. */
+const feedIdOf = (payload: SQLiteColumn) =>
+    sql<number>`CAST(json_extract(${payload}, '$.feedId') AS INTEGER)`;
+const faviconJob = (table: typeof j | typeof active) =>
+    eq(table.kind, FAVICON_REFRESH_JOB_KIND);
+const faviconMessage = (table: typeof outboxMessages | typeof o) =>
+    eq(table.topic, FAVICON_REFRESH_TOPIC);
 
-interface StrandedRow {
-    readonly id: number;
-    readonly exhausted: number;
-}
+/** The feed's favicon was never refreshed, or not since `cutoff`. */
+export const staleFavicon = (cutoff: number) =>
+    or(isNull(f.faviconUpdatedAt), lt(f.faviconUpdatedAt, cutoff));
 
-export interface FaviconJobRepository {
-    readonly listStaleFeedIds: (
-        cutoff: number,
-        limit: number,
-    ) => Promise<readonly number[]>;
-    readonly createJob: (input: {
+const errorClass = (value: string) =>
+    (value.trim() || 'favicon_refresh_error').slice(0, 64);
+const changes = (result: D1Result) => result.meta.changes;
+
+const fail = (operation: string) =>
+    Effect.fail(new InvariantError({ operation }));
+
+const decodePayload = <A>(
+    operation: string,
+    json: string,
+    read: (value: unknown) => A | undefined,
+) =>
+    Effect.try({
+        try: () => read(JSON.parse(json)),
+        catch: () => new InvariantError({ operation }),
+    }).pipe(
+        Effect.flatMap((decoded) =>
+            decoded === undefined ? fail(operation) : Effect.succeed(decoded),
+        ),
+    );
+
+/** The single `key` of a JSON object payload. */
+const onlyKey = (value: unknown, key: string): unknown =>
+    typeof value === 'object' &&
+    value !== null &&
+    Object.keys(value).length === 1
+        ? Reflect.get(value, key)
+        : undefined;
+
+const feedIdPayload = (value: unknown) => {
+    const feedId = onlyKey(value, 'feedId');
+    return typeof feedId === 'number' &&
+        Number.isSafeInteger(feedId) &&
+        feedId > 0
+        ? feedId
+        : undefined;
+};
+
+const operationIdPayload = (value: unknown) => {
+    const operationId = onlyKey(value, 'operationId');
+    return typeof operationId === 'string' &&
+        operationId.length > 0 &&
+        operationId.length <= 256
+        ? operationId
+        : undefined;
+};
+
+const make = Effect.gen(function* () {
+    const { db, query, batch } = yield* Database;
+
+    const subscribed = exists(
+        db.select({ one }).from(fs).where(eq(fs.feedId, f.id)),
+    );
+    const noActiveJob = notExists(
+        db
+            .select({ one })
+            .from(active)
+            .where(
+                and(
+                    faviconJob(active),
+                    inArray(active.state, ACTIVE),
+                    eq(feedIdOf(active.payloadJson), f.id),
+                ),
+            ),
+    );
+    const jobOf = (operationId: string) =>
+        and(eq(j.operationId, operationId), faviconJob(j));
+
+    /**
+     * Marks the job's feed as refreshed when the statement just before this
+     * one in the batch dead-lettered the job, so Cron does not pick a poison
+     * favicon again before the stale window ends.
+     */
+    const terminalizeFeed = (operationId: string, now: number) =>
+        db
+            .update(f)
+            .set({
+                faviconUpdatedAt: now,
+                updatedAt: sql`MAX(${f.updatedAt}, ${now})`,
+            })
+            .where(
+                and(
+                    sql`changes() = 1`,
+                    eq(
+                        f.id,
+                        db
+                            .select({ feedId: feedIdOf(j.payloadJson) })
+                            .from(j)
+                            .where(and(jobOf(operationId), eq(j.state, DEAD))),
+                    ),
+                ),
+            );
+
+    /** Fails a running job whose lease expired, dead-lettering it when spent. */
+    const expireJobLease = (operationId: string, now: number) => {
+        const exhausted = sql`${j.attemptCount} >= ${j.maxAttempts}`;
+        return db
+            .update(j)
+            .set({
+                state: sql`CASE WHEN ${exhausted} THEN 'dead_lettered' ELSE 'failed' END`,
+                completedAt: sql`CASE WHEN ${exhausted} THEN ${now} ELSE NULL END`,
+                availableAt: now,
+                leaseOwner: null,
+                leaseExpiresAt: null,
+                lastErrorClass: 'stale_lease',
+                lastErrorMessage: 'Favicon Worker lease expired',
+                updatedAt: now,
+            })
+            .where(
+                and(
+                    jobOf(operationId),
+                    eq(j.state, literal('running')),
+                    lte(j.leaseExpiresAt, now),
+                ),
+            );
+    };
+
+    /** Dead-letters the outbox message of a job this batch dead-lettered. */
+    const deadLetterMessage = (
+        operationId: string,
+        now: number,
+        error: { readonly class: string; readonly message: string },
+        jobFilter?: SQL,
+    ) =>
+        db
+            .update(outboxMessages)
+            .set({
+                state: 'dead_lettered',
+                sentAt: null,
+                leaseOwner: null,
+                leaseExpiresAt: null,
+                lastErrorClass: error.class,
+                lastErrorMessage: error.message,
+                updatedAt: now,
+            })
+            .where(
+                and(
+                    faviconMessage(outboxMessages),
+                    ne(outboxMessages.state, DEAD),
+                    eq(
+                        outboxMessages.jobId,
+                        db
+                            .select({ id: j.id })
+                            .from(j)
+                            .where(
+                                and(
+                                    jobOf(operationId),
+                                    eq(j.state, DEAD),
+                                    jobFilter,
+                                    eq(j.updatedAt, now),
+                                ),
+                            ),
+                    ),
+                ),
+            );
+
+    /** The three statements that end a running job whose lease expired. */
+    const recoverExpiredLease = (operationId: string, now: number) =>
+        [
+            expireJobLease(operationId, now),
+            terminalizeFeed(operationId, now),
+            deadLetterMessage(
+                operationId,
+                now,
+                {
+                    class: 'stale_lease',
+                    message: 'Favicon Worker lease expired',
+                },
+                eq(j.lastErrorClass, literal('stale_lease')),
+            ),
+        ] as const;
+
+    const atMostOne = (operation: string, ...results: D1Result[]) =>
+        results.every((result) => changes(result) <= 1)
+            ? Effect.void
+            : fail(operation);
+
+    const listStaleFeedIds = Effect.fn('faviconJobs.listStaleFeedIds')(
+        function* (cutoff: number, limit: number) {
+            const rows = yield* query(
+                db
+                    .select({ id: f.id })
+                    .from(f)
+                    .where(and(staleFavicon(cutoff), subscribed, noActiveJob))
+                    .orderBy(sql`COALESCE(${f.faviconUpdatedAt}, 0)`, f.id)
+                    .limit(limit),
+            );
+            return rows.map(({ id }) => id);
+        },
+    );
+
+    /**
+     * Creates the job and its outbox message for a subscribed feed with no
+     * active favicon job. Unless `force`, the favicon must also be stale.
+     * Returns whether it created them.
+     */
+    const createJob = Effect.fn('faviconJobs.createJob')(function* (input: {
         readonly jobId: number;
         readonly outboxId: number;
         readonly operationId: string;
@@ -62,996 +263,702 @@ export interface FaviconJobRepository {
         readonly force: boolean;
         readonly maxAttempts: number;
         readonly now: number;
-    }) => Promise<boolean>;
-    readonly leaseOutbox: (input: {
+    }) {
+        const operation = 'faviconJobs.createJob';
+        const now = value(input.now);
+        const [job, message] = yield* batch([
+            db
+                .insert(j)
+                .select(
+                    db
+                        .select(
+                            insertRow({
+                                id: value(input.jobId),
+                                operationId: value(input.operationId),
+                                kind: value(FAVICON_REFRESH_JOB_KIND),
+                                state: value('pending'),
+                                payloadJson: value(
+                                    JSON.stringify({ feedId: input.feedId }),
+                                ),
+                                attemptCount: value(0),
+                                maxAttempts: value(input.maxAttempts),
+                                availableAt: now,
+                                leaseOwner: NULL,
+                                leaseExpiresAt: NULL,
+                                startedAt: NULL,
+                                completedAt: NULL,
+                                lastErrorClass: NULL,
+                                lastErrorMessage: NULL,
+                                createdAt: now,
+                                updatedAt: now,
+                            }),
+                        )
+                        .from(f)
+                        .where(
+                            and(
+                                eq(f.id, input.feedId),
+                                input.force
+                                    ? undefined
+                                    : staleFavicon(input.cutoff),
+                                subscribed,
+                                noActiveJob,
+                            ),
+                        ),
+                )
+                .onConflictDoNothing(),
+            db
+                .insert(outboxMessages)
+                .select(
+                    db
+                        .select(
+                            insertRow({
+                                id: value(input.outboxId),
+                                jobId: j.id,
+                                topic: value(FAVICON_REFRESH_TOPIC),
+                                payloadJson: value(
+                                    JSON.stringify({
+                                        operationId: input.operationId,
+                                    }),
+                                ),
+                                state: value('pending'),
+                                attemptCount: value(0),
+                                availableAt: now,
+                                leaseOwner: NULL,
+                                leaseExpiresAt: NULL,
+                                sentAt: NULL,
+                                lastErrorClass: NULL,
+                                lastErrorMessage: NULL,
+                                createdAt: now,
+                                updatedAt: now,
+                            }),
+                        )
+                        .from(j)
+                        .where(jobOf(input.operationId)),
+                )
+                .onConflictDoNothing({ target: outboxMessages.jobId }),
+        ]);
+        if (changes(job) > 1 || changes(job) !== changes(message))
+            return yield* fail(operation);
+        return changes(job) === 1;
+    });
+
+    /**
+     * Leases up to `limit` pending messages of runnable jobs. It first
+     * settles expired leases: a dispatcher can send a message and then fail
+     * to record it, and the consumer can finish the job before the lease
+     * expires. Reopening only covers pending or failed jobs, and terminal
+     * job cleanup skips jobs with a leased message, so it closes expired
+     * leases of finished jobs too: a succeeded job's message was delivered,
+     * and other finished jobs end with a dead-lettered message.
+     */
+    const leaseOutbox = Effect.fn('faviconJobs.leaseOutbox')(function* (input: {
         readonly owner: string;
         readonly now: number;
         readonly leaseMs: number;
         readonly limit: number;
         readonly operationId?: string;
-    }) => Promise<readonly LeasedFaviconOutboxMessage[]>;
-    readonly markDispatched: (
+    }) {
+        const { now, limit } = input;
+        const scope =
+            input.operationId === undefined
+                ? undefined
+                : eq(j.operationId, input.operationId);
+        const messages = (
+            jobStates: SQL,
+            messageState: SQL | undefined,
+            orderBy: SQLiteColumn,
+        ) =>
+            inArray(
+                outboxMessages.id,
+                db
+                    .select({ id: o.id })
+                    .from(o)
+                    .innerJoin(j, eq(j.id, o.jobId))
+                    .where(
+                        and(
+                            faviconMessage(o),
+                            faviconJob(j),
+                            scope,
+                            jobStates,
+                            messageState,
+                        ),
+                    )
+                    .orderBy(orderBy, o.id)
+                    .limit(limit),
+            );
+        const expired = (jobStates: SQL) =>
+            messages(
+                jobStates,
+                and(eq(o.state, literal('leased')), lte(o.leaseExpiresAt, now)),
+                o.leaseExpiresAt,
+            );
+        const unleased = {
+            leaseOwner: null,
+            leaseExpiresAt: null,
+            updatedAt: now,
+        };
+        const [delivered, ended, reopened, leased] = yield* batch([
+            db
+                .update(outboxMessages)
+                .set({ ...unleased, state: 'sent', sentAt: now })
+                .where(expired(eq(j.state, literal('succeeded')))),
+            db
+                .update(outboxMessages)
+                .set({
+                    ...unleased,
+                    state: 'dead_lettered',
+                    lastErrorClass: 'stale_lease',
+                    lastErrorMessage:
+                        'Favicon outbox lease expired after the job ended',
+                })
+                .where(
+                    expired(
+                        inArray(j.state, states('dead_lettered', 'canceled')),
+                    ),
+                ),
+            db
+                .update(outboxMessages)
+                .set({
+                    ...unleased,
+                    state: 'pending',
+                    availableAt: sql`MIN(${outboxMessages.availableAt}, ${now})`,
+                })
+                .where(expired(inArray(j.state, RUNNABLE))),
+            db
+                .update(outboxMessages)
+                .set({
+                    state: 'leased',
+                    leaseOwner: input.owner,
+                    leaseExpiresAt: now + Math.max(1, input.leaseMs),
+                    updatedAt: now,
+                })
+                .where(
+                    messages(
+                        inArray(j.state, RUNNABLE),
+                        and(
+                            eq(o.state, literal('pending')),
+                            lte(o.availableAt, now),
+                        ),
+                        o.availableAt,
+                    ),
+                )
+                .returning({
+                    id: outboxMessages.id,
+                    jobId: outboxMessages.jobId,
+                    payloadJson: outboxMessages.payloadJson,
+                    attemptCount: outboxMessages.attemptCount,
+                    leaseOwner: outboxMessages.leaseOwner,
+                    leaseExpiresAt: outboxMessages.leaseExpiresAt,
+                }),
+        ]);
+        if ([delivered, ended, reopened].some((r) => changes(r) > limit))
+            return yield* fail('faviconJobs.leaseOutbox');
+        return yield* Effect.forEach(leased, (row) =>
+            decodePayload(
+                'faviconJobs.leaseOutbox',
+                row.payloadJson,
+                operationIdPayload,
+            ).pipe(
+                Effect.map(
+                    (operationId): LeasedFaviconOutboxMessage => ({
+                        id: row.id,
+                        jobId: row.jobId,
+                        operationId,
+                        attemptCount: row.attemptCount,
+                        leaseOwner: input.owner,
+                        leaseExpiresAt: row.leaseExpiresAt ?? 0,
+                    }),
+                ),
+            ),
+        );
+    });
+
+    /** The message is still leased by its dispatcher. */
+    const holdsMessage = (
+        table: typeof outboxMessages | typeof o,
         message: LeasedFaviconOutboxMessage,
         now: number,
-    ) => Promise<void>;
-    readonly releaseOutbox: (input: {
-        readonly message: LeasedFaviconOutboxMessage;
-        readonly now: number;
-        readonly availableAt: number;
-        readonly errorClass: string;
-    }) => Promise<void>;
-    readonly claimJob: (input: {
+    ) =>
+        and(
+            eq(table.id, message.id),
+            faviconMessage(table),
+            eq(table.state, literal('leased')),
+            eq(table.leaseOwner, message.leaseOwner),
+            gte(table.leaseExpiresAt, now),
+        );
+
+    /** The message's job, still runnable. */
+    const runnableJobOf = (message: LeasedFaviconOutboxMessage) =>
+        and(
+            eq(j.id, message.jobId),
+            jobOf(message.operationId),
+            inArray(j.state, RUNNABLE),
+        );
+
+    const markDispatched = Effect.fn('faviconJobs.markDispatched')(function* (
+        message: LeasedFaviconOutboxMessage,
+        now: number,
+    ) {
+        const [job, sent] = yield* batch([
+            db
+                .update(j)
+                .set({ state: 'queued', updatedAt: now })
+                .where(
+                    and(
+                        runnableJobOf(message),
+                        exists(
+                            db
+                                .select({ one })
+                                .from(o)
+                                .where(
+                                    and(
+                                        holdsMessage(o, message, now),
+                                        eq(o.jobId, j.id),
+                                    ),
+                                ),
+                        ),
+                    ),
+                ),
+            db
+                .update(outboxMessages)
+                .set({
+                    state: 'sent',
+                    sentAt: now,
+                    leaseOwner: null,
+                    leaseExpiresAt: null,
+                    updatedAt: now,
+                })
+                .where(
+                    and(
+                        holdsMessage(outboxMessages, message, now),
+                        eq(outboxMessages.jobId, message.jobId),
+                    ),
+                ),
+        ]);
+        if (changes(job) !== 1 || changes(sent) !== 1)
+            yield* fail('faviconJobs.markDispatched');
+    });
+
+    /**
+     * Returns a message whose send failed to the outbox, or dead-letters it
+     * with its job once the send attempts are spent.
+     */
+    const releaseOutbox = Effect.fn('faviconJobs.releaseOutbox')(
+        function* (input: {
+            readonly message: LeasedFaviconOutboxMessage;
+            readonly now: number;
+            readonly availableAt: number;
+            readonly errorClass: string;
+        }) {
+            const operation = 'faviconJobs.releaseOutbox';
+            const { message, now } = input;
+            const lastErrorClass = errorClass(input.errorClass);
+            const attempts = outboxMessages.attemptCount;
+            const [released, job, feed] = yield* batch([
+                db
+                    .update(outboxMessages)
+                    .set({
+                        state: sql`CASE WHEN ${attempts} + 1 >= ${FAVICON_MAX_OUTBOX_ATTEMPTS} THEN 'dead_lettered' ELSE 'pending' END`,
+                        attemptCount: sql`${attempts} + 1`,
+                        availableAt: Math.max(now, input.availableAt),
+                        leaseOwner: null,
+                        leaseExpiresAt: null,
+                        lastErrorClass,
+                        lastErrorMessage: 'Favicon Queue send failed',
+                        updatedAt: now,
+                    })
+                    .where(
+                        and(
+                            holdsMessage(outboxMessages, message, now),
+                            eq(outboxMessages.jobId, message.jobId),
+                        ),
+                    ),
+                db
+                    .update(j)
+                    .set({
+                        state: 'dead_lettered',
+                        completedAt: now,
+                        lastErrorClass,
+                        lastErrorMessage:
+                            'Favicon Queue send attempts exhausted',
+                        updatedAt: now,
+                    })
+                    .where(
+                        and(
+                            runnableJobOf(message),
+                            exists(
+                                db
+                                    .select({ one })
+                                    .from(o)
+                                    .where(
+                                        and(
+                                            eq(o.id, message.id),
+                                            eq(o.jobId, j.id),
+                                            eq(o.state, DEAD),
+                                        ),
+                                    ),
+                            ),
+                        ),
+                    ),
+                terminalizeFeed(message.operationId, now),
+            ]);
+            if (changes(released) !== 1) yield* fail(operation);
+            yield* atMostOne(operation, job, feed);
+        },
+    );
+
+    /**
+     * Leases the job to `owner`. When it can't, reports why: the job is
+     * missing, finished, running elsewhere, or not yet available.
+     */
+    const claimJob = Effect.fn('faviconJobs.claimJob')(function* (input: {
         readonly operationId: string;
         readonly owner: string;
         readonly now: number;
         readonly leaseMs: number;
-    }) => Promise<ClaimFaviconJobResult>;
-    readonly completeJob: (
+    }) {
+        const operation = 'faviconJobs.claimJob';
+        const { operationId, now } = input;
+        const leaseExpiresAt = now + Math.max(1, input.leaseMs);
+        const [expired, feed, message, claimed] = yield* batch([
+            ...recoverExpiredLease(operationId, now),
+            db
+                .update(j)
+                .set({
+                    state: 'running',
+                    attemptCount: sql`${j.attemptCount} + 1`,
+                    leaseOwner: input.owner,
+                    leaseExpiresAt,
+                    startedAt: sql`COALESCE(${j.startedAt}, ${now})`,
+                    updatedAt: now,
+                })
+                .where(
+                    and(
+                        jobOf(operationId),
+                        inArray(j.state, states('pending', 'queued', 'failed')),
+                        lte(j.availableAt, now),
+                        lt(j.attemptCount, j.maxAttempts),
+                    ),
+                )
+                .returning({
+                    jobId: j.id,
+                    payloadJson: j.payloadJson,
+                    attemptCount: j.attemptCount,
+                    maxAttempts: j.maxAttempts,
+                }),
+        ]);
+        yield* atMostOne(operation, expired, feed, message);
+        const [row, ...others] = claimed;
+        if (others.length > 0) return yield* fail(operation);
+        if (row !== undefined) {
+            const feedId = yield* decodePayload(
+                operation,
+                row.payloadJson,
+                feedIdPayload,
+            );
+            const claim: FaviconJobClaim = {
+                jobId: row.jobId,
+                operationId,
+                feedId,
+                attemptCount: row.attemptCount,
+                maxAttempts: row.maxAttempts,
+                leaseOwner: input.owner,
+                leaseExpiresAt,
+            };
+            return { type: 'claimed', claim } as const;
+        }
+        const [existing] = yield* query(
+            db
+                .select({
+                    state: j.state,
+                    availableAt: j.availableAt,
+                    leaseExpiresAt: j.leaseExpiresAt,
+                })
+                .from(j)
+                .where(jobOf(operationId)),
+        );
+        switch (existing?.state) {
+            case undefined:
+                return { type: 'missing' } as const;
+            case 'succeeded':
+            case 'canceled':
+                return { type: 'completed', state: existing.state } as const;
+            case 'dead_lettered':
+                return { type: 'dead', state: existing.state } as const;
+            case 'running':
+                return {
+                    type: 'busy',
+                    retryAt: existing.leaseExpiresAt ?? now + 1_000,
+                } as const;
+            default:
+                return {
+                    type: 'unavailable',
+                    retryAt: existing.availableAt,
+                } as const;
+        }
+    });
+
+    /** The claim's job, still running under its lease. */
+    const holdsJob = (claim: FaviconJobClaim, now: number) =>
+        and(
+            eq(j.id, claim.jobId),
+            jobOf(claim.operationId),
+            eq(j.state, literal('running')),
+            eq(j.leaseOwner, claim.leaseOwner),
+            gte(j.leaseExpiresAt, now),
+        );
+    const unleased = { leaseOwner: null, leaseExpiresAt: null };
+
+    const completeJob = Effect.fn('faviconJobs.completeJob')(function* (
         claim: FaviconJobClaim,
         now: number,
-    ) => Promise<void>;
-    readonly recordFailure: (input: {
-        readonly claim: FaviconJobClaim;
-        readonly now: number;
-        readonly availableAt: number;
-        readonly errorClass: string;
-    }) => Promise<{ readonly terminal: boolean }>;
-    readonly recoverStaleJobs: (now: number, limit: number) => Promise<number>;
-    readonly reconcileStrandedJobs: (input: {
+    ) {
+        const result = yield* query(
+            db
+                .update(j)
+                .set({
+                    ...unleased,
+                    state: 'succeeded',
+                    completedAt: now,
+                    lastErrorClass: null,
+                    lastErrorMessage: null,
+                    updatedAt: now,
+                })
+                .where(holdsJob(claim, now)),
+        );
+        if (changes(result) !== 1) yield* fail('faviconJobs.completeJob');
+    });
+
+    /**
+     * Records a failed attempt. The job retries at `availableAt`, or is
+     * dead-lettered with its message when it used its last attempt.
+     */
+    const recordFailure = Effect.fn('faviconJobs.recordFailure')(
+        function* (input: {
+            readonly claim: FaviconJobClaim;
+            readonly now: number;
+            readonly availableAt: number;
+            readonly errorClass: string;
+        }) {
+            const operation = 'faviconJobs.recordFailure';
+            const { claim, now } = input;
+            const terminal = claim.attemptCount >= claim.maxAttempts;
+            const lastErrorClass = errorClass(input.errorClass);
+            const [job, feed, message] = yield* batch([
+                db
+                    .update(j)
+                    .set({
+                        ...unleased,
+                        state: terminal ? 'dead_lettered' : 'failed',
+                        completedAt: terminal ? now : null,
+                        availableAt: Math.max(now, input.availableAt),
+                        lastErrorClass,
+                        lastErrorMessage: 'Favicon refresh failed',
+                        updatedAt: now,
+                    })
+                    .where(holdsJob(claim, now)),
+                terminalizeFeed(claim.operationId, now),
+                // Matches no message unless the first statement dead-lettered
+                // the job.
+                deadLetterMessage(claim.operationId, now, {
+                    class: lastErrorClass,
+                    message: 'Favicon refresh attempts exhausted',
+                }),
+            ]);
+            if (
+                changes(job) !== 1 ||
+                changes(feed) > 1 ||
+                changes(message) !== (terminal ? 1 : 0)
+            )
+                return yield* fail(operation);
+            return { terminal };
+        },
+    );
+
+    /** Ends up to `limit` running jobs whose lease expired. */
+    const recoverStaleJobs = Effect.fn('faviconJobs.recoverStaleJobs')(
+        function* (now: number, limit: number) {
+            const operation = 'faviconJobs.recoverStaleJobs';
+            const expired = yield* query(
+                db
+                    .select({ operationId: j.operationId })
+                    .from(j)
+                    .where(
+                        and(
+                            faviconJob(j),
+                            eq(j.state, literal('running')),
+                            lte(j.leaseExpiresAt, now),
+                        ),
+                    )
+                    .orderBy(j.leaseExpiresAt, j.id)
+                    .limit(limit),
+            );
+            let recovered = 0;
+            for (const { operationId } of expired) {
+                const [job, feed, message] = yield* batch(
+                    recoverExpiredLease(operationId, now),
+                );
+                yield* atMostOne(operation, job, feed, message);
+                recovered += changes(job);
+            }
+            return recovered;
+        },
+    );
+
+    /**
+     * Finds messages marked sent whose job never started, as when the Queue
+     * lost the delivery. Each one is sent again, or dead-lettered with its
+     * job once the job or the message used its last attempt.
+     */
+    const reconcileStrandedJobs = Effect.fn(
+        'faviconJobs.reconcileStrandedJobs',
+    )(function* (input: {
         readonly now: number;
         readonly staleBefore: number;
         readonly limit: number;
-    }) => Promise<{ readonly redriven: number; readonly deadLettered: number }>;
-}
-
-const run = async <A>(operation: string, effect: Effect.Effect<A, unknown>) => {
-    try {
-        return await Effect.runPromise(effect);
-    } catch (cause) {
-        if (cause instanceof JobInvariantError) throw cause;
-        throw new JobStorageError(operation, cause);
-    }
-};
-
-const boundedLimit = (value: number): number =>
-    Math.max(1, Math.min(FAVICON_MAX_DISPATCH, Math.trunc(value)));
-const isSafeId = (value: unknown): value is number =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-const isTimestamp = (value: unknown): value is number =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const boundedClass = (value: string): string =>
-    (value.trim() || 'favicon_refresh_error').slice(0, 64);
-
-const changeCount = (
-    operation: string,
-    result: D1Result<unknown> | undefined,
-): number => {
-    const value = result?.meta.changes;
-    if (typeof value !== 'number' || value < 0)
-        throw new JobInvariantError(operation, 'missing D1 change metadata');
-    return value;
-};
-
-const parseFeedId = (operation: string, payload: string): number => {
-    let value: unknown;
-    try {
-        value = JSON.parse(payload);
-    } catch {
-        throw new JobInvariantError(operation, 'invalid job payload');
-    }
-    const feedId =
-        typeof value === 'object' && value !== null
-            ? Reflect.get(value, 'feedId')
-            : undefined;
-    if (!isSafeId(feedId) || Object.keys(value as object).length !== 1)
-        throw new JobInvariantError(operation, 'unexpected job payload');
-    return feedId;
-};
-
-const parseOperationId = (operation: string, payload: string): string => {
-    let value: unknown;
-    try {
-        value = JSON.parse(payload);
-    } catch {
-        throw new JobInvariantError(operation, 'invalid outbox payload');
-    }
-    const operationId =
-        typeof value === 'object' && value !== null
-            ? Reflect.get(value, 'operationId')
-            : undefined;
-    if (
-        typeof operationId !== 'string' ||
-        operationId.length === 0 ||
-        operationId.length > 256 ||
-        Object.keys(value as object).length !== 1
-    )
-        throw new JobInvariantError(operation, 'unexpected outbox payload');
-    return operationId;
-};
-
-const jobClaim = (
-    operation: string,
-    row: JobRow,
-    owner: string,
-    leaseExpiresAt: number,
-): FaviconJobClaim => {
-    if (
-        !isSafeId(row.id) ||
-        typeof row.operation_id !== 'string' ||
-        !isTimestamp(row.attempt_count) ||
-        !isSafeId(row.max_attempts)
-    )
-        throw new JobInvariantError(operation, 'invalid job row');
-    return {
-        jobId: row.id,
-        operationId: row.operation_id,
-        feedId: parseFeedId(operation, row.payload_json),
-        attemptCount: row.attempt_count,
-        maxAttempts: row.max_attempts,
-        leaseOwner: owner,
-        leaseExpiresAt,
-    };
-};
-
-const terminalizeFeedSql = `UPDATE feeds
-    SET favicon_updated_at = ?, updated_at = MAX(updated_at, ?)
-    WHERE changes() = 1 AND id = (
-        SELECT CAST(json_extract(payload_json, '$.feedId') AS INTEGER)
-        FROM jobs WHERE operation_id = ? AND kind = ?
-          AND state = 'dead_lettered'
-    )`;
-
-export const makeFaviconJobRepository = (d1: D1): FaviconJobRepository => ({
-    async listStaleFeedIds(cutoff, requestedLimit) {
-        const operation = 'faviconJobs.listStaleFeedIds';
-        const result = await run(
-            operation,
-            d1.all<{ readonly id: number }>({
-                sql: `SELECT f.id FROM feeds f
-                    WHERE (f.favicon_updated_at IS NULL OR f.favicon_updated_at < ?)
-                      AND EXISTS (
-                        SELECT 1 FROM feed_subscriptions fs
-                        WHERE fs.feed_id = f.id
-                      )
-                      AND NOT EXISTS (
-                        SELECT 1 FROM jobs j
-                        WHERE j.kind = ?
-                          AND j.state IN ('pending', 'queued', 'running', 'failed')
-                          AND CAST(json_extract(j.payload_json, '$.feedId') AS INTEGER) = f.id
-                      )
-                    ORDER BY COALESCE(f.favicon_updated_at, 0), f.id
-                    LIMIT ?`,
-                bindings: [
-                    cutoff,
-                    FAVICON_REFRESH_JOB_KIND,
-                    boundedLimit(requestedLimit),
-                ],
-            }),
-        );
-        return result.results.map(({ id }) => {
-            if (!isSafeId(id))
-                throw new JobInvariantError(operation, 'invalid feed ID');
-            return id;
-        });
-    },
-
-    async createJob(input) {
-        const operation = 'faviconJobs.createJob';
-        const jobPayload = JSON.stringify({ feedId: input.feedId });
-        const queuePayload = JSON.stringify({ operationId: input.operationId });
-        const results = await run(
-            operation,
-            d1.batch([
-                {
-                    sql: `INSERT INTO jobs (
-                            id, operation_id, kind, state, payload_json,
-                            max_attempts, available_at, created_at, updated_at
-                        )
-                        SELECT ?, ?, ?, 'pending', ?, ?, ?, ?, ?
-                        FROM feeds f WHERE f.id = ?
-                          AND (
-                            ? = 1 OR f.favicon_updated_at IS NULL
-                            OR f.favicon_updated_at < ?
-                          )
-                          AND EXISTS (
-                            SELECT 1 FROM feed_subscriptions fs
-                            WHERE fs.feed_id = f.id
-                          )
-                          AND NOT EXISTS (
-                            SELECT 1 FROM jobs active
-                            WHERE active.kind = ?
-                              AND active.state IN ('pending', 'queued', 'running', 'failed')
-                              AND CAST(json_extract(active.payload_json, '$.feedId') AS INTEGER) = f.id
-                          )
-                        ON CONFLICT DO NOTHING`,
-                    bindings: [
-                        input.jobId,
-                        input.operationId,
-                        FAVICON_REFRESH_JOB_KIND,
-                        jobPayload,
-                        input.maxAttempts,
-                        input.now,
-                        input.now,
-                        input.now,
-                        input.feedId,
-                        input.force ? 1 : 0,
-                        input.cutoff,
-                        FAVICON_REFRESH_JOB_KIND,
-                    ],
-                },
-                {
-                    sql: `INSERT INTO outbox_messages (
-                            id, job_id, topic, payload_json, state, available_at,
-                            created_at, updated_at
-                        )
-                        SELECT ?, j.id, ?, ?, 'pending', ?, ?, ?
-                        FROM jobs j
-                        WHERE j.operation_id = ? AND j.kind = ?
-                        ON CONFLICT(job_id) DO NOTHING`,
-                    bindings: [
-                        input.outboxId,
-                        FAVICON_REFRESH_TOPIC,
-                        queuePayload,
-                        input.now,
-                        input.now,
-                        input.now,
-                        input.operationId,
-                        FAVICON_REFRESH_JOB_KIND,
-                    ],
-                },
-            ]),
-        );
-        const jobs = changeCount(operation, results[0]);
-        const outbox = changeCount(operation, results[1]);
-        if (jobs > 1 || outbox > 1 || jobs !== outbox)
-            throw new JobInvariantError(
-                operation,
-                'job/outbox creation diverged',
-            );
-        return jobs === 1;
-    },
-
-    async leaseOutbox(input) {
-        const operation = 'faviconJobs.leaseOutbox';
-        const limit = boundedLimit(input.limit);
-        const leaseExpiresAt = input.now + Math.max(1, input.leaseMs);
-        const operationScope =
-            input.operationId === undefined ? '' : ' AND j.operation_id = ?';
-        const operationBindings =
-            input.operationId === undefined ? [] : [input.operationId];
-        const results = await run(
-            operation,
-            d1.batch<OutboxRow>([
-                // A dispatcher can send the message and then fail to record
-                // it. The consumer still claims the pending job, and it can
-                // finish the job before the lease expires. The recovery
-                // statement below only reopens rows of pending or failed
-                // jobs, and terminal job cleanup skips jobs with a leased
-                // row, so close expired leases of finished jobs here: a
-                // succeeded job's message was delivered, and other terminal
-                // jobs end with a dead-lettered message.
-                {
-                    sql: `UPDATE outbox_messages
-                        SET state = 'sent', sent_at = ?, lease_owner = NULL,
-                            lease_expires_at = NULL, updated_at = ?
-                        WHERE id IN (
-                            SELECT o.id FROM outbox_messages o
-                            JOIN jobs j ON j.id = o.job_id
-                            WHERE o.topic = ? AND j.kind = ?${operationScope}
-                              AND j.state = 'succeeded'
-                              AND o.state = 'leased' AND o.lease_expires_at <= ?
-                            ORDER BY o.lease_expires_at, o.id LIMIT ?
-                        )`,
-                    bindings: [
-                        input.now,
-                        input.now,
-                        FAVICON_REFRESH_TOPIC,
-                        FAVICON_REFRESH_JOB_KIND,
-                        ...operationBindings,
-                        input.now,
-                        limit,
-                    ],
-                },
-                {
-                    sql: `UPDATE outbox_messages
-                        SET state = 'dead_lettered', lease_owner = NULL,
-                            lease_expires_at = NULL,
-                            last_error_class = 'stale_lease',
-                            last_error_message = 'Favicon outbox lease expired after the job ended',
-                            updated_at = ?
-                        WHERE id IN (
-                            SELECT o.id FROM outbox_messages o
-                            JOIN jobs j ON j.id = o.job_id
-                            WHERE o.topic = ? AND j.kind = ?${operationScope}
-                              AND j.state IN ('dead_lettered', 'canceled')
-                              AND o.state = 'leased' AND o.lease_expires_at <= ?
-                            ORDER BY o.lease_expires_at, o.id LIMIT ?
-                        )`,
-                    bindings: [
-                        input.now,
-                        FAVICON_REFRESH_TOPIC,
-                        FAVICON_REFRESH_JOB_KIND,
-                        ...operationBindings,
-                        input.now,
-                        limit,
-                    ],
-                },
-                {
-                    sql: `UPDATE outbox_messages
-                        SET state = 'pending', lease_owner = NULL,
-                            lease_expires_at = NULL,
-                            available_at = MIN(available_at, ?), updated_at = ?
-                        WHERE id IN (
-                            SELECT o.id FROM outbox_messages o
-                            JOIN jobs j ON j.id = o.job_id
-                            WHERE o.topic = ? AND j.kind = ?${operationScope}
-                              AND j.state IN ('pending', 'failed')
-                              AND o.state = 'leased' AND o.lease_expires_at <= ?
-                            ORDER BY o.lease_expires_at, o.id LIMIT ?
-                        )`,
-                    bindings: [
-                        input.now,
-                        input.now,
-                        FAVICON_REFRESH_TOPIC,
-                        FAVICON_REFRESH_JOB_KIND,
-                        ...operationBindings,
-                        input.now,
-                        limit,
-                    ],
-                },
-                {
-                    sql: `UPDATE outbox_messages
-                        SET state = 'leased', lease_owner = ?,
-                            lease_expires_at = ?, updated_at = ?
-                        WHERE id IN (
-                            SELECT o.id FROM outbox_messages o
-                            JOIN jobs j ON j.id = o.job_id
-                            WHERE o.topic = ? AND j.kind = ?${operationScope}
-                              AND j.state IN ('pending', 'failed')
-                              AND o.state = 'pending' AND o.available_at <= ?
-                            ORDER BY o.available_at, o.id LIMIT ?
-                        )
-                        RETURNING id, job_id, payload_json, attempt_count,
-                            lease_owner, lease_expires_at`,
-                    bindings: [
-                        input.owner,
-                        leaseExpiresAt,
-                        input.now,
-                        FAVICON_REFRESH_TOPIC,
-                        FAVICON_REFRESH_JOB_KIND,
-                        ...operationBindings,
-                        input.now,
-                        limit,
-                    ],
-                },
-            ]),
-        );
-        if (
-            changeCount(operation, results[0]) > limit ||
-            changeCount(operation, results[1]) > limit ||
-            changeCount(operation, results[2]) > limit
-        )
-            throw new JobInvariantError(operation, 'recovered beyond limit');
-        const rows = results[3]?.results ?? [];
-        if (changeCount(operation, results[3]) !== rows.length)
-            throw new JobInvariantError(
-                operation,
-                'invalid outbox lease result',
-            );
-        return rows.map((row) => {
-            if (
-                !isSafeId(row.id) ||
-                !isSafeId(row.job_id) ||
-                !isTimestamp(row.attempt_count) ||
-                row.lease_owner !== input.owner ||
-                !isTimestamp(row.lease_expires_at)
-            )
-                throw new JobInvariantError(operation, 'invalid outbox row');
-            return {
-                id: row.id,
-                jobId: row.job_id,
-                operationId: parseOperationId(operation, row.payload_json),
-                attemptCount: row.attempt_count,
-                leaseOwner: row.lease_owner,
-                leaseExpiresAt: row.lease_expires_at,
-            };
-        });
-    },
-
-    async markDispatched(message, now) {
-        const operation = 'faviconJobs.markDispatched';
-        const results = await run(
-            operation,
-            d1.batch([
-                {
-                    sql: `UPDATE jobs SET state = 'queued', updated_at = ?
-                        WHERE id = ? AND operation_id = ? AND kind = ?
-                          AND state IN ('pending', 'failed')
-                          AND EXISTS (
-                            SELECT 1 FROM outbox_messages o
-                            WHERE o.id = ? AND o.job_id = jobs.id
-                              AND o.topic = ? AND o.state = 'leased'
-                              AND o.lease_owner = ? AND o.lease_expires_at >= ?
-                          )`,
-                    bindings: [
-                        now,
-                        message.jobId,
-                        message.operationId,
-                        FAVICON_REFRESH_JOB_KIND,
-                        message.id,
-                        FAVICON_REFRESH_TOPIC,
-                        message.leaseOwner,
-                        now,
-                    ],
-                },
-                {
-                    sql: `UPDATE outbox_messages
-                        SET state = 'sent', sent_at = ?, lease_owner = NULL,
-                            lease_expires_at = NULL, updated_at = ?
-                        WHERE id = ? AND job_id = ? AND topic = ?
-                          AND state = 'leased' AND lease_owner = ?
-                          AND lease_expires_at >= ?`,
-                    bindings: [
-                        now,
-                        now,
-                        message.id,
-                        message.jobId,
-                        FAVICON_REFRESH_TOPIC,
-                        message.leaseOwner,
-                        now,
-                    ],
-                },
-            ]),
-        );
-        if (
-            changeCount(operation, results[0]) !== 1 ||
-            changeCount(operation, results[1]) !== 1
-        )
-            throw new JobInvariantError(operation, 'dispatch lease was lost');
-    },
-
-    async releaseOutbox(input) {
-        const operation = 'faviconJobs.releaseOutbox';
-        const klass = boundedClass(input.errorClass);
-        const results = await run(
-            operation,
-            d1.batch<StateRow>([
-                {
-                    sql: `UPDATE outbox_messages
-                        SET state = CASE WHEN attempt_count + 1 >= ?
-                                THEN 'dead_lettered' ELSE 'pending' END,
-                            attempt_count = attempt_count + 1,
-                            available_at = ?, lease_owner = NULL,
-                            lease_expires_at = NULL, last_error_class = ?,
-                            last_error_message = 'Favicon Queue send failed',
-                            updated_at = ?
-                        WHERE id = ? AND job_id = ? AND topic = ?
-                          AND state = 'leased' AND lease_owner = ?
-                          AND lease_expires_at >= ?
-                        RETURNING state`,
-                    bindings: [
-                        FAVICON_MAX_OUTBOX_ATTEMPTS,
-                        Math.max(input.now, input.availableAt),
-                        klass,
-                        input.now,
-                        input.message.id,
-                        input.message.jobId,
-                        FAVICON_REFRESH_TOPIC,
-                        input.message.leaseOwner,
-                        input.now,
-                    ],
-                },
-                {
-                    sql: `UPDATE jobs
-                        SET state = 'dead_lettered', completed_at = ?,
-                            last_error_class = ?,
-                            last_error_message = 'Favicon Queue send attempts exhausted',
-                            updated_at = ?
-                        WHERE id = ? AND operation_id = ? AND kind = ?
-                          AND state IN ('pending', 'failed')
-                          AND EXISTS (
-                            SELECT 1 FROM outbox_messages o
-                            WHERE o.id = ? AND o.job_id = jobs.id
-                              AND o.state = 'dead_lettered'
-                          )`,
-                    bindings: [
-                        input.now,
-                        klass,
-                        input.now,
-                        input.message.jobId,
-                        input.message.operationId,
-                        FAVICON_REFRESH_JOB_KIND,
-                        input.message.id,
-                    ],
-                },
-                {
-                    sql: terminalizeFeedSql,
-                    bindings: [
-                        input.now,
-                        input.now,
-                        input.message.operationId,
-                        FAVICON_REFRESH_JOB_KIND,
-                    ],
-                },
-            ]),
-        );
-        if (changeCount(operation, results[0]) !== 1)
-            throw new JobInvariantError(operation, 'outbox lease was lost');
-        if (
-            changeCount(operation, results[1]) > 1 ||
-            changeCount(operation, results[2]) > 1
-        )
-            throw new JobInvariantError(
-                operation,
-                'terminalized multiple rows',
-            );
-    },
-
-    async claimJob(input) {
-        const operation = 'faviconJobs.claimJob';
-        const leaseExpiresAt = input.now + Math.max(1, input.leaseMs);
-        const results = await run(
-            operation,
-            d1.batch<JobRow>([
-                {
-                    sql: `UPDATE jobs
-                        SET state = CASE WHEN attempt_count >= max_attempts
-                                THEN 'dead_lettered' ELSE 'failed' END,
-                            completed_at = CASE WHEN attempt_count >= max_attempts
-                                THEN ? ELSE NULL END,
-                            available_at = ?, lease_owner = NULL,
-                            lease_expires_at = NULL,
-                            last_error_class = 'stale_lease',
-                            last_error_message = 'Favicon Worker lease expired',
-                            updated_at = ?
-                        WHERE operation_id = ? AND kind = ?
-                          AND state = 'running' AND lease_expires_at <= ?`,
-                    bindings: [
-                        input.now,
-                        input.now,
-                        input.now,
-                        input.operationId,
-                        FAVICON_REFRESH_JOB_KIND,
-                        input.now,
-                    ],
-                },
-                {
-                    sql: terminalizeFeedSql,
-                    bindings: [
-                        input.now,
-                        input.now,
-                        input.operationId,
-                        FAVICON_REFRESH_JOB_KIND,
-                    ],
-                },
-                {
-                    sql: `UPDATE outbox_messages
-                        SET state = 'dead_lettered', sent_at = NULL,
-                            lease_owner = NULL, lease_expires_at = NULL,
-                            last_error_class = 'stale_lease',
-                            last_error_message = 'Favicon Worker lease expired',
-                            updated_at = ?
-                        WHERE topic = ? AND state <> 'dead_lettered'
-                          AND job_id = (SELECT id FROM jobs
-                            WHERE operation_id = ? AND kind = ?
-                              AND state = 'dead_lettered'
-                              AND last_error_class = 'stale_lease'
-                              AND updated_at = ?)`,
-                    bindings: [
-                        input.now,
-                        FAVICON_REFRESH_TOPIC,
-                        input.operationId,
-                        FAVICON_REFRESH_JOB_KIND,
-                        input.now,
-                    ],
-                },
-                {
-                    sql: `UPDATE jobs
-                        SET state = 'running', attempt_count = attempt_count + 1,
-                            lease_owner = ?, lease_expires_at = ?,
-                            started_at = COALESCE(started_at, ?), updated_at = ?
-                        WHERE operation_id = ? AND kind = ?
-                          AND state IN ('pending', 'queued', 'failed')
-                          AND available_at <= ? AND attempt_count < max_attempts
-                        RETURNING id, operation_id, payload_json, state,
-                            attempt_count, max_attempts, available_at,
-                            lease_expires_at`,
-                    bindings: [
-                        input.owner,
-                        leaseExpiresAt,
-                        input.now,
-                        input.now,
-                        input.operationId,
-                        FAVICON_REFRESH_JOB_KIND,
-                        input.now,
-                    ],
-                },
-            ]),
-        );
-        if (
-            changeCount(operation, results[0]) > 1 ||
-            changeCount(operation, results[1]) > 1 ||
-            changeCount(operation, results[2]) > 1
-        )
-            throw new JobInvariantError(
-                operation,
-                'recovered multiple expired jobs',
-            );
-        const result = results[3];
-        if (changeCount(operation, result) === 1 && result?.results[0])
-            return {
-                type: 'claimed',
-                claim: jobClaim(
-                    operation,
-                    result.results[0],
-                    input.owner,
-                    leaseExpiresAt,
-                ),
-            };
-        if (changeCount(operation, result) !== 0)
-            throw new JobInvariantError(operation, 'claimed multiple jobs');
-        const existing = await run(
-            operation,
-            d1.first<JobRow>({
-                sql: `SELECT id, operation_id, payload_json, state,
-                        attempt_count, max_attempts, available_at,
-                        lease_expires_at
-                    FROM jobs WHERE operation_id = ? AND kind = ?`,
-                bindings: [input.operationId, FAVICON_REFRESH_JOB_KIND],
-            }),
-        );
-        if (existing === null) return { type: 'missing' };
-        if (existing.state === 'succeeded' || existing.state === 'canceled')
-            return { type: 'completed', state: existing.state };
-        if (existing.state === 'dead_lettered')
-            return { type: 'dead', state: existing.state };
-        if (existing.state === 'running')
-            return {
-                type: 'busy',
-                retryAt: existing.lease_expires_at ?? input.now + 1_000,
-            };
-        return { type: 'unavailable', retryAt: existing.available_at };
-    },
-
-    async completeJob(claim, now) {
-        const operation = 'faviconJobs.completeJob';
-        const result = await run(
-            operation,
-            d1.run({
-                sql: `UPDATE jobs
-                    SET state = 'succeeded', completed_at = ?,
-                        lease_owner = NULL, lease_expires_at = NULL,
-                        last_error_class = NULL, last_error_message = NULL,
-                        updated_at = ?
-                    WHERE id = ? AND operation_id = ? AND kind = ?
-                      AND state = 'running' AND lease_owner = ?
-                      AND lease_expires_at >= ?`,
-                bindings: [
-                    now,
-                    now,
-                    claim.jobId,
-                    claim.operationId,
-                    FAVICON_REFRESH_JOB_KIND,
-                    claim.leaseOwner,
-                    now,
-                ],
-            }),
-        );
-        if (changeCount(operation, result) !== 1)
-            throw new JobInvariantError(operation, 'job lease was lost');
-    },
-
-    async recordFailure(input) {
-        const operation = 'faviconJobs.recordFailure';
-        const terminal = input.claim.attemptCount >= input.claim.maxAttempts;
-        const klass = boundedClass(input.errorClass);
-        const results = await run(
-            operation,
-            d1.batch([
-                {
-                    sql: `UPDATE jobs
-                        SET state = ?, completed_at = ?, available_at = ?,
-                            lease_owner = NULL, lease_expires_at = NULL,
-                            last_error_class = ?,
-                            last_error_message = 'Favicon refresh failed',
-                            updated_at = ?
-                        WHERE id = ? AND operation_id = ? AND kind = ?
-                          AND state = 'running' AND lease_owner = ?
-                          AND lease_expires_at >= ?`,
-                    bindings: [
-                        terminal ? 'dead_lettered' : 'failed',
-                        terminal ? input.now : null,
-                        Math.max(input.now, input.availableAt),
-                        klass,
-                        input.now,
-                        input.claim.jobId,
-                        input.claim.operationId,
-                        FAVICON_REFRESH_JOB_KIND,
-                        input.claim.leaseOwner,
-                        input.now,
-                    ],
-                },
-                {
-                    sql: terminalizeFeedSql,
-                    bindings: [
-                        input.now,
-                        input.now,
-                        input.claim.operationId,
-                        FAVICON_REFRESH_JOB_KIND,
-                    ],
-                },
-                {
-                    sql: `UPDATE outbox_messages
-                        SET state = 'dead_lettered', sent_at = NULL,
-                            lease_owner = NULL, lease_expires_at = NULL,
-                            last_error_class = ?,
-                            last_error_message = 'Favicon refresh attempts exhausted',
-                            updated_at = ?
-                        WHERE ? = 1 AND topic = ? AND state <> 'dead_lettered'
-                          AND job_id = (
-                            SELECT id FROM jobs
-                            WHERE operation_id = ? AND kind = ?
-                              AND state = 'dead_lettered' AND updated_at = ?
-                          )`,
-                    bindings: [
-                        klass,
-                        input.now,
-                        terminal ? 1 : 0,
-                        FAVICON_REFRESH_TOPIC,
-                        input.claim.operationId,
-                        FAVICON_REFRESH_JOB_KIND,
-                        input.now,
-                    ],
-                },
-            ]),
-        );
-        if (changeCount(operation, results[0]) !== 1)
-            throw new JobInvariantError(operation, 'job lease was lost');
-        const feedChanges = changeCount(operation, results[1]);
-        const outboxChanges = changeCount(operation, results[2]);
-        if (feedChanges > 1 || outboxChanges !== (terminal ? 1 : 0))
-            throw new JobInvariantError(operation, 'invalid failure state');
-        return { terminal };
-    },
-
-    async recoverStaleJobs(now, requestedLimit) {
-        const operation = 'faviconJobs.recoverStaleJobs';
-        const limit = boundedLimit(requestedLimit);
-        const rows = await run(
-            operation,
-            d1.all<{ readonly operation_id: string }>({
-                sql: `SELECT operation_id FROM jobs
-                    WHERE kind = ? AND state = 'running'
-                      AND lease_expires_at <= ?
-                    ORDER BY lease_expires_at, id LIMIT ?`,
-                bindings: [FAVICON_REFRESH_JOB_KIND, now, limit],
-            }),
-        );
-        let recovered = 0;
-        for (const row of rows.results) {
-            if (
-                typeof row.operation_id !== 'string' ||
-                row.operation_id.length === 0
-            )
-                throw new JobInvariantError(operation, 'invalid operation ID');
-            const results = await run(
-                operation,
-                d1.batch([
-                    {
-                        sql: `UPDATE jobs
-                            SET state = CASE WHEN attempt_count >= max_attempts
-                                    THEN 'dead_lettered' ELSE 'failed' END,
-                                completed_at = CASE WHEN attempt_count >= max_attempts
-                                    THEN ? ELSE NULL END,
-                                available_at = ?, lease_owner = NULL,
-                                lease_expires_at = NULL,
-                                last_error_class = 'stale_lease',
-                                last_error_message = 'Favicon Worker lease expired',
-                                updated_at = ?
-                            WHERE operation_id = ? AND kind = ?
-                              AND state = 'running' AND lease_expires_at <= ?`,
-                        bindings: [
-                            now,
-                            now,
-                            now,
-                            row.operation_id,
-                            FAVICON_REFRESH_JOB_KIND,
-                            now,
-                        ],
-                    },
-                    {
-                        sql: terminalizeFeedSql,
-                        bindings: [
-                            now,
-                            now,
-                            row.operation_id,
-                            FAVICON_REFRESH_JOB_KIND,
-                        ],
-                    },
-                    {
-                        sql: `UPDATE outbox_messages
-                            SET state = 'dead_lettered', sent_at = NULL,
-                                lease_owner = NULL, lease_expires_at = NULL,
-                                last_error_class = 'stale_lease',
-                                last_error_message = 'Favicon Worker lease expired',
-                                updated_at = ?
-                            WHERE topic = ? AND state <> 'dead_lettered'
-                              AND job_id = (SELECT id FROM jobs
-                                WHERE operation_id = ? AND kind = ?
-                                  AND state = 'dead_lettered'
-                                  AND last_error_class = 'stale_lease'
-                                  AND updated_at = ?)`,
-                        bindings: [
-                            now,
-                            FAVICON_REFRESH_TOPIC,
-                            row.operation_id,
-                            FAVICON_REFRESH_JOB_KIND,
-                            now,
-                        ],
-                    },
-                ]),
-            );
-            const jobs = changeCount(operation, results[0]);
-            const feeds = changeCount(operation, results[1]);
-            const outbox = changeCount(operation, results[2]);
-            if (jobs > 1 || feeds > 1 || outbox > 1)
-                throw new JobInvariantError(
-                    operation,
-                    'recovered multiple rows',
-                );
-            recovered += jobs;
-        }
-        return recovered;
-    },
-
-    async reconcileStrandedJobs(input) {
+    }) {
         const operation = 'faviconJobs.reconcileStrandedJobs';
-        const limit = boundedLimit(input.limit);
-        const candidates = await run(
-            operation,
-            d1.all<StrandedRow>({
-                sql: `SELECT o.id,
-                        CASE WHEN o.attempt_count >= ?
-                                  OR j.attempt_count >= j.max_attempts
-                            THEN 1 ELSE 0 END AS exhausted
-                    FROM outbox_messages o
-                    JOIN jobs j ON j.id = o.job_id
-                    WHERE o.topic = ? AND o.state = 'sent'
-                      AND o.updated_at <= ? AND j.kind = ?
-                      AND j.state IN ('queued', 'failed')
-                      AND j.updated_at <= ? AND j.available_at <= ?
-                    ORDER BY o.updated_at, o.id LIMIT ?`,
-                bindings: [
-                    FAVICON_MAX_OUTBOX_ATTEMPTS,
-                    FAVICON_REFRESH_TOPIC,
-                    input.staleBefore,
-                    FAVICON_REFRESH_JOB_KIND,
-                    input.staleBefore,
-                    input.now,
-                    limit,
-                ],
-            }),
+        const { now, staleBefore } = input;
+        const stranded = yield* query(
+            db
+                .select({
+                    id: o.id,
+                    exhausted: sql<number>`CASE WHEN ${o.attemptCount} >= ${FAVICON_MAX_OUTBOX_ATTEMPTS} OR ${j.attemptCount} >= ${j.maxAttempts} THEN 1 ELSE 0 END`,
+                })
+                .from(o)
+                .innerJoin(j, eq(j.id, o.jobId))
+                .where(
+                    and(
+                        faviconMessage(o),
+                        eq(o.state, literal('sent')),
+                        lte(o.updatedAt, staleBefore),
+                        faviconJob(j),
+                        inArray(j.state, STRANDED),
+                        lte(j.updatedAt, staleBefore),
+                        lte(j.availableAt, now),
+                    ),
+                )
+                .orderBy(o.updatedAt, o.id)
+                .limit(input.limit),
         );
+        const sentMessage = (id: number, state = literal('sent')) =>
+            and(
+                eq(outboxMessages.id, id),
+                faviconMessage(outboxMessages),
+                eq(outboxMessages.state, state),
+            );
+        const jobOfMessage = (id: number, state: SQL) =>
+            and(
+                eq(
+                    j.id,
+                    db
+                        .select({ jobId: outboxMessages.jobId })
+                        .from(outboxMessages)
+                        .where(sentMessage(id, state)),
+                ),
+                faviconJob(j),
+                inArray(j.state, STRANDED),
+            );
+
         let redriven = 0;
         let deadLettered = 0;
-        for (const candidate of candidates.results) {
-            if (!isSafeId(candidate.id))
-                throw new JobInvariantError(operation, 'invalid outbox ID');
-            if (candidate.exhausted === 1) {
-                const results = await run(
-                    operation,
-                    d1.batch([
-                        {
-                            sql: `UPDATE jobs
-                                SET state = 'dead_lettered', completed_at = ?,
-                                    last_error_class = 'queue_redrive_exhausted',
-                                    last_error_message = 'Favicon Queue redrive exhausted',
-                                    updated_at = ?
-                                WHERE id = (
-                                    SELECT job_id FROM outbox_messages
-                                    WHERE id = ? AND topic = ? AND state = 'sent'
-                                ) AND kind = ?
-                                  AND state IN ('queued', 'failed')`,
-                            bindings: [
-                                input.now,
-                                input.now,
-                                candidate.id,
-                                FAVICON_REFRESH_TOPIC,
-                                FAVICON_REFRESH_JOB_KIND,
-                            ],
-                        },
-                        {
-                            sql: `UPDATE feeds
-                                SET favicon_updated_at = ?,
-                                    updated_at = MAX(updated_at, ?)
-                                WHERE id = (
-                                    SELECT CAST(json_extract(j.payload_json, '$.feedId') AS INTEGER)
-                                    FROM jobs j
-                                    JOIN outbox_messages o ON o.job_id = j.id
-                                    WHERE o.id = ? AND o.topic = ?
-                                      AND j.kind = ? AND j.state = 'dead_lettered'
-                                )`,
-                            bindings: [
-                                input.now,
-                                input.now,
-                                candidate.id,
-                                FAVICON_REFRESH_TOPIC,
-                                FAVICON_REFRESH_JOB_KIND,
-                            ],
-                        },
-                        {
-                            sql: `UPDATE outbox_messages
-                                SET state = 'dead_lettered', sent_at = NULL,
-                                    last_error_class = 'queue_redrive_exhausted',
-                                    last_error_message = 'Favicon Queue redrive exhausted',
-                                    updated_at = ?
-                                WHERE id = ? AND topic = ? AND state = 'sent'`,
-                            bindings: [
-                                input.now,
-                                candidate.id,
-                                FAVICON_REFRESH_TOPIC,
-                            ],
-                        },
-                    ]),
-                );
+        for (const { id, exhausted } of stranded) {
+            if (exhausted === 1) {
+                const error = {
+                    lastErrorClass: 'queue_redrive_exhausted',
+                    lastErrorMessage: 'Favicon Queue redrive exhausted',
+                    updatedAt: now,
+                };
+                const [job, feed, message] = yield* batch([
+                    db
+                        .update(j)
+                        .set({
+                            ...error,
+                            state: 'dead_lettered',
+                            completedAt: now,
+                        })
+                        .where(jobOfMessage(id, literal('sent'))),
+                    db
+                        .update(f)
+                        .set({
+                            faviconUpdatedAt: now,
+                            updatedAt: sql`MAX(${f.updatedAt}, ${now})`,
+                        })
+                        .where(
+                            eq(
+                                f.id,
+                                db
+                                    .select({ feedId: feedIdOf(j.payloadJson) })
+                                    .from(j)
+                                    .innerJoin(o, eq(o.jobId, j.id))
+                                    .where(
+                                        and(
+                                            eq(o.id, id),
+                                            faviconMessage(o),
+                                            faviconJob(j),
+                                            eq(j.state, DEAD),
+                                        ),
+                                    ),
+                            ),
+                        ),
+                    db
+                        .update(outboxMessages)
+                        .set({ ...error, state: 'dead_lettered', sentAt: null })
+                        .where(sentMessage(id)),
+                ]);
                 if (
-                    changeCount(operation, results[0]) !== 1 ||
-                    changeCount(operation, results[1]) > 1 ||
-                    changeCount(operation, results[2]) !== 1
+                    changes(job) !== 1 ||
+                    changes(feed) > 1 ||
+                    changes(message) !== 1
                 )
-                    throw new JobInvariantError(
-                        operation,
-                        'redrive terminalization diverged',
-                    );
+                    return yield* fail(operation);
                 deadLettered += 1;
                 continue;
             }
-            const results = await run(
-                operation,
-                d1.batch([
-                    {
-                        sql: `UPDATE outbox_messages
-                            SET state = 'pending', sent_at = NULL,
-                                attempt_count = attempt_count + 1,
-                                available_at = ?,
-                                last_error_class = 'queue_delivery_lost',
-                                last_error_message = 'Favicon Queue delivery was not observed',
-                                updated_at = ?
-                            WHERE id = ? AND topic = ? AND state = 'sent'`,
-                        bindings: [
-                            input.now,
-                            input.now,
-                            candidate.id,
-                            FAVICON_REFRESH_TOPIC,
-                        ],
-                    },
-                    {
-                        sql: `UPDATE jobs
-                            SET state = 'pending', available_at = ?, updated_at = ?
-                            WHERE id = (
-                                SELECT job_id FROM outbox_messages
-                                WHERE id = ? AND topic = ? AND state = 'pending'
-                            ) AND kind = ? AND state IN ('queued', 'failed')`,
-                        bindings: [
-                            input.now,
-                            input.now,
-                            candidate.id,
-                            FAVICON_REFRESH_TOPIC,
-                            FAVICON_REFRESH_JOB_KIND,
-                        ],
-                    },
-                ]),
-            );
-            if (
-                changeCount(operation, results[0]) !== 1 ||
-                changeCount(operation, results[1]) !== 1
-            )
-                throw new JobInvariantError(
-                    operation,
-                    'redrive state diverged',
-                );
+            const [message, job] = yield* batch([
+                db
+                    .update(outboxMessages)
+                    .set({
+                        state: 'pending',
+                        sentAt: null,
+                        attemptCount: sql`${outboxMessages.attemptCount} + 1`,
+                        availableAt: now,
+                        lastErrorClass: 'queue_delivery_lost',
+                        lastErrorMessage:
+                            'Favicon Queue delivery was not observed',
+                        updatedAt: now,
+                    })
+                    .where(sentMessage(id)),
+                db
+                    .update(j)
+                    .set({ state: 'pending', availableAt: now, updatedAt: now })
+                    .where(jobOfMessage(id, literal('pending'))),
+            ]);
+            if (changes(message) !== 1 || changes(job) !== 1)
+                return yield* fail(operation);
             redriven += 1;
         }
         return { redriven, deadLettered };
-    },
+    });
+
+    return {
+        listStaleFeedIds,
+        createJob,
+        leaseOutbox,
+        markDispatched,
+        releaseOutbox,
+        claimJob,
+        completeJob,
+        recordFailure,
+        recoverStaleJobs,
+        reconcileStrandedJobs,
+    };
 });
+
+/** The favicon refresh jobs and their outbox messages in D1. */
+export class FaviconJobs extends Context.Service<FaviconJobs>()(
+    'larafeed/FaviconJobs',
+    { make },
+) {
+    static readonly layer = Layer.effect(FaviconJobs, make);
+}

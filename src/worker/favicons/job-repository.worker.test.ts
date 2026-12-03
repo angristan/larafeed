@@ -2,13 +2,35 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
+import { Database } from '../db/database';
 import { makeD1 } from '../infrastructure/d1';
 import { makeJobRepository } from '../jobs/repository';
-import { makeFaviconJobRepository } from './job-repository';
+import { FaviconJobs } from './job-repository';
 import { FAVICON_REFRESH_JOB_KIND, FAVICON_REFRESH_TOPIC } from './job-types';
 
 const d1 = makeD1(env.DB);
-const repository = makeFaviconJobRepository(d1);
+const jobService = await Effect.runPromise(
+    FaviconJobs.make.pipe(Effect.provide(Database.layer(env.DB))),
+);
+type Promised<S> = {
+    readonly [K in keyof S]: S[K] extends (
+        ...args: infer Args
+    ) => Effect.Effect<infer A, infer _E>
+        ? (...args: Args) => Promise<A>
+        : never;
+};
+/** The service with each operation run to a Promise. */
+const repository = Object.fromEntries(
+    Object.entries(jobService).map(([name, operation]) => [
+        name,
+        (...args: unknown[]) =>
+            Effect.runPromise(
+                (operation as (...args: unknown[]) => Effect.Effect<unknown>)(
+                    ...args,
+                ),
+            ),
+    ]),
+) as unknown as Promised<typeof jobService>;
 
 const insertSubscribedFeed = async (
     seed: number,
@@ -447,4 +469,188 @@ describe('favicon durable job repository', () => {
             });
         },
     );
+});
+
+const outcome = (operationId: string) =>
+    first<Record<string, unknown>>(
+        `SELECT j.state AS job_state, j.attempt_count AS job_attempts,
+                j.completed_at, j.lease_owner AS job_lease_owner,
+                j.last_error_class AS job_error,
+                o.state AS outbox_state, o.attempt_count AS outbox_attempts,
+                o.sent_at, o.available_at, o.lease_owner AS outbox_lease_owner,
+                o.last_error_class AS outbox_error,
+                f.favicon_updated_at
+         FROM jobs j
+         JOIN outbox_messages o ON o.job_id = j.id
+         JOIN feeds f ON f.id = json_extract(j.payload_json, '$.feedId')
+         WHERE j.operation_id = ?`,
+        [operationId],
+    );
+
+describe('favicon durable job recovery', () => {
+    it('dead-letters a running job whose lease expired', async () => {
+        const now = 2_200_004_000_000;
+        const feedId = await insertSubscribedFeed(980_000, now);
+        const operationId = 'favicon-refresh:workerd-stale-lease';
+        await repository.createJob({
+            jobId: 980_010,
+            outboxId: 980_011,
+            operationId,
+            feedId,
+            cutoff: now,
+            force: false,
+            maxAttempts: 1,
+            now,
+        });
+        const [message] = await repository.leaseOutbox({
+            owner: 'dispatcher',
+            now: now + 1,
+            leaseMs: 60_000,
+            limit: 1,
+            operationId,
+        });
+        if (message === undefined) throw new Error('Expected favicon outbox');
+        await repository.markDispatched(message, now + 2);
+        const claimed = await repository.claimJob({
+            operationId,
+            owner: 'consumer',
+            now: now + 3,
+            leaseMs: 1_000,
+        });
+        expect(claimed.type).toBe('claimed');
+
+        await expect(repository.recoverStaleJobs(now + 500, 10)).resolves.toBe(
+            0,
+        );
+        await expect(
+            repository.recoverStaleJobs(now + 2_000, 10),
+        ).resolves.toBe(1);
+        await expect(outcome(operationId)).resolves.toEqual({
+            job_state: 'dead_lettered',
+            job_attempts: 1,
+            completed_at: now + 2_000,
+            job_lease_owner: null,
+            job_error: 'stale_lease',
+            outbox_state: 'dead_lettered',
+            outbox_attempts: 0,
+            sent_at: null,
+            available_at: now,
+            outbox_lease_owner: null,
+            outbox_error: 'stale_lease',
+            favicon_updated_at: now + 2_000,
+        });
+    });
+
+    it('dead-letters a lost delivery whose job used its last attempt', async () => {
+        const now = 2_200_005_000_000;
+        const feedId = await insertSubscribedFeed(981_000, now);
+        const operationId = 'favicon-refresh:workerd-redrive-exhausted';
+        await repository.createJob({
+            jobId: 981_010,
+            outboxId: 981_011,
+            operationId,
+            feedId,
+            cutoff: now,
+            force: false,
+            maxAttempts: 1,
+            now,
+        });
+        const [message] = await repository.leaseOutbox({
+            owner: 'dispatcher',
+            now: now + 1,
+            leaseMs: 60_000,
+            limit: 1,
+            operationId,
+        });
+        if (message === undefined) throw new Error('Expected favicon outbox');
+        await repository.markDispatched(message, now + 2);
+        await Effect.runPromise(
+            d1.run({
+                sql: `UPDATE jobs SET attempt_count = max_attempts
+                      WHERE operation_id = ?`,
+                bindings: [operationId],
+            }),
+        );
+
+        await expect(
+            repository.reconcileStrandedJobs({
+                now: now + 1_000_000,
+                staleBefore: now + 900_000,
+                limit: 1,
+            }),
+        ).resolves.toEqual({ redriven: 0, deadLettered: 1 });
+        await expect(outcome(operationId)).resolves.toEqual({
+            job_state: 'dead_lettered',
+            job_attempts: 1,
+            completed_at: now + 1_000_000,
+            job_lease_owner: null,
+            job_error: 'queue_redrive_exhausted',
+            outbox_state: 'dead_lettered',
+            outbox_attempts: 0,
+            sent_at: null,
+            available_at: now,
+            outbox_lease_owner: null,
+            outbox_error: 'queue_redrive_exhausted',
+            favicon_updated_at: now + 1_000_000,
+        });
+    });
+
+    it('dead-letters a job once its Queue sends are exhausted', async () => {
+        const now = 2_200_006_000_000;
+        const feedId = await insertSubscribedFeed(982_000, now);
+        const operationId = 'favicon-refresh:workerd-send-exhausted';
+        await repository.createJob({
+            jobId: 982_010,
+            outboxId: 982_011,
+            operationId,
+            feedId,
+            cutoff: now,
+            force: false,
+            maxAttempts: 6,
+            now,
+        });
+        let at = now;
+        for (let attempt = 1; attempt <= 10; attempt += 1) {
+            at += 1_000;
+            const [message] = await repository.leaseOutbox({
+                owner: 'dispatcher',
+                now: at,
+                leaseMs: 60_000,
+                limit: 1,
+                operationId,
+            });
+            if (message === undefined)
+                throw new Error(`Expected outbox lease ${attempt}`);
+            await repository.releaseOutbox({
+                message,
+                now: at + 1,
+                availableAt: at + 2,
+                errorClass: 'QueueSendError',
+            });
+        }
+
+        await expect(
+            repository.leaseOutbox({
+                owner: 'dispatcher',
+                now: at + 1_000,
+                leaseMs: 60_000,
+                limit: 1,
+                operationId,
+            }),
+        ).resolves.toEqual([]);
+        await expect(outcome(operationId)).resolves.toEqual({
+            job_state: 'dead_lettered',
+            job_attempts: 0,
+            completed_at: at + 1,
+            job_lease_owner: null,
+            job_error: 'QueueSendError',
+            outbox_state: 'dead_lettered',
+            outbox_attempts: 10,
+            sent_at: null,
+            available_at: at + 2,
+            outbox_lease_owner: null,
+            outbox_error: 'QueueSendError',
+            favicon_updated_at: at + 1,
+        });
+    });
 });

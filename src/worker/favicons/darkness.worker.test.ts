@@ -1,10 +1,6 @@
-import { env } from 'cloudflare:workers';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import {
-    faviconDarknessEnabled,
-    makeFaviconDarknessAnalyzer,
-} from './darkness';
+import { faviconDarknessEnabled, inspectNormalizedFavicon } from './darkness';
 
 const arrayBuffer = (bytes: Uint8Array): ArrayBuffer => {
     const copy = new ArrayBuffer(bytes.byteLength);
@@ -84,26 +80,6 @@ const solidPng = async (
     ]);
 };
 
-const binding = (outputBytes: Uint8Array) => {
-    const output = vi.fn().mockResolvedValue({
-        response: () =>
-            new Response(arrayBuffer(outputBytes), {
-                headers: {
-                    'content-length': String(outputBytes.byteLength),
-                    'content-type': 'image/png',
-                },
-            }),
-    });
-    const transform = vi.fn(() => ({ output }));
-    const input = vi.fn(() => ({ transform }));
-    return {
-        images: { input } as unknown as ImagesBinding,
-        input,
-        transform,
-        output,
-    };
-};
-
 describe('favicon darkness analysis', () => {
     it('uses the exact existing rollout gate', () => {
         expect(faviconDarknessEnabled({ IMAGES_ENABLED: 'true' })).toBe(true);
@@ -126,59 +102,27 @@ describe('favicon darkness analysis', () => {
             color: [0, 0, 0, 0] as const,
             expected: null,
         },
-    ])('classifies $name Images output', async ({ color, expected }) => {
-        const mock = binding(
-            await solidPng(color[0], color[1], color[2], color[3]),
-        );
-        const analyze = makeFaviconDarknessAnalyzer(mock.images);
-
-        await expect(analyze(new Uint8Array([1, 2, 3]))).resolves.toBe(
-            expected,
-        );
-        expect(mock.transform).toHaveBeenCalledWith({
-            width: 10,
-            height: 10,
-            fit: 'squeeze',
-        });
-        expect(mock.output).toHaveBeenCalledWith({
-            format: 'image/png',
-            anim: false,
-        });
+    ])('classifies a $name PNG', async ({ color, expected }) => {
+        await expect(
+            inspectNormalizedFavicon(
+                await solidPng(color[0], color[1], color[2], color[3]),
+            ),
+        ).resolves.toEqual({ valid: true, isDark: expected });
     });
 
-    it('classifies pixels through the local Images binding', async () => {
-        const analyze = makeFaviconDarknessAnalyzer(env.IMAGES);
-
-        await expect(analyze(await solidPng(0, 0, 0, 255))).resolves.toBe(true);
-        await expect(analyze(await solidPng(255, 255, 255, 255))).resolves.toBe(
-            false,
-        );
-        await expect(analyze(await solidPng(0, 0, 0, 0))).resolves.toBeNull();
+    it('fails closed for bytes that are not a PNG', async () => {
+        await expect(
+            inspectNormalizedFavicon(new Uint8Array([1, 2, 3])),
+        ).resolves.toEqual({ valid: false, isDark: null });
     });
 
-    it('fails closed for invalid transform output', async () => {
-        const mock = binding(new Uint8Array([1, 2, 3]));
-        const analyze = makeFaviconDarknessAnalyzer(mock.images);
-
-        await expect(analyze(new Uint8Array([1]))).resolves.toBeNull();
-    });
-
-    it('fails closed when a transformed PNG checksum is corrupt', async () => {
+    it('fails closed when a PNG checksum is corrupt', async () => {
         const corrupted = (await solidPng(0, 0, 0, 255)).slice();
         corrupted[29] = (corrupted[29] ?? 0) ^ 0xff;
-        const mock = binding(corrupted);
-        const analyze = makeFaviconDarknessAnalyzer(mock.images);
 
-        await expect(analyze(new Uint8Array([1]))).resolves.toBeNull();
-    });
-
-    it('rejects oversized source bytes before transformation', async () => {
-        const mock = binding(await solidPng(0, 0, 0, 255));
-        const analyze = makeFaviconDarknessAnalyzer(mock.images);
-
-        await expect(
-            analyze(new Uint8Array(2 * 1024 * 1024 + 1)),
-        ).resolves.toBeNull();
-        expect(mock.input).not.toHaveBeenCalled();
+        await expect(inspectNormalizedFavicon(corrupted)).resolves.toEqual({
+            valid: false,
+            isDark: null,
+        });
     });
 });

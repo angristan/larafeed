@@ -2,10 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
     FAVICON_ASSET_CACHE_CONTROL,
-    type FaviconAssetRepository,
     faviconAssetPath,
     feedFaviconUrl,
-    makeFaviconAssetStore,
+    normalizeFavicon,
 } from './assets';
 
 const bytes = (values: ArrayLike<number>): ArrayBuffer =>
@@ -41,23 +40,6 @@ const makeImages = (outputBytes = normalizedPng) => {
         input,
         transform,
         output,
-    };
-};
-
-const makeRepository = () => {
-    const put = vi.fn(
-        async (..._args: Parameters<FaviconAssetRepository['put']>) =>
-            undefined,
-    );
-    const find = vi.fn(async () => null);
-    const deleteOrphans = vi.fn(async () => 0);
-    return {
-        repository: {
-            put,
-            find,
-            deleteOrphans,
-        } satisfies FaviconAssetRepository,
-        put,
     };
 };
 
@@ -98,19 +80,15 @@ describe('favicon assets', () => {
         );
     });
 
-    it('normalizes once and stores PNG bytes by their digest', async () => {
+    it('normalizes once to a PNG with its darkness', async () => {
         const images = makeImages();
-        const repository = makeRepository();
-        const store = makeFaviconAssetStore({
-            repository: repository.repository,
-            images: images.images,
-            now: () => 1234,
+
+        await expect(
+            normalizeFavicon(images.images, supportedSource),
+        ).resolves.toEqual({
+            asset: { bytes: normalizedPng, contentType: 'image/png' },
+            isDark: true,
         });
-
-        const asset = await store.persist(supportedSource);
-
-        expect(asset.hash).toMatch(/^[a-f0-9]{64}$/u);
-        expect(asset.isDark).toBe(true);
         expect(images.transform).toHaveBeenCalledWith({
             width: 32,
             height: 32,
@@ -120,30 +98,15 @@ describe('favicon assets', () => {
             format: 'image/png',
             anim: false,
         });
-        expect(repository.put).toHaveBeenCalledWith(
-            asset.hash,
-            { bytes: normalizedPng, contentType: 'image/png' },
-            1234,
-        );
     });
 
-    it('stores a validated 32x32 PNG without a redundant transform', async () => {
+    it('keeps a validated 32x32 PNG without a redundant transform', async () => {
         const images = makeImages();
-        const repository = makeRepository();
-        const store = makeFaviconAssetStore({
-            repository: repository.repository,
-            images: images.images,
-            now: () => 1234,
-        });
 
-        const asset = await store.persist(exactPng);
+        const { asset } = await normalizeFavicon(images.images, exactPng);
 
         expect(images.input).not.toHaveBeenCalled();
-        expect(repository.put).toHaveBeenCalledWith(
-            asset.hash,
-            { bytes: exactPng, contentType: 'image/png' },
-            1234,
-        );
+        expect(asset).toEqual({ bytes: exactPng, contentType: 'image/png' });
     });
 
     it('rejects a PNG with no visible pixel', async () => {
@@ -154,54 +117,40 @@ describe('favicon assets', () => {
             ),
             (character) => character.charCodeAt(0),
         );
-        const repository = makeRepository();
-        const exact = makeFaviconAssetStore({
-            repository: repository.repository,
-            images: makeImages().images,
-        });
-        await expect(exact.persist(transparentPng)).rejects.toMatchObject({
-            _tag: 'FaviconAssetCandidateError',
-            stage: 'output',
-        });
-
-        const transformed = makeFaviconAssetStore({
-            repository: repository.repository,
-            images: makeImages(transparentPng).images,
-        });
         await expect(
-            transformed.persist(supportedSource),
+            normalizeFavicon(makeImages().images, transparentPng),
         ).rejects.toMatchObject({
             _tag: 'FaviconAssetCandidateError',
             stage: 'output',
         });
-        expect(repository.put).not.toHaveBeenCalled();
+        await expect(
+            normalizeFavicon(
+                makeImages(transparentPng).images,
+                supportedSource,
+            ),
+        ).rejects.toMatchObject({
+            _tag: 'FaviconAssetCandidateError',
+            stage: 'output',
+        });
     });
 
-    it('sanitizes and stores SVGs without rasterizing them', async () => {
+    it('sanitizes SVGs without rasterizing them', async () => {
         const images = makeImages();
-        const repository = makeRepository();
         const source = new TextEncoder().encode(
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><metadata>remove me</metadata><path style="fill:#123" d="M0 0h32v32H0z"/></svg>',
         );
-        const store = makeFaviconAssetStore({
-            repository: repository.repository,
-            images: images.images,
-            now: () => 1234,
-        });
 
-        const asset = await store.persist(source);
+        const { asset, isDark } = await normalizeFavicon(images.images, source);
 
-        expect(asset.isDark).toBeNull();
+        expect(isDark).toBeNull();
         expect(images.input).not.toHaveBeenCalled();
-        const stored = repository.put.mock.calls[0]?.[1];
-        expect(stored?.contentType).toBe('image/svg+xml');
-        expect(new TextDecoder().decode(stored?.bytes)).toBe(
+        expect(asset.contentType).toBe('image/svg+xml');
+        expect(new TextDecoder().decode(asset.bytes)).toBe(
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path style="fill:#123" d="M0 0h32v32H0z"/></svg>',
         );
     });
 
     it('fails closed for invalid or oversized Images output', async () => {
-        const repository = makeRepository();
         const wrongMime = makeImages();
         wrongMime.output.mockResolvedValueOnce({
             response: () =>
@@ -210,10 +159,7 @@ describe('favicon assets', () => {
                 }),
         });
         await expect(
-            makeFaviconAssetStore({
-                repository: repository.repository,
-                images: wrongMime.images,
-            }).persist(supportedSource),
+            normalizeFavicon(wrongMime.images, supportedSource),
         ).rejects.toMatchObject({
             _tag: 'FaviconAssetCandidateError',
             stage: 'output',
@@ -221,14 +167,10 @@ describe('favicon assets', () => {
 
         const oversized = makeImages(new Uint8Array(64 * 1024 + 1));
         await expect(
-            makeFaviconAssetStore({
-                repository: repository.repository,
-                images: oversized.images,
-            }).persist(supportedSource),
+            normalizeFavicon(oversized.images, supportedSource),
         ).rejects.toMatchObject({
             _tag: 'FaviconAssetCandidateError',
             stage: 'output',
         });
-        expect(repository.put).not.toHaveBeenCalled();
     });
 });

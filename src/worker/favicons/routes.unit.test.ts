@@ -1,13 +1,16 @@
 import { ApiErrorResponse, FaviconRefreshResponse } from '@shared/http';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AuthConfig } from '../auth/config';
 import type { AuthRuntime } from '../auth/routes';
 import type { AuthenticatedSession, AuthService } from '../auth/service';
-import type { FaviconAssetRepository } from './assets';
-import { registerFaviconRoutes } from './routes';
+import { Auth } from '../http/route';
+import { type FaviconAsset, FaviconAssets } from './assets';
+import { FaviconOrchestrator } from './orchestration';
+import { FaviconRefreshLimiter, registerFaviconRoutes } from './routes';
+import { Favicons } from './service';
 
 const origin = 'https://larafeed-test.stanislas.cloud';
 const config = {
@@ -41,11 +44,13 @@ const session: AuthenticatedSession = {
     expiresAt: 2_000_000_000_000,
     csrfTokenHash: new Uint8Array(32),
 };
+type AssetFinder = (hash: string) => Promise<FaviconAsset | null>;
+
 const app = (
     rateSuccess = true,
     enabled = true,
     assets?: {
-        readonly repository: FaviconAssetRepository;
+        readonly find: AssetFinder;
         readonly cache: Pick<Cache, 'match' | 'put'>;
     },
 ) => {
@@ -57,29 +62,42 @@ const app = (
             authorizeMutation: () => Effect.void,
         } as unknown as AuthService,
     };
-    const scheduleOwned = vi.fn((_userId: number, feedId: number) =>
+    const findOwned = (_userId: number, feedId: number) =>
         Effect.succeed({
             feedId,
             faviconUrl: 'https://publisher.example/icon.png',
             faviconAssetHash: 'a'.repeat(64),
-        }),
+        });
+    const scheduleFeed = vi.fn((_feedId: number, _force?: boolean) =>
+        Effect.succeed(true),
     );
     registerFaviconRoutes(hono, {
         enabled: () => enabled,
-        runtimeFactory: () =>
-            Effect.succeed({
-                auth,
-                scheduleOwned,
-                rateLimit: () => Promise.resolve({ success: rateSuccess }),
-            }),
+        services: () =>
+            Layer.mergeAll(
+                Layer.succeed(Auth, auth),
+                Layer.succeed(Favicons, {
+                    findOwned,
+                } as unknown as Favicons['Service']),
+                Layer.succeed(FaviconOrchestrator, {
+                    scheduleFeed,
+                } as unknown as FaviconOrchestrator['Service']),
+                Layer.succeed(FaviconRefreshLimiter, {
+                    limit: () => Promise.resolve({ success: rateSuccess }),
+                }),
+            ),
         ...(assets === undefined
             ? {}
             : {
-                  assetRepository: assets.repository,
+                  assets: () =>
+                      Layer.succeed(FaviconAssets, {
+                          find: (hash: string) =>
+                              Effect.promise(() => assets.find(hash)),
+                      } as unknown as FaviconAssets['Service']),
                   cache: assets.cache,
               }),
     });
-    return { hono, scheduleOwned };
+    return { hono, scheduleFeed };
 };
 const decode = async <S extends Schema.ConstraintDecoder<unknown>>(
     response: Response,
@@ -117,22 +135,17 @@ describe('favicon routes', () => {
     it('serves durable assets through a public immutable edge cache', async () => {
         const hash = 'b'.repeat(64);
         const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
-        const find = vi.fn(async () => ({
+        const find = vi.fn<AssetFinder>(async () => ({
             bytes: png,
-            contentType: 'image/png' as const,
+            contentType: 'image/png',
         }));
         let cached: Response | undefined;
         const match = vi.fn(async () => cached?.clone());
         const put = vi.fn(async (_request: Request, response: Response) => {
             cached = response.clone();
         });
-        const repository = {
-            put: vi.fn(async () => undefined),
-            find,
-            deleteOrphans: vi.fn(async () => 0),
-        } satisfies FaviconAssetRepository;
         const current = app(true, true, {
-            repository,
+            find,
             cache: { match, put },
         });
 
@@ -167,16 +180,8 @@ describe('favicon routes', () => {
         const svg = new TextEncoder().encode(
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"/>',
         );
-        const repository = {
-            put: vi.fn(async () => undefined),
-            find: vi.fn(async () => ({
-                bytes: svg,
-                contentType: 'image/svg+xml' as const,
-            })),
-            deleteOrphans: vi.fn(async () => 0),
-        } satisfies FaviconAssetRepository;
         const current = app(true, true, {
-            repository,
+            find: async () => ({ bytes: svg, contentType: 'image/svg+xml' }),
             cache: {
                 match: vi.fn(async () => undefined),
                 put: vi.fn(async () => undefined),
@@ -206,7 +211,7 @@ describe('favicon routes', () => {
         const svg = new TextEncoder().encode(
             '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"/>',
         );
-        const find = vi.fn(async () => null);
+        const find = vi.fn<AssetFinder>(async () => null);
         // An entry cached before the policy changed.
         const stale = new Response(svg, {
             headers: {
@@ -221,11 +226,7 @@ describe('favicon routes', () => {
             },
         });
         const current = app(true, true, {
-            repository: {
-                put: vi.fn(async () => undefined),
-                find,
-                deleteOrphans: vi.fn(async () => 0),
-            },
+            find,
             cache: {
                 match: vi.fn(async () => stale.clone()),
                 put: vi.fn(async () => undefined),
@@ -282,6 +283,6 @@ describe('favicon routes', () => {
                 },
             },
         );
-        expect(disabled.scheduleOwned).not.toHaveBeenCalled();
+        expect(disabled.scheduleFeed).not.toHaveBeenCalled();
     });
 });

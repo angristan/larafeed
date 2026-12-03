@@ -30,14 +30,6 @@ export interface FaviconJobClaim {
     readonly leaseExpiresAt: number;
 }
 
-export type ClaimFaviconJobResult =
-    | { readonly type: 'claimed'; readonly claim: FaviconJobClaim }
-    | { readonly type: 'completed'; readonly state: 'succeeded' | 'canceled' }
-    | { readonly type: 'dead'; readonly state: 'dead_lettered' }
-    | { readonly type: 'busy'; readonly retryAt: number }
-    | { readonly type: 'unavailable'; readonly retryAt: number }
-    | { readonly type: 'missing' };
-
 export interface LeasedFaviconOutboxMessage {
     readonly id: number;
     readonly jobId: number;
@@ -45,19 +37,4 @@ export interface LeasedFaviconOutboxMessage {
     readonly attemptCount: number;
     readonly leaseOwner: string;
     readonly leaseExpiresAt: number;
-}
-
-export interface FaviconDispatchResult {
-    readonly leased: number;
-    readonly sent: number;
-    readonly released: number;
-    readonly ambiguous: number;
-}
-
-export interface FaviconCronResult {
-    readonly recoveredJobs: number;
-    readonly redrivenJobs: number;
-    readonly deadLetteredJobs: number;
-    readonly reservedJobs: number;
-    readonly dispatched: FaviconDispatchResult;
 }
