@@ -14,8 +14,6 @@ const svg =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M0 0h32v32H0z"/></svg>';
 
 let pages: Record<string, () => Response> = {};
-// One spy for the whole file: the favicon service keeps the fetch it was
-// built with, and the service is cached per env across tests.
 const fetchSpy = vi
     .spyOn(globalThis, 'fetch')
     .mockImplementation(async (input) => {

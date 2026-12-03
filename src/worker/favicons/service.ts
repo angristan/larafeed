@@ -83,7 +83,9 @@ const make = (options: {
     Effect.gen(function* () {
         const { db, query } = yield* Database;
         const assets = yield* FaviconAssets;
-        const fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+        // Looked up per call: the service outlives a request, cached per env.
+        const fetch: typeof globalThis.fetch =
+            options.fetch ?? ((input, init) => globalThis.fetch(input, init));
         const subscribed = exists(
             db.select({ one: sql`1` }).from(fs).where(eq(fs.feedId, f.id)),
         );
