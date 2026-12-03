@@ -13,6 +13,27 @@ const make = (d1: D1Database) => {
             catch: (cause) => new StorageError({ cause }),
         });
 
+    const executePrepared = (
+        queries: readonly Prepared<unknown>[],
+        values: Record<string, unknown>,
+    ) =>
+        attempt(() =>
+            d1.batch(
+                queries.map((prepared) => {
+                    const { sql, params } = prepared.getQuery();
+                    return d1
+                        .prepare(sql)
+                        .bind(...fillPlaceholders(params, values));
+                }),
+            ),
+        ).pipe(
+            Effect.map((results) =>
+                results.map((result, index) =>
+                    queries[index]?.mapResult(result, true),
+                ),
+            ),
+        );
+
     return {
         db,
         /** Runs one query builder. */
@@ -43,6 +64,30 @@ const make = (d1: D1Database) => {
             ).pipe(Effect.map((results) => results.at(-1) as A));
         },
         /**
+         * Runs prepared queries in one D1 batch, each bound to `values`,
+         * and returns their results.
+         */
+        executeBatch: <const T extends readonly Prepared<unknown>[]>(
+            queries: T,
+            values: Record<string, unknown>,
+        ) =>
+            executePrepared(queries, values) as Effect.Effect<
+                { -readonly [K in keyof T]: ResultOf<T[K]> },
+                StorageError
+            >,
+        /**
+         * Runs `statements`, then `last`, in one D1 batch, each bound to
+         * `values`, and returns the result of `last`.
+         */
+        executeBatchThen: <A>(
+            statements: readonly Prepared<unknown>[],
+            last: Prepared<A>,
+            values: Record<string, unknown>,
+        ) =>
+            executePrepared([...statements, last], values).pipe(
+                Effect.map((results) => results.at(-1) as A),
+            ),
+        /**
          * Runs statements in one D1 batch and returns D1's own results, for
          * a batch that needs only `meta.changes` and plain rows.
          */
@@ -63,6 +108,32 @@ const make = (d1: D1Database) => {
     };
 };
 
+/** A query built with Drizzle's `.prepare()`. */
+export interface Prepared<A> {
+    getQuery(): Statement;
+    mapResult(response: unknown, isFromBatch?: boolean): unknown;
+    execute(values?: Record<string, unknown>): Promise<A>;
+}
+type ResultOf<Q> = Q extends Prepared<infer A> ? A : never;
+
+/**
+ * Prepares a query once per shape and returns it on later calls. Building
+ * a Drizzle query and its SQL costs about 200 microseconds, about what D1
+ * takes to run a page of entries, so a hot query is prepared once per
+ * shape, with `sql.placeholder` for each value, and bound on each call.
+ */
+export const preparedByShape = <A>() => {
+    const prepared = new Map<string, A>();
+    return (shape: string, prepare: () => A): A => {
+        let query = prepared.get(shape);
+        if (query === undefined) {
+            query = prepare();
+            prepared.set(shape, query);
+        }
+        return query;
+    };
+};
+
 export interface Statement {
     readonly sql: string;
     readonly params: unknown[];
@@ -70,8 +141,8 @@ export interface Statement {
 
 /**
  * Builds a query's SQL once and binds it per call, for a batch that repeats
- * one statement per row: building a Drizzle query costs tens of
- * microseconds. `query` marks each varying value with `sql.placeholder`.
+ * one statement per row: building a Drizzle query and its SQL costs about
+ * 200 microseconds. `query` marks each varying value with `sql.placeholder`.
  */
 export const statement = (query: { toSQL(): Statement }) => {
     const { sql, params } = query.toSQL();
@@ -83,6 +154,11 @@ export const statement = (query: { toSQL(): Statement }) => {
 
 export type Db = ReturnType<typeof make>['db'];
 
+const idsIn = (column: Column, many: boolean, ids: unknown) =>
+    many
+        ? sql`${column} IN (SELECT value FROM json_each(${ids}))`
+        : sql`${column} = ${ids}`;
+
 /**
  * `column IN (...ids)` with the IDs bound as one JSON array: D1 allows at
  * most 100 bound parameters per statement. One ID becomes `column = ?`,
@@ -90,9 +166,16 @@ export type Db = ReturnType<typeof make>['db'];
  * it start from another table.
  */
 export const inIds = (column: Column, ids: readonly number[]): SQL =>
-    ids.length === 1
-        ? sql`${column} = ${ids[0]}`
-        : sql`${column} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`;
+    idsIn(column, ids.length !== 1, idsValue(ids));
+
+/**
+ * `inIds` for a prepared query: `many` picks the form, and the `ids`
+ * placeholder takes `idsValue(ids)`.
+ */
+export const inIdsPlaceholder = (column: Column, many: boolean): SQL =>
+    idsIn(column, many, sql.placeholder('ids'));
+export const idsValue = (ids: readonly number[]) =>
+    ids.length === 1 ? ids[0] : JSON.stringify(ids);
 
 /** A bound value as a select field, for `insertRow`. */
 export const value = <T>(bound: T) => sql<T>`${bound}`;

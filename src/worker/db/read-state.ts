@@ -18,12 +18,13 @@ import {
     lte,
     max,
     or,
+    type Placeholder,
     type SQL,
     sql,
 } from 'drizzle-orm';
 import { alias, type SQLiteColumn } from 'drizzle-orm/sqlite-core';
 
-import { type Db, inIds, insertRow, NULL, value } from './database';
+import { type Db, insertRow, NULL, value } from './database';
 import { entries, entryInteractions, feedSubscriptions, feeds } from './schema';
 
 const e = entries;
@@ -160,20 +161,21 @@ const rowWatermark = (db: Db) =>
         .where(and(eq(fs.userId, ei.userId), eq(fs.feedId, ei.feedId)));
 
 /**
- * The statements that mark the user's visible entries among `entryIds` as
- * read or unread. An override is stored only where the watermark alone
- * says otherwise; rows left with no state are deleted.
+ * The statements that mark the user's visible entries picked by `entries`
+ * (a condition on an entry ID column) as read or unread. An override is
+ * stored only where the watermark alone says otherwise; rows left with no
+ * state are deleted. `userId` and `now` may be placeholders.
  */
 export const setReadStatements = (
     db: Db,
     input: {
-        readonly userId: number;
-        readonly entryIds: readonly number[];
+        readonly userId: number | Placeholder;
+        readonly entries: (entryId: SQLiteColumn) => SQL;
         readonly read: boolean;
-        readonly now: number;
+        readonly now: number | Placeholder;
     },
 ) => {
-    const { userId, entryIds, now } = input;
+    const { userId, entries: picked, now } = input;
     const desired = input.read ? 1 : 0;
     const rowNaturalRead = sql`(${db
         .select({ read: naturalRead(ei.entryId) })
@@ -183,7 +185,7 @@ export const setReadStatements = (
     const expected = sql`CASE WHEN ${isNatural} THEN NULL ELSE ${desired} END`;
     const rows = and(
         eq(ei.userId, userId),
-        inIds(ei.entryId, entryIds),
+        picked(ei.entryId),
         isNull(ei.filteredAt),
     );
     return [
@@ -203,7 +205,7 @@ export const setReadStatements = (
             .set({
                 readOverride: expected,
                 readChangedAt: sql`CASE WHEN ${isNatural} THEN NULL ELSE ${now} END`,
-                updatedAt: now,
+                updatedAt: value(now),
             })
             .where(and(rows, sql`${ei.readOverride} IS NOT (${expected})`)),
         db
@@ -235,7 +237,7 @@ export const setReadStatements = (
                     )
                     .where(
                         and(
-                            inIds(e.id, entryIds),
+                            picked(e.id),
                             isNull(ei.filteredAt),
                             sql`${naturalRead()} <> ${desired}`,
                         ),
