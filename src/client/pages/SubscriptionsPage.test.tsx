@@ -5,9 +5,9 @@ import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 
 import type { ManagedSubscription } from '../api/subscriptions';
+import { buildAddFeedBookmarklet } from '../bookmarklet';
 import { subscriptionManagementKeys } from '../queries/subscriptions';
 import {
-    buildAddFeedBookmarklet,
     compareSubscriptions,
     getSubscriptionStatus,
     MoveFeedSection,

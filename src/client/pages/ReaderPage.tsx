@@ -28,14 +28,14 @@ import {
     type ReaderEntryPage,
 } from '../api/reader';
 import { ApplicationHeader } from '../components/ApplicationHeader';
-import classes from '../components/reader/Reader.module.css';
-import { ReaderEntryDetail } from '../components/reader/ReaderEntryDetail';
-import { ReaderEntryList } from '../components/reader/ReaderEntryList';
 import {
     notifyActionError,
     notifyDone,
-    ReaderSidebar,
-} from '../components/reader/ReaderSidebar';
+} from '../components/reader/actionNotifications';
+import classes from '../components/reader/Reader.module.css';
+import { ReaderEntryDetail } from '../components/reader/ReaderEntryDetail';
+import { ReaderEntryList } from '../components/reader/ReaderEntryList';
+import { ReaderSidebar } from '../components/reader/ReaderSidebar';
 import { useDocumentTitle } from '../documentTitle';
 import { latestIngestion } from '../entryIngestion';
 import { shouldPrefetchEntryDetails } from '../networkHints';

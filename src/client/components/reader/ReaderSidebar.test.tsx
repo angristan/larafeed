@@ -1,18 +1,17 @@
 import { AppShell, MantineProvider } from '@mantine/core';
+import { notifications } from '@mantine/notifications';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { SubscriptionManagement } from '../../api/subscriptions';
 import { subscriptionManagementKeys } from '../../queries/subscriptions';
 
-import {
-    FeedCategoryFields,
-    FilterRuleSection,
-    feedMarkedReadNotification,
-    ReaderSidebar,
-} from './ReaderSidebar';
+import { FeedCategoryFields } from './AddFeedModal';
+import { FilterRuleSection } from './FeedEditForm';
+import { runMenuAction } from './menuActions';
+import { ReaderSidebar } from './ReaderSidebar';
 
 type SidebarProps = Parameters<typeof ReaderSidebar>[0];
 
@@ -313,12 +312,25 @@ describe('ReaderSidebar', () => {
         expect(markup).not.toContain('aria-label="Manage Feed 300"');
     });
 
-    it('builds success feedback for feed read-through', () => {
-        expect(feedMarkedReadNotification('Cloudflare Blog')).toEqual({
+    it('builds success feedback for feed read-through', async () => {
+        const show = vi
+            .spyOn(notifications, 'show')
+            .mockImplementation(() => '');
+        await runMenuAction(
+            new QueryClient(),
+            { mutationFn: async () => undefined },
+            undefined,
+            {
+                success: 'Marked Cloudflare Blog as read',
+                failure: 'Could not mark the feed as read',
+            },
+        );
+        expect(show).toHaveBeenCalledWith({
             message: 'Marked Cloudflare Blog as read',
             color: 'green',
             withBorder: true,
         });
+        show.mockRestore();
     });
 
     it('renders the legacy filter rule editor controls', () => {

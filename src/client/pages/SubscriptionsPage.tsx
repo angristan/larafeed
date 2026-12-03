@@ -53,13 +53,13 @@ import {
     ApplicationSummary,
     ApplicationWorkSurface,
 } from '../components/ApplicationPage';
-import { FeedCandidateSelector } from '../components/reader/FeedCandidateSelector';
-import { FeedFavicon } from '../components/reader/FeedFavicon';
 import {
     feedRefreshQueuedMessage,
     notifyActionError,
     notifyDone,
-} from '../components/reader/ReaderSidebar';
+} from '../components/reader/actionNotifications';
+import { FeedCandidateSelector } from '../components/reader/FeedCandidateSelector';
+import { FeedFavicon } from '../components/reader/FeedFavicon';
 import {
     dismissMovedFeedMutationOptions,
     moveSubscriptionMutationOptions,
@@ -67,8 +67,6 @@ import {
     subscriptionManagementQueryOptions,
 } from '../queries/subscriptions';
 import classes from './SubscriptionsPage.module.css';
-
-export { buildAddFeedBookmarklet } from '../bookmarklet';
 
 type SubscriptionStatus = 'healthy' | 'failing' | 'never' | 'gone';
 type SortField = 'status' | 'name' | 'entries' | 'lastSuccess' | 'lastFailure';

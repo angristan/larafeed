@@ -55,9 +55,9 @@ import {
 import { useArticleTextSettings } from '../../readerPreferences';
 import { ArticleTextControl } from './ArticleTextControl';
 import { externalizeArticleLinks, prepareArticleHtml } from './articleHtml';
+import { FeedActions } from './FeedActions';
 import { FeedFavicon } from './FeedFavicon';
 import classes from './Reader.module.css';
-import { FeedActions } from './ReaderSidebar';
 import { estimateReadingTime, readingTimeLabel } from './readingTime';
 
 interface ReaderEntryDetailProps {
