@@ -1,27 +1,16 @@
 import { Alert, Button, Stack, Text } from '@mantine/core';
 import { IconFingerprint, IconInfoCircle } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Effect } from 'effect';
 import { type ReactElement, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 
-import {
-    AuthClientError,
-    type AuthenticatedSession,
-    getAuthenticationOptions,
-    verifyAuthentication,
-} from '../api/auth';
-import {
-    AUTH_TURNSTILE_ACTIONS,
-    PasskeyCeremonyError,
-    requestAuthentication,
-    supportsPasskeys,
-} from '../auth/ceremony';
+import { AuthClientError, type AuthenticatedSession } from '../api/auth';
+import { PasskeyCeremonyError, supportsPasskeys } from '../auth/ceremony';
+import { signInWithPasskey } from '../auth/passkeyFlows';
 import { authorizationReturnTarget } from '../auth/returnTo';
 import { AuthCard } from '../components/AuthCard';
 import { DevLoginForm } from '../components/DevLoginForm';
 import {
-    executeTurnstile,
     Turnstile,
     TurnstileError,
     type TurnstileHandle,
@@ -97,28 +86,7 @@ export function LoginPage(): ReactElement {
                 );
             }
 
-            const optionsToken = await executeTurnstile(
-                turnstileRef.current,
-                siteKey,
-                AUTH_TURNSTILE_ACTIONS.authenticationOptions,
-            );
-            const ceremony = await Effect.runPromise(
-                getAuthenticationOptions({ turnstileToken: optionsToken }),
-            );
-            const response = await requestAuthentication(ceremony.options);
-            const verifyToken = await executeTurnstile(
-                turnstileRef.current,
-                siteKey,
-                AUTH_TURNSTILE_ACTIONS.authenticationVerify,
-            );
-
-            return Effect.runPromise(
-                verifyAuthentication({
-                    challengeId: ceremony.challengeId,
-                    turnstileToken: verifyToken,
-                    response,
-                }),
-            );
+            return signInWithPasskey(turnstileRef.current, siteKey);
         },
         onSuccess: completeSignIn,
     });

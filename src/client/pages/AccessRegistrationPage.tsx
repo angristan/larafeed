@@ -2,28 +2,21 @@ import { Alert, Button, Stack, Text, TextInput } from '@mantine/core';
 import type { AccessLinkPurpose } from '@shared/schemas/auth';
 import { IconFingerprint, IconInfoCircle } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Effect } from 'effect';
 import { type FormEvent, type ReactElement, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 
-import {
-    AuthClientError,
-    getAccessRegistrationOptions,
-    verifyAccessRegistration,
-} from '../api/auth';
+import { AuthClientError } from '../api/auth';
 import {
     clearCapturedAccessToken,
     getCapturedAccessToken,
 } from '../auth/accessToken';
+import { PasskeyCeremonyError, supportsPasskeys } from '../auth/ceremony';
 import {
-    AUTH_TURNSTILE_ACTIONS,
-    PasskeyCeremonyError,
-    requestRegistration,
-    supportsPasskeys,
-} from '../auth/ceremony';
+    RegistrationPurposeError,
+    registerWithAccessLink,
+} from '../auth/passkeyFlows';
 import { AuthCard } from '../components/AuthCard';
 import {
-    executeTurnstile,
     Turnstile,
     TurnstileError,
     type TurnstileHandle,
@@ -33,13 +26,6 @@ import { authConfigQueryOptions, authKeys } from '../queries/auth';
 
 interface AccessRegistrationPageProps {
     readonly purpose: AccessLinkPurpose;
-}
-
-class RegistrationPurposeError extends Error {
-    constructor() {
-        super('This access link does not match this page.');
-        this.name = 'RegistrationPurposeError';
-    }
 }
 
 function errorPresentation(error: Error): {
@@ -123,38 +109,11 @@ export function AccessRegistrationPage({
                 );
             }
 
-            const optionsToken = await executeTurnstile(
-                turnstileRef.current,
-                siteKey,
-                AUTH_TURNSTILE_ACTIONS.registrationOptions,
-            );
-            const ceremony = await Effect.runPromise(
-                getAccessRegistrationOptions({
-                    accessToken,
-                    turnstileToken: optionsToken,
-                }),
-            );
-
-            if (ceremony.purpose !== purpose) {
-                throw new RegistrationPurposeError();
-            }
-
-            const response = await requestRegistration(ceremony.options);
-            const verifyToken = await executeTurnstile(
-                turnstileRef.current,
-                siteKey,
-                AUTH_TURNSTILE_ACTIONS.registrationVerify,
-            );
-
-            return Effect.runPromise(
-                verifyAccessRegistration({
-                    accessToken,
-                    challengeId: ceremony.challengeId,
-                    name: passkeyName,
-                    turnstileToken: verifyToken,
-                    response,
-                }),
-            );
+            return registerWithAccessLink(turnstileRef.current, siteKey, {
+                accessToken,
+                purpose,
+                name: passkeyName,
+            });
         },
         onSuccess: (session) => {
             clearCapturedAccessToken();

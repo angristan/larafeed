@@ -2,6 +2,10 @@ const relativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, {
     numeric: 'auto',
 });
 
+const dateFormatter = new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+});
+
 const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
     dateStyle: 'medium',
     timeStyle: 'short',
@@ -35,4 +39,9 @@ export function formatRelativeTime(timestamp: number): string {
 /** Medium date and short time, in the user's locale. */
 export function formatDateTime(timestamp: number | Date): string {
     return dateTimeFormatter.format(timestamp);
+}
+
+/** Medium date, in the user's locale. */
+export function formatDate(timestamp: number | Date): string {
+    return dateFormatter.format(timestamp);
 }

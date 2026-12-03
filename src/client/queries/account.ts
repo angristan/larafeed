@@ -77,28 +77,44 @@ export const updateAccountMutationOptions = (queryClient: QueryClient) =>
             ]);
         },
     });
-export const wipeAccountMutationOptions = (queryClient: QueryClient) =>
+// Signing in again rotates the session, so the CSRF token is read only after
+// the passkey check.
+function requireRefreshedCsrf(): string {
+    const value = readCsrfToken();
+    if (value === undefined)
+        throw new Error('The refreshed session security token is missing.');
+    return value;
+}
+/** `confirmWithPasskey` runs a fresh passkey check before the wipe. */
+export const wipeAccountMutationOptions = (
+    queryClient: QueryClient,
+    confirmWithPasskey: () => Promise<void>,
+) =>
     mutationOptions({
         mutationKey: [...accountKeys.profile(), 'wipe'],
         retry: false,
-        mutationFn: (input: { readonly confirmation: string }) =>
-            Effect.runPromise(
-                wipeAccount({ ...input, csrfToken: requireAccountCsrf() }),
-            ),
-        onSuccess: async () => {
-            await queryClient.invalidateQueries({
-                queryKey: protectedQueryKeys.all,
-            });
+        mutationFn: async (input: { readonly confirmation: string }) => {
+            await confirmWithPasskey();
+            return Effect.runPromise(
+                wipeAccount({ ...input, csrfToken: requireRefreshedCsrf() }),
+            );
         },
+        onSuccess: async () =>
+            queryClient.invalidateQueries({ queryKey: protectedQueryKeys.all }),
     });
-export const deleteAccountMutationOptions = () =>
+/** `confirmWithPasskey` runs a fresh passkey check before the deletion. */
+export const deleteAccountMutationOptions = (
+    confirmWithPasskey: () => Promise<void>,
+) =>
     mutationOptions({
         mutationKey: [...accountKeys.profile(), 'delete'],
         retry: false,
-        mutationFn: (input: { readonly confirmation: string }) =>
-            Effect.runPromise(
-                deleteAccount({ ...input, csrfToken: requireAccountCsrf() }),
-            ),
+        mutationFn: async (input: { readonly confirmation: string }) => {
+            await confirmWithPasskey();
+            return Effect.runPromise(
+                deleteAccount({ ...input, csrfToken: requireRefreshedCsrf() }),
+            );
+        },
     });
 export const setUserDisabledMutationOptions = (queryClient: QueryClient) =>
     mutationOptions({
