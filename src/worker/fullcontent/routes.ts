@@ -23,7 +23,7 @@ export interface FullContentRouteDependencies {
     readonly services?: (env: Env) => Layer.Layer<FullContent | Auth, unknown>;
 }
 
-export const fullContentServices = (env: Env) =>
+const fullContentServices = (env: Env) =>
     Layer.unwrap(
         fullContentOptions(env, {
             proxyImages: env.IMAGES_ENABLED === 'true',

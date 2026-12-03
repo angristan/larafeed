@@ -43,7 +43,7 @@ export interface ReaderRouteDependencies {
     readonly services?: (env: Env) => Layer.Layer<Reader | Auth, unknown>;
 }
 
-export const readerServices = (env: Env) =>
+const readerServices = (env: Env) =>
     Reader.layer({ proxyImages: env.IMAGES_ENABLED === 'true' }).pipe(
         Layer.provideMerge(requestLayer(env)),
     );

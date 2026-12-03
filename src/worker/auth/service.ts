@@ -892,7 +892,7 @@ export interface AuthRuntime {
 }
 
 /** Builds auth for `env`. It needs the Database. */
-export const makeAuthRuntime = (env: Env) =>
+const makeAuthRuntime = (env: Env) =>
     Effect.gen(function* () {
         const config = yield* parseAuthConfig(env);
         const turnstile =

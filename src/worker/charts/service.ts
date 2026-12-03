@@ -31,7 +31,7 @@ import {
 
 const DAY_MS = 24 * 60 * 60_000;
 
-export interface ChartQuery {
+interface ChartQuery {
     readonly userId: number;
     readonly startAt: number;
     readonly endAt: number;

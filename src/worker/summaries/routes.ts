@@ -17,7 +17,7 @@ export interface SummaryRouteDependencies {
     readonly services?: (env: Env) => Layer.Layer<Summaries | Auth, unknown>;
 }
 
-export const summaryServices = (env: Env) =>
+const summaryServices = (env: Env) =>
     Layer.unwrap(summaryOptions(env).pipe(Effect.map(Summaries.layer))).pipe(
         Layer.provideMerge(requestLayer(env)),
     );

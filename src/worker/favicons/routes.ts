@@ -36,7 +36,7 @@ class FaviconSchedulingError extends Schema.TaggedError<FaviconSchedulingError>(
     {},
 ) {}
 
-export const faviconServices = (env: Env) =>
+const faviconServices = (env: Env) =>
     faviconLayer(env).pipe(
         Layer.merge(
             Layer.succeed(FaviconRefreshLimiter, env.AUTH_RATE_LIMITER),

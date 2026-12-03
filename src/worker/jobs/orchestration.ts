@@ -48,7 +48,7 @@ export interface JobOrchestratorOptions {
     readonly maxAttempts?: number;
 }
 
-export interface CronOptions {
+interface CronOptions {
     readonly reserve?: boolean;
     readonly dispatch?: boolean;
     readonly dueLimit?: number;

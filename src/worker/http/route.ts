@@ -212,7 +212,7 @@ export const jsonResponse = (
     );
 
 /** A 204 response, with `headers` such as Set-Cookie. */
-export const noContentResponse = (headers?: Headers) => {
+const noContentResponse = (headers?: Headers) => {
     const response = new Response(null, {
         status: 204,
         headers: { 'cache-control': 'no-store' },

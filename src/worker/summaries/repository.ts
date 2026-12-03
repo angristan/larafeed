@@ -43,7 +43,7 @@ export interface SummaryCacheKey {
     readonly promptVersion: string;
 }
 
-export interface SummaryLease extends SummaryCacheKey {
+interface SummaryLease extends SummaryCacheKey {
     readonly userId: number;
     readonly entryId: number;
     readonly contentHash: Uint8Array;

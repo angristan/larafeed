@@ -90,7 +90,7 @@ export const subscriptionOptions = (env: Env): SubscriptionOptions => {
     };
 };
 
-export const subscriptionServices = (env: Env) =>
+const subscriptionServices = (env: Env) =>
     Subscriptions.layer(subscriptionOptions(env)).pipe(
         Layer.provideMerge(requestLayer(env)),
     );

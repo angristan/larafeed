@@ -22,7 +22,7 @@ export interface AccountRouteDependencies {
     readonly services?: (env: Env) => Layer.Layer<Account | Auth, unknown>;
 }
 
-export const accountServices = (env: Env) =>
+const accountServices = (env: Env) =>
     Account.layer.pipe(Layer.provideMerge(requestLayer(env)));
 
 const validationMessages = {

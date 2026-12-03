@@ -23,7 +23,7 @@ export interface RefreshRouteDependencies {
     ) => Layer.Layer<ManualRefresh | Auth, unknown>;
 }
 
-export const refreshRouteServices = (env: Env) =>
+const refreshRouteServices = (env: Env) =>
     ManualRefresh.layer(env.AUTH_RATE_LIMITER).pipe(
         Layer.provideMerge(refreshLayer(env)),
         Layer.provideMerge(requestLayer(env)),

@@ -22,7 +22,7 @@ export interface ChartRouteDependencies {
     readonly services?: (env: Env) => Layer.Layer<Charts | Auth, unknown>;
 }
 
-export const chartServices = (env: Env) =>
+const chartServices = (env: Env) =>
     Charts.layer.pipe(Layer.provideMerge(requestLayer(env)));
 
 export interface ParsedChartQuery {

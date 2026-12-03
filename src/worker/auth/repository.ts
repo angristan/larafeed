@@ -271,7 +271,7 @@ export interface NewPasskey {
 }
 
 /** How a registration proves it owns its access link. */
-export type LinkOwner =
+type LinkOwner =
     | { readonly accessTokenHash: Uint8Array }
     | { readonly authenticatedUserId: number };
 

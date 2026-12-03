@@ -23,7 +23,7 @@ export interface OpmlRouteDependencies {
     ) => Layer.Layer<Opml | OpmlRepository | Auth, unknown>;
 }
 
-export const opmlServices = (env: Env) =>
+const opmlServices = (env: Env) =>
     Opml.layer(opmlOptions(env)).pipe(
         Layer.provideMerge(OpmlRepository.layer),
         Layer.provideMerge(requestLayer(env)),

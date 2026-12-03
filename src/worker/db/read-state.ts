@@ -39,7 +39,7 @@ interface Interaction {
 }
 
 /** 1 when the watermark alone makes the entry read, else 0. */
-export const naturalRead = (
+const naturalRead = (
     entryId: SQLiteColumn = e.id,
     subscription: Subscription = fs,
 ) => sql<number>`CASE

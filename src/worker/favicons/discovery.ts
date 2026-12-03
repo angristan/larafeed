@@ -580,7 +580,7 @@ const fetchCandidate = (
                 : new FeedImageUnavailable(),
     });
 
-export interface StoredFavicon {
+interface StoredFavicon {
     readonly hash: string;
     readonly isDark: boolean | null;
 }
