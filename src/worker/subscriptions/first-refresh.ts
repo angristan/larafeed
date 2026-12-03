@@ -47,6 +47,19 @@ export const isFirstRefresh = (
             ),
     );
 
+/**
+ * True when each entry write changed rows on the feed's first refresh and
+ * none otherwise. D1 counts rows changed by triggers too: an entry insert
+ * also advances the ID sequence and the feed's entry count.
+ */
+export const firstRefreshEntriesApplied = (
+    results: readonly D1Result[],
+    firstRefresh: boolean,
+) =>
+    results.every(({ meta: { changes } }) =>
+        firstRefresh ? changes >= 1 && changes <= 3 : changes === 0,
+    );
+
 /** The columns of a new feed, for an INSERT ... SELECT from feedIdSequence. */
 export const newFeedRow = (input: {
     readonly name: string;

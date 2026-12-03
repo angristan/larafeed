@@ -34,6 +34,7 @@ import {
 import { InvariantError } from '../errors';
 import type { ProcessedRefreshEntry } from '../jobs';
 import {
+    firstRefreshEntriesApplied,
     isFirstRefresh,
     makeFirstRefreshEntries,
     newFeedRow,
@@ -1231,13 +1232,7 @@ const make = Effect.gen(function* () {
             });
         }
         if (
-            // D1 counts rows changed by triggers too: an inserted entry
-            // also advances the ID sequence and the feed's entry count.
-            entryResults.some((result) =>
-                bootstrapped
-                    ? changes(result) < 1 || changes(result) > 3
-                    : changes(result) !== 0,
-            ) ||
+            !firstRefreshEntriesApplied(entryResults, bootstrapped) ||
             [feedUpdate, historyUpdate, chart].some(
                 (result) => changes(result) !== (bootstrapped ? 1 : 0),
             )

@@ -44,6 +44,7 @@ import type { ProcessedRefreshEntry } from '../jobs';
 import { SubscriptionConflict } from './errors';
 import { parseStoredFilterRules, serializeFilterRules } from './filter';
 import {
+    firstRefreshEntriesApplied,
     isFirstRefresh,
     makeFirstRefreshEntries,
     newFeedRow,
@@ -269,7 +270,7 @@ const make = Effect.gen(function* () {
             input,
         );
 
-        const [, created, subscribed, , , , selected] = yield* runBatch([
+        const results = yield* runBatch([
             db
                 .insert(f)
                 .select(
@@ -390,11 +391,23 @@ const make = Effect.gen(function* () {
                 ),
             ...newEntries,
         ]);
+        const [, created, subscribed, , , , selected] = results;
+        const createdFeed = created?.results.length === 1;
+        if (
+            !firstRefreshEntriesApplied(
+                results.slice(results.length - newEntries.length),
+                createdFeed,
+            )
+        ) {
+            return yield* new InvariantError({
+                operation: 'subscriptions.subscribe',
+            });
+        }
         const feed = selected?.results[0];
         if (feed === undefined) return yield* new NotFound();
         return {
             feedId: Number(feed.id),
-            createdFeed: created?.results.length === 1,
+            createdFeed,
             createdSubscription: subscribed?.results.length === 1,
         };
     });

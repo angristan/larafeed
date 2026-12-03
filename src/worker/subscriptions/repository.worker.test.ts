@@ -1,7 +1,7 @@
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { NotFound } from '../errors';
+import { InvariantError, NotFound } from '../errors';
 import type { ProcessedRefreshEntry } from '../jobs';
 import { d1 } from '../test/d1';
 import { atTime, buildService } from '../test/services';
@@ -632,6 +632,52 @@ describe('subscription management D1 repository', () => {
                 }),
             ),
         ).resolves.toEqual(workBefore);
+    });
+
+    it('fails when a first-refresh entry insert changes nothing', async () => {
+        const userId = 816_002;
+        const categoryId = 816_102;
+        await insertUser(userId);
+        await Effect.runPromise(
+            atTime(now)(
+                repository.createCategory(categoryId, userId, 'Duplicates'),
+            ),
+        );
+        const entry: ProcessedRefreshEntry = {
+            deduplicationKey: bytes(94),
+            sourceId: 'duplicate-entry',
+            title: 'Duplicate entry',
+            url: null,
+            author: null,
+            publishedAt: now,
+            sourceUpdatedAt: null,
+            updateMask: {
+                title: true,
+                url: true,
+                author: true,
+                publishedAt: true,
+                sourceUpdatedAt: true,
+                content: true,
+            },
+            content: { type: 'empty' },
+            filteredUserIds: [],
+        };
+        // The second insert hits UNIQUE(feed_id, deduplication_key) and is
+        // skipped by ON CONFLICT DO NOTHING.
+        const input = discoveredInput({
+            feedUrl: 'https://duplicate-entries.example.test/feed.xml',
+            name: 'Duplicate entries',
+            siteUrl: null,
+            faviconUrl: null,
+            entries: [entry, { ...entry, title: 'Same key' }],
+            categoryId,
+            userId,
+            now,
+        });
+
+        await expect(
+            Effect.runPromise(repository.subscribeDiscovered(input)),
+        ).rejects.toBeInstanceOf(InvariantError);
     });
 
     it('counts entries per subscription with read state and filters', async () => {
