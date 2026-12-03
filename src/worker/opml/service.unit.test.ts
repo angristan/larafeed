@@ -28,6 +28,7 @@ const repositoryStub = (overrides: Partial<Repository>): Repository =>
         recordFailure: unused,
         giveUpItem: unused,
         failUnstartedImports: unused,
+        stalledImports: unused,
         ...overrides,
     }) as Repository;
 
@@ -45,6 +46,7 @@ const withOpml = <A, E>(
             Effect.provide(
                 Opml.layer({
                     startWorkflow: async () => undefined,
+                    workflowStatus: async () => 'running',
                     discoverFeed: () => Effect.die('unexpected discovery'),
                     rateLimiter: {
                         limit: async () => ({ success: true }),
@@ -64,7 +66,6 @@ const started = (item: {
     readonly feedUrl: string;
     readonly siteUrl: string | null;
     readonly categoryPath: readonly string[];
-    readonly attemptCount?: number;
 }) =>
     Effect.succeed({
         itemId: 1,
@@ -185,7 +186,7 @@ describe('OPML service', () => {
             withOpml(
                 { startItem: () => started(item), recordFailure },
                 { discoverFeed },
-                (opml) => opml.importItem(1),
+                (opml) => opml.importItem(1, { lastAttempt: false }),
             ),
         ).rejects.toBeInstanceOf(OpmlItemRetryable);
         expect(recordFailure).toHaveBeenLastCalledWith(
@@ -194,12 +195,9 @@ describe('OPML service', () => {
 
         await expect(
             withOpml(
-                {
-                    startItem: () => started({ ...item, attemptCount: 5 }),
-                    recordFailure,
-                },
+                { startItem: () => started(item), recordFailure },
                 { discoverFeed },
-                (opml) => opml.importItem(1),
+                (opml) => opml.importItem(1, { lastAttempt: true }),
             ),
         ).resolves.toBe('failed');
         expect(recordFailure).toHaveBeenLastCalledWith(
@@ -210,10 +208,39 @@ describe('OPML service', () => {
         );
     });
 
+    it('fails stalled imports only when their workflow stopped', async () => {
+        const failImport = vi.fn(() => Effect.succeed(undefined));
+        const statuses: Record<number, InstanceStatus['status']> = {
+            1: 'errored',
+            2: 'running',
+            3: 'unknown',
+            4: 'terminated',
+        };
+
+        await expect(
+            withOpml(
+                {
+                    failUnstartedImports: () => Effect.succeed(2),
+                    stalledImports: () => Effect.succeed([1, 2, 3, 4]),
+                    failImport,
+                },
+                {
+                    workflowStatus: async (importId) =>
+                        statuses[importId] ?? 'unknown',
+                },
+                (opml) => opml.runCron(),
+            ),
+        ).resolves.toEqual({ failedImports: 4 });
+        expect(failImport.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+            [1, 'workflow_errored'],
+            [4, 'workflow_terminated'],
+        ]);
+    });
+
     it('does nothing for an item another attempt already finished', async () => {
         await expect(
             withOpml({ startItem: () => Effect.succeed(null) }, {}, (opml) =>
-                opml.importItem(1),
+                opml.importItem(1, { lastAttempt: false }),
             ),
         ).resolves.toBe('already_done');
     });
@@ -231,7 +258,7 @@ describe('OPML service', () => {
 
         await expect(
             withOpml({ startItem, recordFailure }, {}, (opml) =>
-                opml.importItem(1),
+                opml.importItem(1, { lastAttempt: false }),
             ),
         ).resolves.toBe('failed');
         expect(recordFailure).toHaveBeenCalledWith(
@@ -270,7 +297,7 @@ describe('OPML service', () => {
                             faviconUrl: 'https://site.example.test/favicon.ico',
                         }),
                 },
-                (opml) => opml.importItem(1),
+                (opml) => opml.importItem(1, { lastAttempt: false }),
             ),
         ).resolves.toBe('succeeded');
         expect(completeItem).toHaveBeenCalledWith(
@@ -324,7 +351,7 @@ describe('OPML service', () => {
                     generateId: () => Effect.succeed(ids.shift() ?? Number.NaN),
                     discoverFeed,
                 },
-                (opml) => opml.importItem(1),
+                (opml) => opml.importItem(1, { lastAttempt: false }),
             ),
         ).resolves.toBe('succeeded');
         expect(discoverFeed.mock.calls.map(([url]) => url)).toEqual([
@@ -360,7 +387,7 @@ describe('OPML service', () => {
             withOpml(
                 { startItem, completeItem, recordFailure },
                 { discoverFeed },
-                (opml) => opml.importItem(1),
+                (opml) => opml.importItem(1, { lastAttempt: false }),
             ),
         ).resolves.toBe('failed');
         expect(completeItem).not.toHaveBeenCalled();

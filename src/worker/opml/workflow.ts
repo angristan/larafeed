@@ -8,14 +8,14 @@ import { Effect } from 'effect';
 
 import { servicesPerEnv } from '../http/route';
 import { Opml, opmlLayer } from './service';
-import { DEFAULT_ITEM_MAX_ATTEMPTS, type OpmlImportParams } from './types';
+import { OPML_ITEM_ATTEMPTS, type OpmlImportParams } from './types';
 
 /** Feeds discovered at the same time within one import. */
 const ITEM_CONCURRENCY = 4;
 
 const ITEM_STEP: WorkflowStepConfig = {
     retries: {
-        limit: DEFAULT_ITEM_MAX_ATTEMPTS - 1,
+        limit: OPML_ITEM_ATTEMPTS - 1,
         delay: '30 seconds',
         backoff: 'exponential',
     },
@@ -47,8 +47,17 @@ export class OpmlImportWorkflow extends WorkflowEntrypoint<
 
         const importItem = async (itemId: number) => {
             try {
-                return await step.do(`import item ${itemId}`, ITEM_STEP, () =>
-                    run(Opml.use((opml) => opml.importItem(itemId))),
+                return await step.do(
+                    `import item ${itemId}`,
+                    ITEM_STEP,
+                    ({ attempt }) =>
+                        run(
+                            Opml.use((opml) =>
+                                opml.importItem(itemId, {
+                                    lastAttempt: attempt >= OPML_ITEM_ATTEMPTS,
+                                }),
+                            ),
+                        ),
                 );
             } catch (error) {
                 // Every attempt failed: record the item as failed and go on.

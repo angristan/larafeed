@@ -6,7 +6,8 @@ export const MAX_CUSTOM_TITLE_LENGTH = 255;
 export const MAX_FLATTENED_CATEGORY_LENGTH = 255;
 export const MAX_IMPORT_ERRORS = 20;
 export const MAX_RECENT_IMPORTS = 20;
-export const DEFAULT_ITEM_MAX_ATTEMPTS = 5;
+/** Attempts per feed: the workflow step's retries plus one. */
+export const OPML_ITEM_ATTEMPTS = 5;
 
 export interface ParsedOpmlItem {
     readonly position: number;

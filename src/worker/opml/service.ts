@@ -26,14 +26,25 @@ import {
     OpmlRepository,
     type StartedItem,
 } from './repository';
-import { DEFAULT_ITEM_MAX_ATTEMPTS } from './types';
+import { OPML_ITEM_ATTEMPTS } from './types';
 
 const UNSTARTED_IMPORT_AGE_MS = 10 * 60_000;
 const MAX_UNSTARTED_IMPORTS = 50;
+const STALLED_IMPORT_AGE_MS = 15 * 60_000;
+const MAX_STALLED_IMPORTS = 20;
+/** Workflow states that will never finish the import. */
+const DEAD_WORKFLOW_STATES: ReadonlySet<string> = new Set([
+    'errored',
+    'terminated',
+]);
 
 export interface OpmlOptions {
     /** Starts the import's workflow instance. */
     readonly startWorkflow: (importId: number) => Promise<void>;
+    /** The import's workflow status, or 'unknown' when it can't be read. */
+    readonly workflowStatus: (
+        importId: number,
+    ) => Promise<InstanceStatus['status']>;
     readonly discoverFeed: (
         url: string,
     ) => Effect.Effect<FeedUpdatedResult, FeedRefreshError>;
@@ -184,7 +195,7 @@ const make = (options: OpmlOptions) =>
                 userId,
                 filename: filename?.trim() || null,
                 items,
-                maxAttempts: DEFAULT_ITEM_MAX_ATTEMPTS,
+                maxAttempts: OPML_ITEM_ATTEMPTS,
             });
             if (created.totalItems === 0) return created;
             yield* Effect.tryPromise({
@@ -284,11 +295,14 @@ const make = (options: OpmlOptions) =>
          * Records why the item failed. Fails with OpmlItemRetryable when a
          * later attempt may succeed, so the workflow step retries.
          */
-        const recordFailure = (item: StartedItem, cause: unknown) =>
+        const recordFailure = (
+            item: StartedItem,
+            cause: unknown,
+            lastAttempt: boolean,
+        ) =>
             Effect.gen(function* () {
                 const failure = classifyFailure(cause);
-                const terminal =
-                    !failure.retryable || item.attemptCount >= item.maxAttempts;
+                const terminal = !failure.retryable || lastAttempt;
                 recordHandledFailure(
                     spanNames.jobFailure,
                     {
@@ -314,9 +328,13 @@ const make = (options: OpmlOptions) =>
                 return 'failed' as const;
             });
 
-        /** One attempt at importing an item, run by a workflow step. */
+        /**
+         * One attempt at importing an item, run by a workflow step. The step
+         * knows whether this is its last attempt; D1 only records it.
+         */
         const importItem = Effect.fn('opml.importItem')(function* (
             itemId: number,
+            attempt: { readonly lastAttempt: boolean },
         ) {
             const item = yield* repository.startItem(itemId);
             if (item === null) return 'already_done' as ItemOutcome;
@@ -325,7 +343,9 @@ const make = (options: OpmlOptions) =>
                     (completed): ItemOutcome =>
                         completed?.state ?? 'already_done',
                 ),
-                catchAll((cause) => recordFailure(item, cause)),
+                catchAll((cause) =>
+                    recordFailure(item, cause, attempt.lastAttempt),
+                ),
             );
         });
 
@@ -345,15 +365,34 @@ const make = (options: OpmlOptions) =>
             return `<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n  <head><title>Larafeed subscriptions</title></head>\n  <body>\n${outlines}\n  </body>\n</opml>\n`;
         });
 
-        /** Fails imports whose workflow never started. */
+        /**
+         * Fails imports whose workflow never started, and stalled imports
+         * whose workflow errored or was terminated.
+         */
         const runCron = Effect.fn('opml.cron')(function* () {
             const now = yield* Clock.currentTimeMillis;
-            return {
-                failedImports: yield* repository.failUnstartedImports(
-                    now - UNSTARTED_IMPORT_AGE_MS,
-                    MAX_UNSTARTED_IMPORTS,
-                ),
-            };
+            const unstarted = yield* repository.failUnstartedImports(
+                now - UNSTARTED_IMPORT_AGE_MS,
+                MAX_UNSTARTED_IMPORTS,
+            );
+            const stalled = yield* repository.stalledImports(
+                now - STALLED_IMPORT_AGE_MS,
+                MAX_STALLED_IMPORTS,
+            );
+            let dead = 0;
+            for (const importId of stalled) {
+                const status = yield* Effect.promise(() =>
+                    options.workflowStatus(importId),
+                );
+                if (!DEAD_WORKFLOW_STATES.has(status)) continue;
+                yield* repository.failImport(
+                    importId,
+                    `workflow_${status}`,
+                    'Import workflow stopped',
+                );
+                dead += 1;
+            }
+            return { failedImports: unstarted + dead };
         });
 
         return {
@@ -406,6 +445,16 @@ export const opmlOptions = (env: Env): OpmlOptions => {
                 id: opmlWorkflowId(importId),
                 params: { importId },
             });
+        },
+        workflowStatus: async (importId) => {
+            try {
+                const instance = await env.OPML_IMPORT_WORKFLOW.get(
+                    opmlWorkflowId(importId),
+                );
+                return (await instance.status()).status;
+            } catch {
+                return 'unknown';
+            }
         },
         discoverFeed: (url) => feeds.discover(url),
         rateLimiter: env.AUTH_RATE_LIMITER,

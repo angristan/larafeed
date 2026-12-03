@@ -77,6 +77,7 @@ const opmlApp = (input: {
     const app = new Hono<{ Bindings: Env }>();
     const opml = Opml.make({
         startWorkflow: async () => undefined,
+        workflowStatus: async () => 'running',
         discoverFeed: () => Effect.die('unexpected discovery'),
         rateLimiter: {
             limit: input.limit ?? (async () => ({ success: true })),

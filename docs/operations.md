@@ -71,7 +71,7 @@ request or Cron
 
 Duplicate delivery is safe. Cron reclaims stale leases and redrives lost delivery with the same operation ID. D1 records bounded attempts, failure classes, and terminal state. Larafeed does not use Queue DLQs.
 
-OPML imports run as a Workflow instead, one instance per import (`opml-import-<importId>`). Each feed is one step with up to 5 attempts and exponential backoff from 30 seconds. A feed that fails every attempt is recorded as failed and the import goes on. The Cron fails imports whose Workflow never started within 10 minutes. Inspect a stuck import with `wrangler workflows instances describe larafeed-opml-import opml-import-<importId>`.
+OPML imports run as a Workflow instead, one instance per import (`opml-import-<importId>`). Each feed is one step with up to 5 attempts and exponential backoff from 30 seconds. A feed that fails every attempt is recorded as failed and the import goes on. The Cron fails imports whose Workflow never started within 10 minutes, and imports with no progress for 15 minutes whose Workflow errored or was terminated. Inspect a stuck import with `wrangler workflows instances describe larafeed-opml-import opml-import-<importId>`.
 
 Successful feed refreshes use an adaptive interval. A refresh that creates entries resets the interval to 15 minutes. Consecutive unchanged responses use 30 minutes, 1 hour, 2 hours, 6 hours, and then 24 hours. RSS `ttl`, HTTP `Cache-Control: max-age`, and HTTP `Expires` can increase that interval up to 24 hours. A 200 response replaces or clears the stored publisher hint; a 304 without a hint preserves it. Feed archive length does not affect scheduling because it does not measure publishing activity.
 

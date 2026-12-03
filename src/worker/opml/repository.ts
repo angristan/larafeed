@@ -220,7 +220,7 @@ const make = Effect.gen(function* () {
         return row === undefined ? null : { ...row, errors };
     });
 
-    /** Fails a pending import, for example when its workflow can't start. */
+    /** Fails an unfinished import, for example when its workflow can't run. */
     const failImport = (importId: number, errorClass: string, message = '') =>
         Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis;
@@ -240,7 +240,7 @@ const make = Effect.gen(function* () {
                     .where(
                         and(
                             eq(imports.id, importId),
-                            eq(imports.state, constant('pending')),
+                            isOneOf(imports.state, ['pending', 'processing']),
                         ),
                     ),
             );
@@ -844,6 +844,27 @@ const make = Effect.gen(function* () {
         },
     );
 
+    /** Processing imports with no progress since `before`, oldest first. */
+    const stalledImports = Effect.fn('opml.stalledImports')(function* (
+        before: number,
+        limit: number,
+    ) {
+        const rows = yield* query(
+            db
+                .select({ id: imports.id })
+                .from(imports)
+                .where(
+                    and(
+                        eq(imports.state, constant('processing')),
+                        lt(imports.updatedAt, before),
+                    ),
+                )
+                .orderBy(imports.updatedAt, imports.id)
+                .limit(limit),
+        );
+        return rows.map(({ id }) => id);
+    });
+
     return {
         createImport,
         getImport,
@@ -905,6 +926,7 @@ const make = Effect.gen(function* () {
         recordFailure,
         giveUpItem,
         failUnstartedImports,
+        stalledImports,
     };
 });
 

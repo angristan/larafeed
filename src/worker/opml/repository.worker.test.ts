@@ -390,6 +390,35 @@ describe('OPML D1 repository', () => {
         });
     });
 
+    it('lists stalled processing imports and fails them', async () => {
+        const now = 2_200_000_500_000;
+        const userId = 780_001;
+        await insertUser(userId, now);
+        await startedImport({
+            id: 781_000,
+            userId,
+            now,
+            feedUrls: ['https://stalled.example.test/rss'],
+        });
+
+        await expect(
+            at(now, repository.stalledImports(now, 10)),
+        ).resolves.not.toContain(781_000);
+        await expect(
+            at(now + 1, repository.stalledImports(now + 1, 10)),
+        ).resolves.toContain(781_000);
+        await at(
+            now + 1,
+            repository.failImport(781_000, 'workflow_errored', 'stopped'),
+        );
+        await expect(
+            run(repository.getImport(userId, 781_000)),
+        ).resolves.toMatchObject({ state: 'failed' });
+        await expect(
+            at(now + 2, repository.stalledImports(now + 2, 10)),
+        ).resolves.not.toContain(781_000);
+    });
+
     it('fails imports whose workflow never started, for their owner only', async () => {
         const now = 2_200_000_400_000;
         const userId = 750_001;
