@@ -2,7 +2,6 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { makeD1 } from '../infrastructure/d1';
 import { Reader } from '../reader/service';
 import { measuredD1 } from '../test/measured-d1';
 import {
@@ -12,10 +11,10 @@ import {
     seedReaderFixture,
 } from '../test/reader-fixture';
 import { atTime, buildService } from '../test/services';
-import { makeCompatibilityRepository } from './repository';
+import { Compat } from './repository';
 
 const measured = measuredD1(env.DB);
-const repository = makeCompatibilityRepository(makeD1(measured.d1));
+const repository = buildService(Compat.make, measured.d1);
 const reader = buildService(Reader.make({ proxyImages: true }));
 
 const referenceIds = async (

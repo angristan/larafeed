@@ -1,6 +1,7 @@
 import { Effect } from 'effect';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it, vi } from 'vitest';
-
+import { InvariantError, ValidationError } from '../errors';
 import {
     FeedHttpError,
     FeedNetworkError,
@@ -11,17 +12,12 @@ import {
     FeedTimeoutError,
 } from '../feeds/errors';
 import type { FeedUpdatedResult } from '../feeds/service';
-import {
-    SubscriptionConflict,
-    SubscriptionFeedError,
-    SubscriptionInvariantError,
-    SubscriptionValidationError,
-} from './errors';
-import type { SubscriptionRepository } from './repository';
+import { SubscriptionConflict, SubscriptionFeedError } from './errors';
+import { SubscriptionRepository } from './repository';
 import {
     MAX_FILTER_REAPPLY_ENTRIES,
-    makeSubscriptionService,
-    type SubscriptionServiceDependencies,
+    type SubscriptionOptions,
+    Subscriptions,
 } from './service';
 
 const baseSubscription = {
@@ -52,9 +48,9 @@ const baseSubscription = {
     refreshes: [],
 };
 
-const repository = (
-    overrides: Partial<SubscriptionRepository> = {},
-): SubscriptionRepository =>
+type Repository = SubscriptionRepository['Service'];
+
+const repository = (overrides: Partial<Repository> = {}): Repository =>
     ({
         listManagement: () =>
             Effect.succeed({ categories: [], subscriptions: [] }),
@@ -97,13 +93,53 @@ const repository = (
             ]),
         updateSubscriptionWithFilterRebuild: () => Effect.void,
         ...overrides,
-    }) as SubscriptionRepository;
+    }) as Repository;
+
+/**
+ * The service on a stub repository. Each method runs with Effect's clock
+ * at `now()`, so the timestamps it writes are known.
+ */
+const makeSubscriptionService = ({
+    repository,
+    now = () => 0,
+    ...options
+}: Partial<SubscriptionOptions> & {
+    readonly repository: Repository;
+    readonly now?: () => number;
+}) => {
+    const service = Effect.runSync(
+        Subscriptions.make({
+            discoverFeeds: () => Effect.die('unused'),
+            feedAddLimiter: { limit: () => Promise.resolve({ success: true }) },
+            ...options,
+        }).pipe(Effect.provideService(SubscriptionRepository, repository)),
+    );
+    const atNow = <A, E>(effect: Effect.Effect<A, E>) =>
+        TestClock.setTime(now()).pipe(
+            Effect.andThen(effect),
+            Effect.provide(TestClock.layer()),
+        );
+    return {
+        createSubscription: (
+            ...args: Parameters<typeof service.createSubscription>
+        ) => atNow(service.createSubscription(...args)),
+        subscribeFirstCandidate: (
+            ...args: Parameters<typeof service.subscribeFirstCandidate>
+        ) => atNow(service.subscribeFirstCandidate(...args)),
+        updateSubscription: (
+            ...args: Parameters<typeof service.updateSubscription>
+        ) => atNow(service.updateSubscription(...args)),
+        moveSubscription: (
+            ...args: Parameters<typeof service.moveSubscription>
+        ) => atNow(service.moveSubscription(...args)),
+    };
+};
 
 const discoverSingle =
     (
         kind: 'direct' | 'website',
         operation: () => Effect.Effect<FeedUpdatedResult, FeedRefreshError>,
-    ): SubscriptionServiceDependencies['discoverFeeds'] =>
+    ): SubscriptionOptions['discoverFeeds'] =>
     () =>
         operation().pipe(
             Effect.map((result) => ({
@@ -262,7 +298,7 @@ describe('subscription management service', () => {
                 }),
             ),
         ).resolves.toMatchObject({ subscription: { categoryId: 11 } });
-        expect(findOrCreateCategory).toHaveBeenCalledWith(10, 7, 'Tech', 1_000);
+        expect(findOrCreateCategory).toHaveBeenCalledWith(10, 7, 'Tech');
         expect(subscribeDiscovered).toHaveBeenCalledWith(
             expect.objectContaining({ categoryId: 11 }),
         );
@@ -433,7 +469,7 @@ describe('subscription management service', () => {
                     feedUrl: 'https://example.test/feed.xml',
                 }),
             ),
-        ).rejects.toBeInstanceOf(SubscriptionValidationError);
+        ).rejects.toBeInstanceOf(ValidationError);
         await expect(
             Effect.runPromise(
                 service.createSubscription(7, {
@@ -442,7 +478,7 @@ describe('subscription management service', () => {
                     categoryName: 'Tech',
                 }),
             ),
-        ).rejects.toBeInstanceOf(SubscriptionValidationError);
+        ).rejects.toBeInstanceOf(ValidationError);
         expect(findFeedByUrl).not.toHaveBeenCalled();
     });
 
@@ -469,7 +505,7 @@ describe('subscription management service', () => {
             new SubscriptionConflict({ reason: 'already_subscribed' }),
         );
         expect(discoverFeed).not.toHaveBeenCalled();
-        expect(subscribeExisting).toHaveBeenCalledWith(7, 21, 11, 1_000);
+        expect(subscribeExisting).toHaveBeenCalledWith(7, 21, 11);
     });
 
     it('rejects an existing subscription found after discovery', async () => {
@@ -523,7 +559,7 @@ describe('subscription management service', () => {
     });
 
     it('stores an empty custom feed name as null', async () => {
-        const updateSubscription = vi.fn(() => Effect.void);
+        const updateSubscription = vi.fn(() => Effect.succeed(undefined));
         const service = makeSubscriptionService({
             repository: repository({ updateSubscription }),
             discoverFeeds: discoverDirect(() => Effect.die('unused')),
@@ -538,12 +574,14 @@ describe('subscription management service', () => {
             }),
         );
 
-        expect(updateSubscription).toHaveBeenCalledWith(7, 21, 11, null, 2_000);
+        expect(updateSubscription).toHaveBeenCalledWith(7, 21, 11, null);
     });
 
     it('atomically stores rules with rebuilt sparse interactions', async () => {
-        const updateSubscription = vi.fn(() => Effect.void);
-        const updateSubscriptionWithFilterRebuild = vi.fn(() => Effect.void);
+        const updateSubscription = vi.fn(() => Effect.succeed(undefined));
+        const updateSubscriptionWithFilterRebuild = vi.fn(() =>
+            Effect.succeed(undefined),
+        );
         const service = makeSubscriptionService({
             repository: repository({
                 updateSubscription,
@@ -585,18 +623,19 @@ describe('subscription management service', () => {
             4,
             32,
             [31],
-            2_000,
         );
     });
 
     it('does not persist rules after an interrupted scan and rebuilds on retry', async () => {
-        const updateSubscription = vi.fn(() => Effect.void);
-        const updateSubscriptionWithFilterRebuild = vi.fn(() => Effect.void);
+        const updateSubscription = vi.fn(() => Effect.succeed(undefined));
+        const updateSubscriptionWithFilterRebuild = vi.fn(() =>
+            Effect.succeed(undefined),
+        );
         const listFilterCandidates = vi
             .fn()
             .mockReturnValueOnce(
                 Effect.fail(
-                    new SubscriptionInvariantError({
+                    new InvariantError({
                         operation: 'test.interrupted',
                     }),
                 ),
@@ -632,7 +671,7 @@ describe('subscription management service', () => {
 
         await expect(
             Effect.runPromise(service.updateSubscription(7, 21, input)),
-        ).rejects.toBeInstanceOf(SubscriptionInvariantError);
+        ).rejects.toBeInstanceOf(InvariantError);
         expect(updateSubscription).not.toHaveBeenCalled();
         expect(updateSubscriptionWithFilterRebuild).not.toHaveBeenCalled();
 
@@ -664,7 +703,9 @@ describe('subscription management service', () => {
                     ),
                 ),
         );
-        const updateSubscriptionWithFilterRebuild = vi.fn(() => Effect.void);
+        const updateSubscriptionWithFilterRebuild = vi.fn(() =>
+            Effect.succeed(undefined),
+        );
         const service = makeSubscriptionService({
             repository: repository({
                 filterEntryWindow: () =>
@@ -705,7 +746,9 @@ describe('subscription management service', () => {
 
     it('rejects one entry above the supported rebuild maximum before scanning', async () => {
         const listFilterCandidates = vi.fn(() => Effect.die('unused'));
-        const updateSubscriptionWithFilterRebuild = vi.fn(() => Effect.void);
+        const updateSubscriptionWithFilterRebuild = vi.fn(() =>
+            Effect.succeed(undefined),
+        );
         const service = makeSubscriptionService({
             repository: repository({
                 filterEntryWindow: () =>
@@ -740,7 +783,7 @@ describe('subscription management service', () => {
     });
 
     it('rejects out-of-bounds filters before changing subscription state', async () => {
-        const updateSubscription = vi.fn(() => Effect.void);
+        const updateSubscription = vi.fn(() => Effect.succeed(undefined));
         const service = makeSubscriptionService({
             repository: repository({ updateSubscription }),
             discoverFeeds: discoverDirect(() => Effect.die('unused')),
@@ -758,7 +801,7 @@ describe('subscription management service', () => {
                     },
                 }),
             ),
-        ).rejects.toBeInstanceOf(SubscriptionValidationError);
+        ).rejects.toBeInstanceOf(ValidationError);
         expect(updateSubscription).not.toHaveBeenCalled();
     });
 });
@@ -782,7 +825,7 @@ describe('favicon scheduling on subscribe', () => {
         }),
     );
     const subscribe = (
-        dependencies: Partial<SubscriptionServiceDependencies>,
+        dependencies: Partial<Parameters<typeof makeSubscriptionService>[0]>,
         feedUrl = 'https://example.test/feed.xml',
     ) =>
         Effect.runPromise(
@@ -914,12 +957,7 @@ describe('protocol subscription helpers', () => {
             createdFeed: true,
             createdSubscription: true,
         });
-        expect(findOrCreateCategory).toHaveBeenCalledWith(
-            12,
-            7,
-            'Newsletters',
-            1_000,
-        );
+        expect(findOrCreateCategory).toHaveBeenCalledWith(12, 7, 'Newsletters');
         expect(subscribeDiscovered).toHaveBeenCalledWith(
             expect.objectContaining({
                 feedUrl: 'https://example.test/feed.xml',

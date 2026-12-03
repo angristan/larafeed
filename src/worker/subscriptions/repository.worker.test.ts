@@ -2,17 +2,23 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
+import { NotFound } from '../errors';
 import { makeD1 } from '../infrastructure/d1';
 import type { ProcessedRefreshEntry } from '../jobs';
-import { SubscriptionConflict, SubscriptionNotFound } from './errors';
-import {
-    type DiscoveredFeedInput,
-    makeSubscriptionRepository,
-} from './repository';
-import { makeSubscriptionService } from './service';
+import { atTime, buildService } from '../test/services';
+import { SubscriptionConflict } from './errors';
+import { type DiscoveredFeedInput, SubscriptionRepository } from './repository';
+import { Subscriptions } from './service';
 
 const d1 = makeD1(env.DB);
-const repository = makeSubscriptionRepository(d1);
+const repository = buildService(SubscriptionRepository.make);
+const subscriptionService = () =>
+    buildService(
+        Subscriptions.make({
+            discoverFeeds: () => Effect.die('unused'),
+            feedAddLimiter: { limit: () => Promise.resolve({ success: true }) },
+        }).pipe(Effect.provide(SubscriptionRepository.layer)),
+    );
 const now = 2_200_000_000_000;
 const bytes = (value: number) => new Uint8Array(32).fill(value % 255 || 1);
 let nextHistoryId = 8_000_000;
@@ -227,11 +233,12 @@ describe('subscription management D1 repository', () => {
         await insertUser(secondUser);
         await expect(
             Effect.runPromise(
-                repository.createCategory(
-                    811_001,
-                    firstUser,
-                    'Engineering',
-                    now,
+                atTime(now)(
+                    repository.createCategory(
+                        811_001,
+                        firstUser,
+                        'Engineering',
+                    ),
                 ),
             ),
         ).resolves.toMatchObject({
@@ -240,7 +247,7 @@ describe('subscription management D1 repository', () => {
             subscriptionCount: 0,
         });
         await Effect.runPromise(
-            repository.createCategory(811_002, secondUser, 'News', now),
+            atTime(now)(repository.createCategory(811_002, secondUser, 'News')),
         );
 
         const first = await Effect.runPromise(
@@ -332,7 +339,7 @@ describe('subscription management D1 repository', () => {
                 ],
             }),
         );
-        const assetRepository = makeSubscriptionRepository(d1);
+        const assetRepository = buildService(SubscriptionRepository.make);
         await expect(
             Effect.runPromise(
                 assetRepository.findSubscription(firstUser, first.feedId),
@@ -417,11 +424,12 @@ describe('subscription management D1 repository', () => {
         const completedAt = now + 10;
         await insertUser(userId);
         await Effect.runPromise(
-            repository.createCategory(
-                categoryId,
-                userId,
-                'Inline discovery',
-                completedAt,
+            atTime(completedAt)(
+                repository.createCategory(
+                    categoryId,
+                    userId,
+                    'Inline discovery',
+                ),
             ),
         );
         const nextEntryId = await Effect.runPromise(
@@ -770,7 +778,7 @@ describe('subscription management D1 repository', () => {
                     }),
                 ),
             ),
-        ).rejects.toBeInstanceOf(SubscriptionNotFound);
+        ).rejects.toBeInstanceOf(NotFound);
         await expect(
             Effect.runPromise(
                 d1.first<number>(
@@ -833,11 +841,12 @@ describe('subscription management D1 repository', () => {
 
         await expect(
             Effect.runPromise(
-                repository.findOrCreateCategory(
-                    831_001,
-                    userId,
-                    'Technology',
-                    now,
+                atTime(now)(
+                    repository.findOrCreateCategory(
+                        831_001,
+                        userId,
+                        'Technology',
+                    ),
                 ),
             ),
         ).resolves.toMatchObject({
@@ -847,11 +856,12 @@ describe('subscription management D1 repository', () => {
         });
         await expect(
             Effect.runPromise(
-                repository.findOrCreateCategory(
-                    831_002,
-                    userId,
-                    'technology',
-                    now + 1,
+                atTime(now + 1)(
+                    repository.findOrCreateCategory(
+                        831_002,
+                        userId,
+                        'technology',
+                    ),
                 ),
             ),
         ).resolves.toMatchObject({
@@ -881,7 +891,9 @@ describe('subscription management D1 repository', () => {
         const lastEntryId = firstEntryId + 10_000;
         await insertUser(owner);
         await Effect.runPromise(
-            repository.createCategory(categoryId, owner, 'Large feed', now),
+            atTime(now)(
+                repository.createCategory(categoryId, owner, 'Large feed'),
+            ),
         );
         const feedId = (
             await Effect.runPromise(
@@ -958,22 +970,20 @@ describe('subscription management D1 repository', () => {
             ]),
         );
 
-        const service = makeSubscriptionService({
-            repository,
-            discoverFeeds: () => Effect.die('unused'),
-            now: () => now + 1,
-        });
+        const service = subscriptionService();
         await expect(
             Effect.runPromise(
-                service.updateSubscription(owner, feedId, {
-                    categoryId,
-                    customFeedName: 'Filtered large feed',
-                    filterRules: {
-                        excludeTitle: ['blocked'],
-                        excludeContent: [],
-                        excludeAuthor: [],
-                    },
-                }),
+                atTime(now + 1)(
+                    service.updateSubscription(owner, feedId, {
+                        categoryId,
+                        customFeedName: 'Filtered large feed',
+                        filterRules: {
+                            excludeTitle: ['blocked'],
+                            excludeContent: [],
+                            excludeAuthor: [],
+                        },
+                    }),
+                ),
             ),
         ).resolves.toMatchObject({
             subscription: {
@@ -1024,7 +1034,9 @@ describe('subscription management D1 repository', () => {
         await insertUser(owner);
         await insertUser(otherUser);
         await Effect.runPromise(
-            repository.createCategory(categoryId, owner, 'Security', now),
+            atTime(now)(
+                repository.createCategory(categoryId, owner, 'Security'),
+            ),
         );
         const feedId = (
             await Effect.runPromise(
@@ -1054,20 +1066,21 @@ describe('subscription management D1 repository', () => {
         );
 
         await Effect.runPromise(
-            repository.updateSubscriptionWithFilterRebuild(
-                owner,
-                feedId,
-                categoryId,
-                null,
-                {
-                    excludeTitle: ['Sponsored'],
-                    excludeContent: [],
-                    excludeAuthor: [],
-                },
-                0,
-                823_002,
-                [823_001, 823_002],
-                now + 1,
+            atTime(now + 1)(
+                repository.updateSubscriptionWithFilterRebuild(
+                    owner,
+                    feedId,
+                    categoryId,
+                    null,
+                    {
+                        excludeTitle: ['Sponsored'],
+                        excludeContent: [],
+                        excludeAuthor: [],
+                    },
+                    0,
+                    823_002,
+                    [823_001, 823_002],
+                ),
             ),
         );
         await expect(
@@ -1087,23 +1100,24 @@ describe('subscription management D1 repository', () => {
 
         await expect(
             Effect.runPromise(
-                repository.updateSubscriptionWithFilterRebuild(
-                    owner,
-                    feedId,
-                    999_999,
-                    'Must not persist',
-                    {
-                        excludeTitle: [],
-                        excludeContent: [],
-                        excludeAuthor: [],
-                    },
-                    1,
-                    823_002,
-                    [],
-                    now + 2,
+                atTime(now + 2)(
+                    repository.updateSubscriptionWithFilterRebuild(
+                        owner,
+                        feedId,
+                        999_999,
+                        'Must not persist',
+                        {
+                            excludeTitle: [],
+                            excludeContent: [],
+                            excludeAuthor: [],
+                        },
+                        1,
+                        823_002,
+                        [],
+                    ),
                 ),
             ),
-        ).rejects.toBeInstanceOf(SubscriptionNotFound);
+        ).rejects.toBeInstanceOf(NotFound);
         await expect(
             Effect.runPromise(repository.findSubscription(owner, feedId)),
         ).resolves.toMatchObject({
@@ -1129,20 +1143,21 @@ describe('subscription management D1 repository', () => {
         ).resolves.toBe(2);
 
         await Effect.runPromise(
-            repository.updateSubscriptionWithFilterRebuild(
-                owner,
-                feedId,
-                categoryId,
-                'Renamed filter feed',
-                {
-                    excludeTitle: [],
-                    excludeContent: [],
-                    excludeAuthor: [],
-                },
-                1,
-                823_002,
-                [],
-                now + 2,
+            atTime(now + 2)(
+                repository.updateSubscriptionWithFilterRebuild(
+                    owner,
+                    feedId,
+                    categoryId,
+                    'Renamed filter feed',
+                    {
+                        excludeTitle: [],
+                        excludeContent: [],
+                        excludeAuthor: [],
+                    },
+                    1,
+                    823_002,
+                    [],
+                ),
             ),
         );
         await expect(
@@ -1174,20 +1189,21 @@ describe('subscription management D1 repository', () => {
         await insertEntry(823_003, feedId, 'Late entry');
         await expect(
             Effect.runPromise(
-                repository.updateSubscriptionWithFilterRebuild(
-                    owner,
-                    feedId,
-                    categoryId,
-                    'Stale rebuild',
-                    {
-                        excludeTitle: ['Late'],
-                        excludeContent: [],
-                        excludeAuthor: [],
-                    },
-                    2,
-                    823_002,
-                    [],
-                    now + 3,
+                atTime(now + 3)(
+                    repository.updateSubscriptionWithFilterRebuild(
+                        owner,
+                        feedId,
+                        categoryId,
+                        'Stale rebuild',
+                        {
+                            excludeTitle: ['Late'],
+                            excludeContent: [],
+                            excludeAuthor: [],
+                        },
+                        2,
+                        823_002,
+                        [],
+                    ),
                 ),
             ),
         ).rejects.toEqual(
@@ -1206,15 +1222,16 @@ describe('subscription management D1 repository', () => {
 
         await expect(
             Effect.runPromise(
-                repository.updateSubscription(
-                    otherUser,
-                    feedId,
-                    categoryId,
-                    null,
-                    now,
+                atTime(now)(
+                    repository.updateSubscription(
+                        otherUser,
+                        feedId,
+                        categoryId,
+                        null,
+                    ),
                 ),
             ),
-        ).rejects.toBeInstanceOf(SubscriptionNotFound);
+        ).rejects.toBeInstanceOf(NotFound);
     });
 
     it('rejects a concurrent rebuild without mixing interaction sets', async () => {
@@ -1224,7 +1241,9 @@ describe('subscription management D1 repository', () => {
         const bananaEntryId = 853_002;
         await insertUser(owner);
         await Effect.runPromise(
-            repository.createCategory(categoryId, owner, 'Concurrent', now),
+            atTime(now)(
+                repository.createCategory(categoryId, owner, 'Concurrent'),
+            ),
         );
         const feedId = (
             await Effect.runPromise(
@@ -1253,38 +1272,40 @@ describe('subscription management D1 repository', () => {
         expect(firstSnapshot.filterRevision).toBe(0);
 
         await Effect.runPromise(
-            repository.updateSubscriptionWithFilterRebuild(
-                owner,
-                feedId,
-                categoryId,
-                'Apple feed',
-                {
-                    excludeTitle: ['Apple'],
-                    excludeContent: [],
-                    excludeAuthor: [],
-                },
-                firstSnapshot.filterRevision,
-                firstSnapshot.throughId ?? 0,
-                [appleEntryId],
-                now + 1,
-            ),
-        );
-        await expect(
-            Effect.runPromise(
+            atTime(now + 1)(
                 repository.updateSubscriptionWithFilterRebuild(
                     owner,
                     feedId,
                     categoryId,
-                    'Banana feed',
+                    'Apple feed',
                     {
-                        excludeTitle: ['Banana'],
+                        excludeTitle: ['Apple'],
                         excludeContent: [],
                         excludeAuthor: [],
                     },
-                    concurrentSnapshot.filterRevision,
-                    concurrentSnapshot.throughId ?? 0,
-                    [bananaEntryId],
-                    now + 2,
+                    firstSnapshot.filterRevision,
+                    firstSnapshot.throughId ?? 0,
+                    [appleEntryId],
+                ),
+            ),
+        );
+        await expect(
+            Effect.runPromise(
+                atTime(now + 2)(
+                    repository.updateSubscriptionWithFilterRebuild(
+                        owner,
+                        feedId,
+                        categoryId,
+                        'Banana feed',
+                        {
+                            excludeTitle: ['Banana'],
+                            excludeContent: [],
+                            excludeAuthor: [],
+                        },
+                        concurrentSnapshot.filterRevision,
+                        concurrentSnapshot.throughId ?? 0,
+                        [bananaEntryId],
+                    ),
                 ),
             ),
         ).rejects.toEqual(
@@ -1389,13 +1410,14 @@ describe('subscription management D1 repository', () => {
 
         await expect(
             Effect.runPromise(
-                repository.moveSubscriptionState({
-                    userId,
-                    oldFeedId: oldFeed,
-                    newFeedId: newFeed,
-                    readUnmatchedPublishedThrough: lastSuccessAt,
-                    now: now + 1,
-                }),
+                atTime(now + 1)(
+                    repository.moveSubscriptionState({
+                        userId,
+                        oldFeedId: oldFeed,
+                        newFeedId: newFeed,
+                        readUnmatchedPublishedThrough: lastSuccessAt,
+                    }),
+                ),
             ),
         ).resolves.toEqual({ keptOldSubscription: false });
 
@@ -1463,13 +1485,14 @@ describe('subscription management D1 repository', () => {
 
         await expect(
             Effect.runPromise(
-                repository.moveSubscriptionState({
-                    userId,
-                    oldFeedId: oldFeed,
-                    newFeedId: newFeed,
-                    readUnmatchedPublishedThrough: null,
-                    now: now + 1,
-                }),
+                atTime(now + 1)(
+                    repository.moveSubscriptionState({
+                        userId,
+                        oldFeedId: oldFeed,
+                        newFeedId: newFeed,
+                        readUnmatchedPublishedThrough: null,
+                    }),
+                ),
             ),
         ).resolves.toEqual({ keptOldSubscription: true });
         await expect(subscribedFeedIds(userId)).resolves.toEqual([
@@ -1515,28 +1538,28 @@ describe('subscription management D1 repository', () => {
                 bindings: [newFeedUrl, oldFeed],
             }),
         );
-        const service = makeSubscriptionService({
-            repository,
-            // The new URL is already a known feed, so nothing is fetched.
-            discoverFeeds: () => Effect.die('unused'),
-            now: () => now + 1,
-        });
+        // The new URL is already a known feed, so nothing is fetched.
+        const service = subscriptionService();
         await Effect.runPromise(
-            service.updateSubscription(userId, oldFeed, {
-                categoryId,
-                customFeedName: 'My blog',
-                filterRules: {
-                    excludeTitle: ['Sponsored'],
-                    excludeContent: [],
-                    excludeAuthor: [],
-                },
-            }),
+            atTime(now + 1)(
+                service.updateSubscription(userId, oldFeed, {
+                    categoryId,
+                    customFeedName: 'My blog',
+                    filterRules: {
+                        excludeTitle: ['Sponsored'],
+                        excludeContent: [],
+                        excludeAuthor: [],
+                    },
+                }),
+            ),
         );
 
         // Dismissing hides the notice for this URL only.
         await expect(
             Effect.runPromise(
-                service.dismissMovedFeed(userId, oldFeed, newFeedUrl),
+                atTime(now + 1)(
+                    service.dismissMovedFeed(userId, oldFeed, newFeedUrl),
+                ),
             ),
         ).resolves.toMatchObject({ subscription: { movedToUrl: null } });
         await Effect.runPromise(
@@ -1551,17 +1574,21 @@ describe('subscription management D1 repository', () => {
 
         await expect(
             Effect.runPromise(
-                service.moveSubscription(
-                    userId,
-                    oldFeed,
-                    `https://moves.example.test/${oldFeed}.xml`,
+                atTime(now + 1)(
+                    service.moveSubscription(
+                        userId,
+                        oldFeed,
+                        `https://moves.example.test/${oldFeed}.xml`,
+                    ),
                 ),
             ),
         ).rejects.toMatchObject({ reason: 'same_feed' });
 
         await expect(
             Effect.runPromise(
-                service.moveSubscription(userId, oldFeed, newFeedUrl),
+                atTime(now + 1)(
+                    service.moveSubscription(userId, oldFeed, newFeedUrl),
+                ),
             ),
         ).resolves.toMatchObject({
             kind: 'moved',

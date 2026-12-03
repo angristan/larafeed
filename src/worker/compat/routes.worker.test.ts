@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:workers';
-import { Effect } from 'effect';
+import { Effect, Layer } from 'effect';
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 
@@ -9,14 +9,13 @@ import { makeAuthRepository } from '../auth/repository';
 import { makeAuthService } from '../auth/service';
 import type { TurnstileValidator } from '../auth/turnstile';
 import type { WebAuthn } from '../auth/webauthn';
+import { Database } from '../db/database';
+import { Auth } from '../http/route';
 import { makeD1 } from '../infrastructure/d1';
-import { makeSubscriptionRepository } from '../subscriptions/repository';
-import { makeSubscriptionService } from '../subscriptions/service';
-import { makeCompatibilityRepository } from './repository';
-import {
-    type CompatibilityRuntime,
-    registerCompatibilityRoutes,
-} from './routes';
+import { Reader } from '../reader/service';
+import { Subscriptions } from '../subscriptions/service';
+import { Compat } from './repository';
+import { registerCompatibilityRoutes } from './routes';
 
 const d1 = makeD1(env.DB);
 const now = 1_970_000_000_000;
@@ -32,21 +31,21 @@ const config = {
     csrfCookie: {},
 } as AuthConfig;
 
-const makeRuntime = (): CompatibilityRuntime => ({
-    auth: {
-        config,
-        service: makeAuthService({
-            repository: makeAuthRepository(d1),
-            webAuthn: {} as WebAuthn,
-            turnstile: {} as TurnstileValidator,
+const services = () =>
+    Layer.mergeAll(
+        Layer.succeed(Auth, {
             config,
-            now: () => now,
+            service: makeAuthService({
+                repository: makeAuthRepository(d1),
+                webAuthn: {} as WebAuthn,
+                turnstile: {} as TurnstileValidator,
+                config,
+                now: () => now,
+            }),
         }),
-    },
-    repository: makeCompatibilityRepository(d1),
-    subscriptions: {
-        service: makeSubscriptionService({
-            repository: makeSubscriptionRepository(d1),
+        Compat.layer,
+        Reader.layer({ proxyImages: false }),
+        Subscriptions.layer({
             discoverFeeds: (url) =>
                 Effect.succeed({
                     kind: 'direct' as const,
@@ -71,12 +70,9 @@ const makeRuntime = (): CompatibilityRuntime => ({
                         },
                     ],
                 }),
-            now: () => now,
+            feedAddLimiter: { limit: () => Promise.resolve({ success: true }) },
         }),
-        limitFeedAdd: () => Effect.void,
-    },
-    now: () => now,
-});
+    ).pipe(Layer.provideMerge(Database.layer(env.DB)));
 
 describe('compatibility routes with Workerd D1', () => {
     it('serves owned Google and Fever response shapes from hash-only tokens', async () => {
@@ -156,7 +152,7 @@ describe('compatibility routes with Workerd D1', () => {
         );
 
         const app = registerCompatibilityRoutes(new Hono<{ Bindings: Env }>(), {
-            runtimeFactory: () => Effect.succeed(makeRuntime()),
+            services,
             loginRateLimit: () => Effect.void,
             syncRateLimit: () => Effect.void,
         });
@@ -308,7 +304,7 @@ describe('compatibility routes with Workerd D1', () => {
         );
 
         const app = registerCompatibilityRoutes(new Hono<{ Bindings: Env }>(), {
-            runtimeFactory: () => Effect.succeed(makeRuntime()),
+            services,
             loginRateLimit: () => Effect.void,
             syncRateLimit: () => Effect.void,
         });

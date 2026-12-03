@@ -25,7 +25,9 @@ import {
 import { makeD1 } from '../infrastructure/d1';
 import { safeErrorClass } from '../observability';
 import { Reader } from '../reader/service';
-import { defaultSubscriptionRuntimeFactory } from '../subscriptions/routes';
+import { SubscriptionRepository } from '../subscriptions/repository';
+import { subscriptionOptions } from '../subscriptions/routes';
+import { Subscriptions } from '../subscriptions/service';
 import { handleAuthorizeGet, handleAuthorizePost } from './authorize';
 import { McpNotFound, McpValidationError } from './errors';
 import {
@@ -78,7 +80,10 @@ export interface McpRouteDependencies {
 
 export const defaultMcpToolServices: McpToolServicesFactory = (env) =>
     Effect.all({
-        subscriptions: defaultSubscriptionRuntimeFactory(env),
+        subscriptions: Subscriptions.make(subscriptionOptions(env)).pipe(
+            Effect.provide(SubscriptionRepository.layer),
+            Effect.provide(Database.layer(env.DB)),
+        ),
         // A broken full-content configuration only disables that option;
         // every other tool keeps working.
         fullContent: makeFullContentServiceForEnv(env, {
@@ -95,8 +100,7 @@ export const defaultMcpToolServices: McpToolServicesFactory = (env) =>
             const repository = makeMcpRepository(d1);
             return {
                 reader,
-                subscriptions: subscriptions.service,
-                limitFeedAdd: subscriptions.limitFeedAdd,
+                subscriptions,
                 fullContent,
                 limitFullContent: (userId: number) =>
                     fullContentRateLimit(env, userId),

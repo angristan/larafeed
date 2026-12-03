@@ -1,23 +1,21 @@
-import { Effect } from 'effect';
+import { Effect, Layer } from 'effect';
+import { TestClock } from 'effect/testing';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AuthConfig } from '../auth/config';
 import { AuthenticationFailed } from '../auth/errors';
 import type { AuthService } from '../auth/service';
+import { NotFound, RateLimited } from '../errors';
+import { Auth } from '../http/route';
+import { Reader, type ReaderService } from '../reader/service';
 import {
-    SubscriptionNotFound,
-    SubscriptionRateLimited,
-} from '../subscriptions/errors';
-import type { SubscriptionService } from '../subscriptions/service';
-import { CompatibilityRateLimited } from './errors';
-import {
-    type CompatibilityRepository,
-    MAX_GOOGLE_CONTENT_ITEMS,
-} from './repository';
+    type SubscriptionService,
+    Subscriptions,
+} from '../subscriptions/service';
+import { Compat, MAX_GOOGLE_CONTENT_ITEMS } from './repository';
 import {
     type CompatibilityRouteDependencies,
-    type CompatibilityRuntime,
     registerCompatibilityRoutes,
 } from './routes';
 
@@ -34,8 +32,9 @@ const authentication = {
 
 const makeHarness = (overrides: {
     readonly service?: Partial<AuthService>;
-    readonly repository?: Partial<CompatibilityRepository>;
-    readonly subscriptions?: Partial<CompatibilityRuntime['subscriptions']>;
+    readonly compat?: Partial<Compat['Service']>;
+    readonly reader?: Partial<ReaderService>;
+    readonly subscriptions?: Partial<SubscriptionService>;
     readonly loginRateLimit?: CompatibilityRouteDependencies['loginRateLimit'];
     readonly syncRateLimit?: CompatibilityRouteDependencies['syncRateLimit'];
 }) => {
@@ -50,7 +49,7 @@ const makeHarness = (overrides: {
             ? Effect.succeed(authentication)
             : Effect.fail(new AuthenticationFailed()),
     );
-    const repository: CompatibilityRepository = {
+    const compat = {
         getProfile: () =>
             Effect.succeed({
                 id: 72,
@@ -109,6 +108,9 @@ const makeHarness = (overrides: {
                     },
                 ],
             }),
+        ...overrides.compat,
+    } as Compat['Service'];
+    const reader = {
         setRead: () =>
             Effect.succeed({
                 entryId: 4_660,
@@ -131,33 +133,40 @@ const makeHarness = (overrides: {
                 archived: false,
                 archivedAt: null,
             }),
-        setReadMany: (_userId, entryIds) => Effect.succeed(entryIds.length),
-        setStarredMany: (_userId, entryIds) => Effect.succeed(entryIds.length),
-        ...overrides.repository,
+        setReadMany: (_userId: number, entryIds: readonly number[]) =>
+            Effect.succeed(entryIds.length),
+        setStarredMany: (_userId: number, entryIds: readonly number[]) =>
+            Effect.succeed(entryIds.length),
+        ...overrides.reader,
+    } as ReaderService;
+    const auth = {
+        config: {} as AuthConfig,
+        service: {
+            authenticateAppToken,
+            authenticateAppTokenCredential,
+            authenticateFeverApiKey,
+            ...overrides.service,
+        } as AuthService,
     };
-    const runtime: CompatibilityRuntime = {
-        auth: {
-            config: {} as AuthConfig,
-            service: {
-                authenticateAppToken,
-                authenticateAppTokenCredential,
-                authenticateFeverApiKey,
-                ...overrides.service,
-            } as AuthService,
-        },
-        repository,
-        subscriptions: {
-            service: {} as SubscriptionService,
-            limitFeedAdd: () => Effect.void,
-            ...overrides.subscriptions,
-        },
-        now: () => 1_800_000_000_000,
-    };
+    const subscriptions = {
+        limitFeedAdd: () => Effect.void,
+        ...overrides.subscriptions,
+    } as SubscriptionService;
+    const services = () =>
+        Layer.mergeAll(
+            Layer.succeed(Auth, auth),
+            Layer.succeed(Compat, compat),
+            Layer.succeed(Reader, reader),
+            Layer.succeed(Subscriptions, subscriptions),
+            Layer.effectDiscard(TestClock.setTime(1_800_000_000_000)).pipe(
+                Layer.provideMerge(TestClock.layer()),
+            ),
+        );
     const rateKeys: string[] = [];
     const loginRateKeys: string[] = [];
     const syncRateKeys: string[] = [];
     const app = registerCompatibilityRoutes(new Hono<{ Bindings: Env }>(), {
-        runtimeFactory: () => Effect.succeed(runtime),
+        services,
         loginRateLimit: (env, key) => {
             rateKeys.push(key);
             loginRateKeys.push(key);
@@ -235,7 +244,7 @@ describe('compatibility protocol routes', () => {
 
     it('rate-limits invalid Google credentials by IP before verification', async () => {
         const harness = makeHarness({
-            syncRateLimit: () => Effect.fail(new CompatibilityRateLimited()),
+            syncRateLimit: () => Effect.fail(new RateLimited()),
         });
         const response = await harness.app.request(
             '/api/reader/reader/api/0/user-info',
@@ -260,7 +269,7 @@ describe('compatibility protocol routes', () => {
 
     it('rate-limits invalid Fever credentials by IP before verification', async () => {
         const harness = makeHarness({
-            syncRateLimit: () => Effect.fail(new CompatibilityRateLimited()),
+            syncRateLimit: () => Effect.fail(new RateLimited()),
         });
         const response = await harness.app.request(
             '/api/fever/',
@@ -290,7 +299,7 @@ describe('compatibility protocol routes', () => {
 
     it('routes Reeder bursts around the strict login limiter', async () => {
         const harness = makeHarness({
-            loginRateLimit: () => Effect.fail(new CompatibilityRateLimited()),
+            loginRateLimit: () => Effect.fail(new RateLimited()),
             syncRateLimit: () => Effect.void,
         });
         const request = () =>
@@ -396,7 +405,7 @@ describe('compatibility protocol routes', () => {
 
     it('passes Google item-ID time bounds to the repository', async () => {
         const listItemIds = vi.fn(() => Effect.succeed([4_661, 4_660]));
-        const harness = makeHarness({ repository: { listItemIds } });
+        const harness = makeHarness({ compat: { listItemIds } });
         const response = await harness.app.request(
             '/api/reader/reader/api/0/stream/items/ids?xt=user/-/state/com.google/read&n=20&ot=1700000000&nt=1700000100',
             { headers: { Authorization: 'GoogleLogin auth=opaque-token' } },
@@ -483,7 +492,7 @@ describe('compatibility protocol routes', () => {
 
     it('accepts NetNewsWire content batches up to the item cap', async () => {
         const findEntries = vi.fn(() => Effect.succeed([]));
-        const harness = makeHarness({ repository: { findEntries } });
+        const harness = makeHarness({ compat: { findEntries } });
         const request = (count: number) => {
             const body = new URLSearchParams({
                 T: 'opaque-token',
@@ -581,7 +590,7 @@ describe('compatibility protocol routes', () => {
                 Effect.succeed(ids.length),
         );
         const harness = makeHarness({
-            repository: { setReadMany, setStarredMany },
+            reader: { setReadMany, setStarredMany },
         });
         const edit = (body: URLSearchParams) =>
             harness.app.request(
@@ -609,13 +618,11 @@ describe('compatibility protocol routes', () => {
             72,
             [4_660, 4_661],
             true,
-            1_800_000_000_000,
         );
         expect(setStarredMany).toHaveBeenCalledExactlyOnceWith(
             72,
             [4_660, 4_661],
             false,
-            1_800_000_000_000,
         );
 
         const tooMany = new URLSearchParams(
@@ -652,7 +659,8 @@ describe('compatibility protocol routes', () => {
             Effect.succeed({ total: 1, entries: [] }),
         );
         const harness = makeHarness({
-            repository: { setStarred, listFeverItems },
+            reader: { setStarred },
+            compat: { listFeverItems },
         });
         const key = '00000000000000000000000000000000';
         const response = await harness.app.request(
@@ -682,12 +690,7 @@ describe('compatibility protocol routes', () => {
             saved_item_ids: '4660',
         });
         expect(listFeverItems).toHaveBeenCalledWith(72, { sinceId: 10 });
-        expect(setStarred).toHaveBeenCalledWith(
-            72,
-            4_660,
-            true,
-            1_800_000_000_000,
-        );
+        expect(setStarred).toHaveBeenCalledWith(72, 4_660, true);
         expect(harness.rateKeys).toEqual([
             'compat:fever:pre-auth:local-development',
             'compat:fever:token:91',
@@ -730,17 +733,15 @@ describe('Google Reader subscription writes', () => {
         // The lookup still sees the subscription, but the delete finds nothing.
         const { app } = makeHarness({
             subscriptions: {
-                service: {
-                    findSubscribedFeed: () =>
-                        Effect.succeed({
-                            feedId: 8,
-                            categoryId: 7,
-                            categoryName: 'News',
-                            feedName: 'Feed',
-                            customFeedName: null,
-                        }),
-                    unsubscribe: () => Effect.fail(new SubscriptionNotFound()),
-                } as unknown as SubscriptionService,
+                findSubscribedFeed: () =>
+                    Effect.succeed({
+                        feedId: 8,
+                        categoryId: 7,
+                        categoryName: 'News',
+                        feedName: 'Feed',
+                        customFeedName: null,
+                    }),
+                unsubscribe: () => Effect.fail(new NotFound()),
             },
         });
         const response = await app.request(
@@ -754,10 +755,8 @@ describe('Google Reader subscription writes', () => {
         const subscribeFirstCandidate = vi.fn();
         const { app } = makeHarness({
             subscriptions: {
-                service: {
-                    subscribeFirstCandidate,
-                } as unknown as SubscriptionService,
-                limitFeedAdd: () => Effect.fail(new SubscriptionRateLimited()),
+                subscribeFirstCandidate,
+                limitFeedAdd: () => Effect.fail(new RateLimited()),
             },
         });
         const response = await app.request(

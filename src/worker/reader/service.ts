@@ -108,6 +108,11 @@ export const subscriptionUnreadCount = sql<number>`${f.entryCount} - ${fs.readTh
             THEN 1 ELSE 0 END)
         - (CASE WHEN ${ci.entryId} > ${watermark} THEN 1 ELSE 0 END)
     END), 0)`;
+/** The join that subscriptionTotalCount and subscriptionUnreadCount read. */
+export const countedInteractions = {
+    table: ci,
+    on: and(eq(ci.userId, fs.userId), eq(ci.feedId, fs.feedId)),
+};
 export const subscriptionCounts = (db: Db, where: SQL | undefined) =>
     db
         .select({

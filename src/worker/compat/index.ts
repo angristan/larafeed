@@ -1,7 +1,5 @@
 export {
     type CompatibilityRouteDependencies,
-    type CompatibilityRuntime,
-    type CompatibilityRuntimeFactory,
-    defaultCompatibilityRuntimeFactory,
+    compatibilityServices,
     registerCompatibilityRoutes,
 } from './routes';

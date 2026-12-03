@@ -2,11 +2,11 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { makeCompatibilityRepository } from '../compat/repository';
+import { Compat } from '../compat/repository';
 import { makeD1 } from '../infrastructure/d1';
 import { OPML_IMPORT_JOB_KIND, OPML_IMPORT_TOPIC } from '../opml/types';
 import { Reader } from '../reader/service';
-import { makeSubscriptionRepository } from '../subscriptions/repository';
+import { SubscriptionRepository } from '../subscriptions/repository';
 import { atTime, buildService } from '../test/services';
 import { RefreshLeaseLostError } from './errors';
 import { makeJobOrchestrator } from './orchestration';
@@ -463,7 +463,7 @@ describe('durable feed refresh jobs', () => {
         expect(newestEntryId).toBeGreaterThan(lateOldEntryId);
         await expect(
             run(
-                makeCompatibilityRepository(d1).listFeverItems(userId, {
+                buildService(Compat.make).listFeverItems(userId, {
                     sinceId: lateOldEntryId,
                 }),
             ).then((page) => page.entries.map((entry) => entry.id)),
@@ -2144,25 +2144,26 @@ describe('durable feed refresh jobs', () => {
             { userId, filterRevision: 0 },
         ]);
 
-        const subscriptions = makeSubscriptionRepository(d1);
+        const subscriptions = buildService(SubscriptionRepository.make);
         const window = await run(
             subscriptions.filterEntryWindow(userId, feedId),
         );
         await run(
-            subscriptions.updateSubscriptionWithFilterRebuild(
-                userId,
-                feedId,
-                categoryId,
-                null,
-                {
-                    excludeTitle: ['New'],
-                    excludeContent: [],
-                    excludeAuthor: [],
-                },
-                window.filterRevision,
-                window.throughId ?? 0,
-                [firstEntryId],
-                now + 1,
+            atTime(now + 1)(
+                subscriptions.updateSubscriptionWithFilterRebuild(
+                    userId,
+                    feedId,
+                    categoryId,
+                    null,
+                    {
+                        excludeTitle: ['New'],
+                        excludeContent: [],
+                        excludeAuthor: [],
+                    },
+                    window.filterRevision,
+                    window.throughId ?? 0,
+                    [firstEntryId],
+                ),
             ),
         );
 

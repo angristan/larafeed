@@ -1,4 +1,4 @@
-import { type Column, type SQL, sql } from 'drizzle-orm';
+import { type Column, is, SQL, sql } from 'drizzle-orm';
 import type { BatchItem, BatchResponse } from 'drizzle-orm/batch';
 import { drizzle } from 'drizzle-orm/d1';
 import { Context, Effect, Layer } from 'effect';
@@ -42,6 +42,21 @@ export type Db = ReturnType<typeof make>['db'];
  */
 export const inIds = (column: Column, ids: readonly number[]): SQL =>
     sql`${column} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`;
+
+/**
+ * The fields of an INSERT ... SELECT, which lists every column in table
+ * order. Each computed value is aliased by its key: Drizzle's types reject
+ * unaliased SQL in a nested select.
+ */
+export const insertRow = <T extends Record<string, unknown>>(fields: T) =>
+    Object.fromEntries(
+        Object.entries(fields).map(([key, field]) => [
+            key,
+            is(field, SQL) ? field.as(key) : field,
+        ]),
+    ) as {
+        [K in keyof T]: T[K] extends SQL<infer V> ? SQL.Aliased<V> : T[K];
+    };
 
 export class Database extends Context.Service<
     Database,

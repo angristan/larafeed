@@ -1,15 +1,5 @@
 import { Schema } from 'effect';
 
-export class SubscriptionValidationError extends Schema.TaggedError<SubscriptionValidationError>()(
-    'SubscriptionValidationError',
-    {},
-) {}
-
-export class SubscriptionNotFound extends Schema.TaggedError<SubscriptionNotFound>()(
-    'SubscriptionNotFound',
-    {},
-) {}
-
 export class SubscriptionConflict extends Schema.TaggedError<SubscriptionConflict>()(
     'SubscriptionConflict',
     {
@@ -22,26 +12,6 @@ export class SubscriptionConflict extends Schema.TaggedError<SubscriptionConflic
             'filter_rebuild_stale',
         ]),
     },
-) {}
-
-export class SubscriptionStorageError extends Schema.TaggedError<SubscriptionStorageError>()(
-    'SubscriptionStorageError',
-    {
-        operation: Schema.String,
-        cause: Schema.Defect(),
-    },
-) {}
-
-export class SubscriptionInvariantError extends Schema.TaggedError<SubscriptionInvariantError>()(
-    'SubscriptionInvariantError',
-    {
-        operation: Schema.String,
-    },
-) {}
-
-export class SubscriptionRateLimited extends Schema.TaggedError<SubscriptionRateLimited>()(
-    'SubscriptionRateLimited',
-    {},
 ) {}
 
 export class SubscriptionFeedError extends Schema.TaggedError<SubscriptionFeedError>()(

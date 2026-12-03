@@ -3,14 +3,17 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { makeD1 } from '../infrastructure/d1';
+import { Reader } from '../reader/service';
+import { atTime, buildService } from '../test/services';
 import {
+    Compat,
     MAX_FEVER_ITEMS,
     MAX_GOOGLE_CONTENT_ITEMS,
-    makeCompatibilityRepository,
 } from './repository';
 
 const d1 = makeD1(env.DB);
-const repository = makeCompatibilityRepository(d1);
+const repository = buildService(Compat.make);
+const reader = buildService(Reader.make({ proxyImages: false }));
 const now = 1_850_000_000_000;
 const bytes = (value: number) => new Uint8Array(32).fill(value % 251 || 1);
 
@@ -138,7 +141,7 @@ describe('compatibility D1 repository', () => {
         ).resolves.toEqual([entryId]);
 
         await Effect.runPromise(
-            repository.setStarred(ownerId, entryId, true, now + 1),
+            atTime(now + 1)(reader.setStarred(ownerId, entryId, true)),
         );
         expect(
             await env.DB.prepare(
@@ -148,7 +151,7 @@ describe('compatibility D1 repository', () => {
                 .first<number>('count'),
         ).toBe(1);
         await Effect.runPromise(
-            repository.setStarred(ownerId, entryId, false, now + 2),
+            atTime(now + 2)(reader.setStarred(ownerId, entryId, false)),
         );
         expect(
             await env.DB.prepare(
@@ -206,21 +209,23 @@ describe('compatibility D1 repository', () => {
 
         await expect(
             Effect.runPromise(
-                repository.setReadMany(
-                    ownerId,
-                    [...ownerIds, otherEntryId, 7_499_999],
-                    true,
-                    now + 1,
+                atTime(now + 1)(
+                    reader.setReadMany(
+                        ownerId,
+                        [...ownerIds, otherEntryId, 7_499_999],
+                        true,
+                    ),
                 ),
             ),
         ).resolves.toBe(count);
         await expect(
             Effect.runPromise(
-                repository.setStarredMany(
-                    ownerId,
-                    [firstId, firstId + count - 1, otherEntryId],
-                    true,
-                    now + 2,
+                atTime(now + 2)(
+                    reader.setStarredMany(
+                        ownerId,
+                        [firstId, firstId + count - 1, otherEntryId],
+                        true,
+                    ),
                 ),
             ),
         ).resolves.toBe(2);
@@ -234,7 +239,7 @@ describe('compatibility D1 repository', () => {
         ).toEqual([firstId, firstId + count - 1]);
 
         await Effect.runPromise(
-            repository.setReadMany(ownerId, ownerIds, false, now + 3),
+            atTime(now + 3)(reader.setReadMany(ownerId, ownerIds, false)),
         );
         // The entries are unread by default again, so only starred rows stay.
         expect(await interactions(ownerId)).toEqual([

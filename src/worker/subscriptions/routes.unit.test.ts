@@ -4,7 +4,7 @@ import {
     MoveSubscriptionResponse,
     SubscriptionManagementResponse,
 } from '@shared/http';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -12,9 +12,10 @@ import type { AuthConfig } from '../auth/config';
 import { CsrfInvalid } from '../auth/errors';
 import type { AuthRuntime } from '../auth/routes';
 import type { AuthenticatedSession, AuthService } from '../auth/service';
+import { Auth } from '../http/route';
 import { SubscriptionConflict, SubscriptionFeedError } from './errors';
 import { registerSubscriptionRoutes } from './routes';
-import type { SubscriptionService } from './service';
+import { type SubscriptionService, Subscriptions } from './service';
 
 const origin = 'https://larafeed-test.stanislas.cloud';
 const config = {
@@ -109,6 +110,7 @@ const subscriptionService = (
         deleteCategory: () => Effect.void,
         updateSubscription: () => Effect.succeed({ subscription }),
         unsubscribe: () => Effect.void,
+        limitFeedAdd: () => Effect.void,
         ...overrides,
     }) as SubscriptionService;
 const app = (
@@ -118,12 +120,11 @@ const app = (
     const hono = new Hono<{ Bindings: Env }>();
     const authRuntime: AuthRuntime = { config, service: auth };
     registerSubscriptionRoutes(hono, {
-        runtimeFactory: () =>
-            Effect.succeed({
-                auth: authRuntime,
-                service,
-                limitFeedAdd: () => Effect.void,
-            }),
+        services: () =>
+            Layer.merge(
+                Layer.succeed(Auth, authRuntime),
+                Layer.succeed(Subscriptions, service),
+            ),
     });
     return hono;
 };

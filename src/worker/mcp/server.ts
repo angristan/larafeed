@@ -15,10 +15,6 @@ import {
 import { safeErrorClass, spanNames, traceAsync } from '../observability';
 import type { ReaderEntryScope } from '../reader/service';
 import { SearchQueryError, toFtsQuery } from '../search/query';
-import type {
-    SubscriptionRateLimited,
-    SubscriptionStorageError,
-} from '../subscriptions/errors';
 import type { SubscriptionService } from '../subscriptions/service';
 import { registerEntriesView, toShowEntry } from './app';
 import {
@@ -41,12 +37,6 @@ export interface McpToolServices extends EntryContentServices {
         entryIds: readonly number[],
         maxChars: number,
     ) => Effect.Effect<ReadonlyMap<number, string>, unknown>;
-    readonly limitFeedAdd: (
-        userId: number,
-    ) => Effect.Effect<
-        void,
-        SubscriptionRateLimited | SubscriptionStorageError
-    >;
 }
 
 const SERVER_INFO = { name: 'larafeed', version: '1.0.0' } as const;
@@ -267,10 +257,8 @@ const expectedFailureMessage = (error: unknown): string | undefined => {
         case 'ToolInputError':
             return (error as ToolInputError).message;
         case 'NotFound':
-        case 'SubscriptionNotFound':
             return 'Not found. The entry or feed does not exist in this account.';
         case 'ValidationError':
-        case 'SubscriptionValidationError':
             return 'Invalid arguments.';
         case 'SubscriptionConflict':
             return `Conflict: ${String(Reflect.get(error as object, 'reason'))}.`;
@@ -280,10 +268,9 @@ const expectedFailureMessage = (error: unknown): string | undefined => {
                     String(Reflect.get(error as object, 'reason'))
                 ] ?? 'The feed could not be added.'
             );
-        case 'SubscriptionRateLimited':
+        case 'RateLimited':
             return 'Too many subscription attempts. Try again in a minute.';
         case 'StorageError':
-        case 'SubscriptionStorageError':
             return 'Larafeed is temporarily unavailable. Try again.';
         default:
             return undefined;
@@ -894,7 +881,7 @@ export const makeMcpServer = (
                                 'Pass exactly one of categoryId (existing) or categoryName (new). list_subscriptions shows category IDs.',
                         });
                     }
-                    yield* services.limitFeedAdd(userId);
+                    yield* subscriptions.limitFeedAdd(userId);
                     const result = yield* subscriptions.createSubscription(
                         userId,
                         {
