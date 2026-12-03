@@ -337,7 +337,7 @@ async function mockReaderApi(
                 json({
                     ...entry,
                     contentHtml:
-                        '<p>Article text with a <a href="https://publisher.example.test/linked">linked page</a>.</p><img src="/api/images/entries/41/1">',
+                        '<p>Article text with a <a href="https://publisher.example.test/linked">linked page</a>.</p><img src="/api/images/entries/41/1"><figure><pre><code>const answer = 42;</code></pre></figure>',
                     readChangedAt: null,
                     starredAt: null,
                     archivedAt: null,
@@ -1008,4 +1008,17 @@ test('tunes the article text from the toolbar and keeps the choice', async ({
     await expect(page.locator('h1')).toHaveText('Entry 2');
     await expect(article).toHaveAttribute('data-typeface', 'serif');
     await expect(article).toHaveAttribute('data-width', 'wide');
+});
+
+test('lines up code blocks wrapped in a figure with the text', async ({
+    page,
+}) => {
+    await mockReaderApi(page);
+    await page.goto('/feeds?filter=all&order_by=published_at&entry=41');
+    const body = page.locator('[class*="articleContent"]').first();
+    const paragraph = await body.locator('p').first().boundingBox();
+    const code = await body.locator('figure pre').boundingBox();
+
+    expect(code?.x).toBe(paragraph?.x);
+    expect(code?.width).toBe(paragraph?.width);
 });

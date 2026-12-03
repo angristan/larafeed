@@ -591,6 +591,12 @@
     background: transparent;
 }
 
+/* Some feeds (Expressive Code, for one) wrap code blocks in <figure>.
+   Drop the browser's side margins so the block lines up with the text. */
+.articleContent :global(figure) {
+    margin-inline: 0;
+}
+
 .articleContent :global(blockquote) {
     padding: var(--ds-space-3) var(--ds-space-4);
     margin: var(--ds-space-5) 0;
