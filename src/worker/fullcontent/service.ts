@@ -3,17 +3,8 @@ import { Effect } from 'effect';
 
 import { MAX_CONTENT_BYTES, sanitizeArticleHtml } from '../feeds/sanitize';
 import type { SummaryConfig } from '../summaries/config';
-import { SummaryProviderError } from '../summaries/errors';
 import type { SummaryProvider } from '../summaries/provider';
-import {
-    articleText,
-    providerHtml,
-    SUMMARY_EMPTY_CONTENT_HTML,
-    SUMMARY_MAX_ARTICLE_BYTES,
-    SUMMARY_MAX_HTML_BYTES,
-    SUMMARY_MAX_TITLE_BYTES,
-    truncateUtf8,
-} from '../summaries/service';
+import { summarizeArticle } from '../summaries/text';
 import type { FullContentConfig } from './config';
 import {
     FullContentDisabled,
@@ -47,14 +38,6 @@ export interface FullContentServiceDependencies {
 }
 
 const utf8 = new TextEncoder();
-
-const articleBaseUrl = (url: string): URL => {
-    try {
-        return new URL(url);
-    } catch {
-        return new URL('https://larafeed.invalid/');
-    }
-};
 
 export const makeFullContentService = (
     dependencies: FullContentServiceDependencies,
@@ -166,35 +149,15 @@ export const makeFullContentService = (
                     );
                 }
 
-                const text = truncateUtf8(
-                    articleText(record.html, articleBaseUrl(record.sourceUrl)),
-                    SUMMARY_MAX_ARTICLE_BYTES,
+                const html = yield* summarizeArticle(
+                    provider,
+                    {
+                        title: entry.title,
+                        html: record.html,
+                        url: record.sourceUrl,
+                    },
+                    'fullContent.provider.missing',
                 );
-                let html = SUMMARY_EMPTY_CONTENT_HTML;
-                if (text.length > 0) {
-                    const title = truncateUtf8(
-                        entry.title.trim() || 'Untitled article',
-                        SUMMARY_MAX_TITLE_BYTES,
-                    );
-                    const generated = yield* provider.generate({
-                        title,
-                        articleText: text,
-                    });
-                    html = providerHtml(generated);
-                    if (
-                        html.length === 0 ||
-                        utf8.encode(html).byteLength > SUMMARY_MAX_HTML_BYTES
-                    ) {
-                        return yield* Effect.fail(
-                            new SummaryProviderError({
-                                kind:
-                                    html.length === 0
-                                        ? 'invalid_response'
-                                        : 'output_too_large',
-                            }),
-                        );
-                    }
-                }
 
                 // Concurrent generations both write an equivalent summary;
                 // a re-fetch resets the summary together with the content.

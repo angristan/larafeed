@@ -2,17 +2,16 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
+import { NotFound } from '../errors';
 import { makeD1 } from '../infrastructure/d1';
-import {
-    SummaryContentChanged,
-    SummaryGenerationInProgress,
-    SummaryNotFound,
-} from './errors';
-import { makeSummaryRepository } from './repository';
-import { makeSummaryService, SUMMARY_EMPTY_CONTENT_HTML } from './service';
+import { atTime, buildService } from '../test/services';
+import { SummaryContentChanged, SummaryGenerationInProgress } from './errors';
+import { SummaryRepository } from './repository';
+import { Summaries } from './service';
+import { SUMMARY_EMPTY_CONTENT_HTML } from './text';
 
 const d1 = makeD1(env.DB);
-const repository = makeSummaryRepository(d1);
+const repository = buildService(SummaryRepository.make);
 const now = 1_900_000_000_000;
 const bytes = (value: number) => new Uint8Array(32).fill(value % 255 || 1);
 const key = {
@@ -126,7 +125,7 @@ describe('summary D1 repository', () => {
             Effect.runPromise(
                 repository.findOwnedEntry(otherUserId, entryId, key),
             ),
-        ).rejects.toBeInstanceOf(SummaryNotFound);
+        ).rejects.toBeInstanceOf(NotFound);
 
         const contentHash = owned.contentHash ?? new Uint8Array();
         await expect(
@@ -193,26 +192,29 @@ describe('summary D1 repository', () => {
         );
 
         let providerCalls = 0;
-        const service = makeSummaryService({
-            config: {
-                enabled: true,
-                gatewayName: 'larafeed-ai',
-                model: key.model,
-                promptVersion: 'entry-summary-v1',
-            },
-            repository,
-            provider: {
-                generate: () => {
-                    providerCalls += 1;
-                    return Effect.succeed('<p>Unused.</p>');
+        const service = buildService(
+            Summaries.make({
+                config: {
+                    enabled: true,
+                    gatewayName: 'larafeed-ai',
+                    model: key.model,
+                    promptVersion: 'entry-summary-v1',
                 },
-            },
-            now: () => now + 2,
-            generateId: () => Effect.succeed(125_001),
-        });
+                provider: {
+                    generate: () => {
+                        providerCalls += 1;
+                        return Effect.succeed('<p>Unused.</p>');
+                    },
+                },
+                limiter: env.AUTH_RATE_LIMITER,
+                generateId: () => Effect.succeed(125_001),
+            }).pipe(Effect.provideService(SummaryRepository, repository)),
+        );
 
         await expect(
-            Effect.runPromise(service.generate(userId, entryId)),
+            Effect.runPromise(
+                atTime(now + 2)(service.generate(userId, entryId)),
+            ),
         ).resolves.toMatchObject({
             summary: { html: SUMMARY_EMPTY_CONTENT_HTML },
         });

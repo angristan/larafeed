@@ -5,16 +5,7 @@ export class SummaryConfigError extends Schema.TaggedError<SummaryConfigError>()
     {},
 ) {}
 
-export class SummaryValidationError extends Schema.TaggedError<SummaryValidationError>()(
-    'SummaryValidationError',
-    {},
-) {}
-
-export class SummaryNotFound extends Schema.TaggedError<SummaryNotFound>()(
-    'SummaryNotFound',
-    {},
-) {}
-
+/** The entry has no stored content, so there is nothing to summarize. */
 export class SummaryContentUnavailable extends Schema.TaggedError<SummaryContentUnavailable>()(
     'SummaryContentUnavailable',
     {},
@@ -22,11 +13,6 @@ export class SummaryContentUnavailable extends Schema.TaggedError<SummaryContent
 
 export class SummaryFeatureDisabled extends Schema.TaggedError<SummaryFeatureDisabled>()(
     'SummaryFeatureDisabled',
-    {},
-) {}
-
-export class SummaryRateLimited extends Schema.TaggedError<SummaryRateLimited>()(
-    'SummaryRateLimited',
     {},
 ) {}
 
@@ -38,21 +24,6 @@ export class SummaryGenerationInProgress extends Schema.TaggedError<SummaryGener
 export class SummaryContentChanged extends Schema.TaggedError<SummaryContentChanged>()(
     'SummaryContentChanged',
     {},
-) {}
-
-export class SummaryStorageError extends Schema.TaggedError<SummaryStorageError>()(
-    'SummaryStorageError',
-    {
-        operation: Schema.String,
-        cause: Schema.Defect(),
-    },
-) {}
-
-export class SummaryInvariantError extends Schema.TaggedError<SummaryInvariantError>()(
-    'SummaryInvariantError',
-    {
-        operation: Schema.String,
-    },
 ) {}
 
 export const SummaryProviderFailureKind = Schema.Literals([

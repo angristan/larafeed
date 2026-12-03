@@ -1,18 +1,16 @@
 import { ApiErrorResponse, EntrySummaryResponse } from '@shared/http';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthConfig } from '../auth/config';
 import { CsrfInvalid } from '../auth/errors';
 import type { AuthRuntime } from '../auth/routes';
 import type { AuthenticatedSession, AuthService } from '../auth/service';
-import {
-    SummaryFeatureDisabled,
-    SummaryGenerationInProgress,
-    SummaryNotFound,
-} from './errors';
+import { NotFound, RateLimited } from '../errors';
+import { Auth } from '../http/route';
+import { SummaryFeatureDisabled, SummaryGenerationInProgress } from './errors';
 import { registerSummaryRoutes } from './routes';
-import type { SummaryService } from './service';
+import { Summaries, type SummaryService } from './service';
 
 const origin = 'https://larafeed-test.stanislas.cloud';
 const config: AuthConfig = {
@@ -74,6 +72,7 @@ const makeSummaryService = (
     ({
         get: () => Effect.succeed(EntrySummaryResponse.make({ summary: null })),
         generate: () => Effect.succeed(response),
+        limit: () => Effect.void,
         ...overrides,
     }) as SummaryService;
 
@@ -84,7 +83,11 @@ const makeApp = (
     const app = new Hono<{ Bindings: Env }>();
     const auth: AuthRuntime = { config, service: authService };
     registerSummaryRoutes(app, {
-        runtimeFactory: () => Effect.succeed({ auth, service }),
+        services: () =>
+            Layer.merge(
+                Layer.succeed(Auth, auth),
+                Layer.succeed(Summaries, service),
+            ),
     });
     return app;
 };
@@ -100,8 +103,6 @@ const post = {
     },
     body: '{}',
 };
-const envWithLimit = (limit: ReturnType<typeof vi.fn>) =>
-    ({ AUTH_RATE_LIMITER: { limit } }) as unknown as Env;
 
 describe('summary routes', () => {
     it('returns a side-effect-free authenticated GET response', async () => {
@@ -126,7 +127,7 @@ describe('summary routes', () => {
     it('maps ownership failures to an opaque not found response', async () => {
         const app = makeApp(
             makeSummaryService({
-                get: () => Effect.fail(new SummaryNotFound()),
+                get: () => Effect.fail(new NotFound()),
             }),
         );
         const result = await app.request('/api/entries/31/summary', {
@@ -139,19 +140,15 @@ describe('summary routes', () => {
     });
 
     it('requires session CSRF before consuming the per-user limit', async () => {
-        const limit = vi.fn(() => Promise.resolve({ success: true }));
+        const limit = vi.fn(() => Effect.void);
         const generate = vi.fn(() => Effect.succeed(response));
         const app = makeApp(
-            makeSummaryService({ generate }),
+            makeSummaryService({ generate, limit }),
             makeAuthService({
                 authorizeMutation: () => Effect.fail(new CsrfInvalid()),
             }),
         );
-        const result = await app.request(
-            '/api/entries/31/summary',
-            post,
-            envWithLimit(limit),
-        );
+        const result = await app.request('/api/entries/31/summary', post);
 
         expect(result.status).toBe(403);
         expect(limit).not.toHaveBeenCalled();
@@ -159,32 +156,31 @@ describe('summary routes', () => {
     });
 
     it('rate limits by authenticated user before generation', async () => {
-        const limit = vi.fn(() => Promise.resolve({ success: false }));
+        const limit = vi.fn(() => Effect.fail(new RateLimited()));
         const generate = vi.fn(() => Effect.succeed(response));
-        const app = makeApp(makeSummaryService({ generate }));
-        const result = await app.request(
-            '/api/entries/31/summary',
-            post,
-            envWithLimit(limit),
-        );
+        const app = makeApp(makeSummaryService({ generate, limit }));
+        const result = await app.request('/api/entries/31/summary', post);
 
         expect(result.status).toBe(429);
-        expect(limit).toHaveBeenCalledWith({ key: 'summary:7' });
+        expect(
+            Schema.decodeUnknownSync(ApiErrorResponse)(await result.json()),
+        ).toEqual({
+            error: {
+                code: 'rate_limited',
+                message: 'Too many summary requests',
+            },
+        });
+        expect(limit).toHaveBeenCalledWith(7);
         expect(generate).not.toHaveBeenCalled();
     });
 
     it('returns a safe unavailable response when generation is disabled', async () => {
-        const limit = vi.fn(() => Promise.resolve({ success: true }));
         const app = makeApp(
             makeSummaryService({
                 generate: () => Effect.fail(new SummaryFeatureDisabled()),
             }),
         );
-        const result = await app.request(
-            '/api/entries/31/summary',
-            post,
-            envWithLimit(limit),
-        );
+        const result = await app.request('/api/entries/31/summary', post);
 
         expect(result.status).toBe(503);
         expect(
@@ -198,17 +194,12 @@ describe('summary routes', () => {
     });
 
     it('returns a safe conflict while the same summary is generating', async () => {
-        const limit = vi.fn(() => Promise.resolve({ success: true }));
         const app = makeApp(
             makeSummaryService({
                 generate: () => Effect.fail(new SummaryGenerationInProgress()),
             }),
         );
-        const result = await app.request(
-            '/api/entries/31/summary',
-            post,
-            envWithLimit(limit),
-        );
+        const result = await app.request('/api/entries/31/summary', post);
 
         expect(result.status).toBe(409);
         expect(
@@ -224,16 +215,11 @@ describe('summary routes', () => {
     it('authorizes and schema-encodes a successful generation', async () => {
         const authorizeMutation = vi.fn(() => Effect.succeed(undefined));
         const generate = vi.fn(() => Effect.succeed(response));
-        const limit = vi.fn(() => Promise.resolve({ success: true }));
         const app = makeApp(
             makeSummaryService({ generate }),
             makeAuthService({ authorizeMutation }),
         );
-        const result = await app.request(
-            '/api/entries/31/summary',
-            post,
-            envWithLimit(limit),
-        );
+        const result = await app.request('/api/entries/31/summary', post);
 
         expect(result.status).toBe(200);
         expect(generate).toHaveBeenCalledWith(7, 31);

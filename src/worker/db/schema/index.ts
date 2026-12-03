@@ -9,3 +9,4 @@ export * from './charts';
 export * from './feeds';
 export * from './reader';
 export * from './subscriptions';
+export * from './summaries';

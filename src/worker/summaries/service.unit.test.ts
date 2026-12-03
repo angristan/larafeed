@@ -1,8 +1,9 @@
 import { Effect } from 'effect';
+import { TestClock } from 'effect/testing';
 import type { Nodes } from 'hast';
 import { fromHtml } from 'hast-util-from-html';
 import { describe, expect, it, vi } from 'vitest';
-
+import { RateLimited } from '../errors';
 import type { SummaryConfig } from './config';
 import {
     SummaryContentChanged,
@@ -11,14 +12,19 @@ import {
     SummaryProviderError,
 } from './errors';
 import type { SummaryProvider } from './provider';
-import type { OwnedSummaryEntry, SummaryRepository } from './repository';
+import { SummaryRepository } from './repository';
+import { Summaries, type SummaryOptions } from './service';
 import {
-    makeSummaryService,
     providerHtml,
     SUMMARY_EMPTY_CONTENT_HTML,
     SUMMARY_MAX_ARTICLE_BYTES,
     SUMMARY_MAX_HTML_BYTES,
-} from './service';
+} from './text';
+
+type Repository = SummaryRepository['Service'];
+type OwnedSummaryEntry = Effect.Success<
+    ReturnType<Repository['findOwnedEntry']>
+>;
 
 const config: SummaryConfig = {
     enabled: true,
@@ -43,11 +49,17 @@ const cached = {
     generatedAt: 1_900_000_000_000,
 };
 
-const makeRepository = (owned: OwnedSummaryEntry): SummaryRepository => ({
-    findOwnedEntry: vi.fn(() => Effect.succeed(owned)),
-    claimGeneration: vi.fn(() => Effect.succeed(true)),
-    releaseGeneration: vi.fn(() => Effect.void),
-    saveSummary: vi.fn((input) =>
+const makeRepository = (owned: OwnedSummaryEntry) => ({
+    findOwnedEntry: vi.fn<Repository['findOwnedEntry']>(() =>
+        Effect.succeed(owned),
+    ),
+    claimGeneration: vi.fn<Repository['claimGeneration']>(() =>
+        Effect.succeed(true),
+    ),
+    releaseGeneration: vi.fn<Repository['releaseGeneration']>(
+        () => Effect.void,
+    ),
+    saveSummary: vi.fn<Repository['saveSummary']>((input) =>
         Effect.succeed({
             ...cached,
             id: input.id,
@@ -59,6 +71,33 @@ const makeRepository = (owned: OwnedSummaryEntry): SummaryRepository => ({
 const makeProvider = (html: string): SummaryProvider => ({
     generate: vi.fn(() => Effect.succeed(html)),
 });
+
+/** The service on a stub repository, with Effect's clock at `now()`. */
+const makeSummaryService = ({
+    repository,
+    now = () => 0,
+    ...options
+}: Partial<SummaryOptions> & {
+    readonly config: SummaryConfig;
+    readonly repository: Repository;
+    readonly now?: () => number;
+}) => {
+    const service = Effect.runSync(
+        Summaries.make({
+            limiter: { limit: () => Promise.resolve({ success: true }) },
+            ...options,
+        }).pipe(Effect.provideService(SummaryRepository, repository)),
+    );
+    return {
+        get: service.get,
+        limit: service.limit,
+        generate: (userId: number, entryId: number) =>
+            TestClock.setTime(now()).pipe(
+                Effect.andThen(service.generate(userId, entryId)),
+                Effect.provide(TestClock.layer()),
+            ),
+    };
+};
 
 describe('summary service', () => {
     it('honors the kill switch without constructing a provider', async () => {
@@ -252,6 +291,20 @@ describe('summary service', () => {
         expect(error).toBeInstanceOf(SummaryProviderError);
         expect(error).toMatchObject({ kind: 'output_too_large' });
         expect(repository.saveSummary).not.toHaveBeenCalled();
+    });
+
+    it('rate limits generation per user', async () => {
+        const limit = vi.fn(() => Promise.resolve({ success: false }));
+        const service = makeSummaryService({
+            config,
+            repository: makeRepository(entry),
+            limiter: { limit },
+        });
+
+        await expect(
+            Effect.runPromise(service.limit(7)),
+        ).rejects.toBeInstanceOf(RateLimited);
+        expect(limit).toHaveBeenCalledWith({ key: 'summary:7' });
     });
 
     it('keeps markup hidden in attribute values as text', () => {
