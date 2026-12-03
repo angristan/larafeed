@@ -795,6 +795,11 @@ test('uses a single list or detail pane on mobile with working back navigation',
         mobileToolbar.locator('[data-toolbar-actions]').boundingBox(),
     ]);
     expect(mobileToolbarBox?.height).toBeLessThanOrEqual(60);
+    // Nothing in the toolbar's source group is cut off.
+    const sourceOverflow = await mobileToolbar
+        .locator('[data-toolbar-source]')
+        .evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(sourceOverflow).toBeLessThanOrEqual(0);
     const mobileGroupCenters = [
         mobileSourceBox,
         mobileContentBox,
