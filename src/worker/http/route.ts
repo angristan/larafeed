@@ -124,7 +124,8 @@ const JSON_HEADERS = {
     'content-type': 'application/json; charset=UTF-8',
 } as const;
 
-const apiErrorResponse = (safe: ApiFailure): Response => {
+/** The JSON error response for `safe`. */
+export const apiErrorResponse = (safe: ApiFailure): Response => {
     try {
         const body = Schema.encodeUnknownSync(ApiErrorResponse)(
             ApiErrorResponse.make({
