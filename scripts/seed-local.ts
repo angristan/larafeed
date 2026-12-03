@@ -3,6 +3,7 @@
  * Fills the LOCAL D1 database with realistic reader data for development.
  *
  *   bun run db:seed:local [--user <username>] [--persist-to <dir>]
+ *                         [--fetch http://localhost:5173]
  *
  * It resets the target user's reader data first (subscriptions,
  * categories, entries of feeds only they follow, interactions, charts,
@@ -10,6 +11,9 @@
  * inserts the seed. Users, passkeys, sessions, access links, and security
  * events are left alone, so the account keeps working. Running it twice
  * gives the same data, re-anchored to the current time.
+ *
+ * With --fetch, it then runs the dev server's refresh cron until every
+ * real feed was fetched once (see scripts/seed/fetch.ts).
  *
  * Content lives in scripts/seed/data.ts, rows are built by
  * scripts/seed/plan.ts, and SQL is written by scripts/seed/sql.ts.
@@ -22,6 +26,15 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import {
+    isFailed,
+    parseFetchOrigin,
+    parseRealFeedStatus,
+    pendingFeedUrls,
+    type RealFeedStatus,
+    realFeedStatusSql,
+    scheduledUrl,
+} from './seed/fetch';
 import { buildSeedPlan, MINUTE } from './seed/plan';
 import { seedSqlFile } from './seed/sql';
 
@@ -31,6 +44,8 @@ const WRANGLER = join(ROOT, 'node_modules', '.bin', 'wrangler');
 export interface SeedOptions {
     readonly user: string | undefined;
     readonly persistTo: string | undefined;
+    /** Loopback dev server origin to run the refresh cron on. */
+    readonly fetch: string | undefined;
 }
 
 /** Parses arguments and refuses anything that could reach a remote D1. */
@@ -56,11 +71,19 @@ export const parseSeedOptions = (
         options: {
             user: { type: 'string' },
             'persist-to': { type: 'string' },
+            fetch: { type: 'string' },
         },
         strict: true,
         allowPositionals: false,
     });
-    return { user: values.user, persistTo: values['persist-to'] };
+    return {
+        user: values.user,
+        persistTo: values['persist-to'],
+        fetch:
+            values.fetch === undefined
+                ? undefined
+                : parseFetchOrigin(values.fetch),
+    };
 };
 
 const wrangler = (args: readonly string[], options: SeedOptions): string => {
@@ -178,7 +201,88 @@ const findTarget = (options: SeedOptions): Target => {
     };
 };
 
-const main = (): void => {
+/** Cron runs before --fetch gives up. Each run queues REFRESH_DUE_LIMIT feeds. */
+const MAX_CRON_RUNS = 30;
+const CRON_PAUSE_MS = 5_000;
+
+const sleep = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+const readRealFeeds = (
+    feedUrls: readonly string[],
+    options: SeedOptions,
+): RealFeedStatus[] =>
+    parseRealFeedStatus(
+        query(realFeedStatusSql(feedUrls), options)[0]?.results ?? [],
+    );
+
+const runCron = async (origin: string): Promise<void> => {
+    let response: Response;
+    try {
+        response = await fetch(scheduledUrl(origin));
+    } catch {
+        throw new Error(
+            `Could not reach ${origin}. Start the dev server first (bun run dev).`,
+        );
+    }
+    await response.body?.cancel();
+    if (!response.ok) {
+        throw new Error(
+            `${scheduledUrl(origin)} answered HTTP ${response.status}.`,
+        );
+    }
+};
+
+/**
+ * Runs the dev server's refresh cron until no real feed is still due, then
+ * prints which real feeds have entries and which failed.
+ */
+const fetchRealFeeds = async (
+    origin: string,
+    feedUrls: readonly string[],
+    options: SeedOptions,
+): Promise<void> => {
+    console.log(
+        `\nFetching ${feedUrls.length} real feeds through ${origin} (at most ${MAX_CRON_RUNS} cron runs)...`,
+    );
+    let statuses = readRealFeeds(feedUrls, options);
+    let pending = pendingFeedUrls(feedUrls, statuses, Date.now());
+    let runs = 0;
+    while (pending.length > 0 && runs < MAX_CRON_RUNS) {
+        await runCron(origin);
+        runs += 1;
+        await sleep(CRON_PAUSE_MS);
+        statuses = readRealFeeds(feedUrls, options);
+        pending = pendingFeedUrls(feedUrls, statuses, Date.now());
+        console.log(
+            `  cron run ${runs}: ${feedUrls.length - pending.length} of ${feedUrls.length} real feeds tried`,
+        );
+    }
+
+    const withEntries = statuses.filter((status) => status.entries > 0);
+    const total = withEntries.reduce((sum, status) => sum + status.entries, 0);
+    const failed = statuses.filter(isFailed);
+    console.log(
+        `${withEntries.length} of ${feedUrls.length} real feeds have entries (${total} entries).`,
+    );
+    if (failed.length > 0) {
+        console.log('Failed:');
+        for (const status of failed) {
+            console.log(
+                `  ${status.feedUrl}: ${status.lastErrorClass ?? 'error'}${status.lastErrorMessage === null ? '' : ` (${status.lastErrorMessage})`}`,
+            );
+        }
+    }
+    if (pending.length > 0) {
+        console.log(`Still due after ${runs} cron runs:
+${pending.map((url) => `  ${url}`).join('\n')}
+Check that the dev server reads the same local state as this script
+(--persist-to) and that its queue consumers run.`);
+        process.exitCode = 1;
+    }
+};
+
+const main = async (): Promise<void> => {
     const options = parseSeedOptions(process.argv.slice(2), process.env);
     const target = findTarget(options);
     // Whole minutes keep the output stable within a minute.
@@ -221,21 +325,36 @@ const main = (): void => {
   ${plan.feeds.length} feeds in ${plan.categories.length} categories (${failing} failing, ${plan.feeds.filter((feed) => feed.is_gone === 1).length} gone, ${plan.realFeedUrls.size} real feeds not fetched yet)
   ${plan.entries.length} entries, ${plan.interactions.length} interaction rows, ${plan.feedRefreshes.length} refresh history rows, ${plan.faviconAssets.length} SVG favicons
   App tokens (Google Reader and Fever clients, user ${target.user.username}):
-${plan.appTokenSecrets.map(({ name, token }) => `    ${name}: ${token}`).join('\n')}
+${plan.appTokenSecrets.map(({ name, token }) => `    ${name}: ${token}`).join('\n')}`);
 
+    const realFeedUrls = [...plan.realFeedUrls.values()];
+    if (options.fetch !== undefined) {
+        await fetchRealFeeds(options.fetch, realFeedUrls, options);
+        return;
+    }
+    const rerun = [
+        'bun run db:seed:local --',
+        ...(options.user === undefined ? [] : ['--user', options.user]),
+        ...(options.persistTo === undefined
+            ? []
+            : ['--persist-to', options.persistTo]),
+        '--fetch http://localhost:5173',
+    ].join(' ');
+    console.log(`
 Real feeds and their favicons are due now, but local dev does not run the
-cron by itself. With \`bun run dev\` running, one cron run queues both:
-  curl 'http://localhost:5173/cdn-cgi/handler/scheduled?cron=*/10+*+*+*+*'
-Or use "Refresh feed" on the subscriptions page and "Refresh favicon" in the
-reader sidebar. Both need the local Queue names from .dev.vars.local.example;
-favicon refresh also needs FAVICON_REFRESH_ENABLED and IMAGES_ENABLED.`);
+cron by itself. With \`bun run dev\` running, fetch every real feed with:
+  ${rerun}
+It seeds again, then runs the cron until each real feed was tried. Or run
+the cron by hand; each run queues REFRESH_DUE_LIMIT (5) feeds and up to 20
+favicons:
+  curl '${scheduledUrl('http://localhost:5173')}'
+Both need the local Queue names from .dev.vars.local.example; favicon
+refresh also needs FAVICON_REFRESH_ENABLED and IMAGES_ENABLED.`);
 };
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-    try {
-        main();
-    } catch (error) {
+    main().catch((error: unknown) => {
         console.error(error instanceof Error ? error.message : error);
         process.exit(1);
-    }
+    });
 }

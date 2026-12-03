@@ -88,7 +88,7 @@ bun run dev
 
 To sign in without a passkey, use **Sign in without passkey** on the login page. `.dev.vars.local.example` enables it; on an empty database, signing in as `dev` creates the first admin. See [local development login](docs/deployment.md#local-development-login).
 
-After you enroll a user, `bun run db:seed:local` replaces that user's reader data in the local D1 database with about 30 feeds, 800 entries, 90 days of charts and refresh history, app tokens, an MCP connection, and an OPML import.
+After you sign in once, `bun run db:seed:local` replaces that user's reader data in the local D1 database with 25 fabricated feeds (about 800 entries, every feed state, 90 days of charts and refresh history), 23 real public feeds left to fetch, app tokens, an MCP connection, and an OPML import. With `bun run dev` running, `bun run db:seed:local -- --fetch http://localhost:5173` also runs the refresh cron until every real feed was fetched.
 
 Run the complete validation suite with `bun run validate`.
 

@@ -4,6 +4,14 @@ import { describe, expect, it } from 'vitest';
 import { feedFaviconUrl } from '../../src/worker/favicons/assets';
 import { sanitizeSvg } from '../../src/worker/favicons/svg';
 import { parseSeedOptions } from '../seed-local';
+import { FEEDS } from './data';
+import {
+    isFailed,
+    parseFetchOrigin,
+    pendingFeedUrls,
+    type RealFeedStatus,
+    scheduledUrl,
+} from './fetch';
 import {
     buildSeedPlan,
     DAY,
@@ -333,6 +341,128 @@ describe('local development seed', () => {
         ).toThrow(/CLOUDFLARE_ENV/u);
         expect(
             parseSeedOptions(['--user', 'dev', '--persist-to', 'tmp/db'], {}),
-        ).toEqual({ user: 'dev', persistTo: 'tmp/db' });
+        ).toEqual({ user: 'dev', persistTo: 'tmp/db', fetch: undefined });
+    });
+
+    it('subscribes to real feeds with no entries, due right away', () => {
+        const real = FEEDS.filter((feed) => feed.scenario.kind === 'real');
+        expect(real.length).toBeGreaterThanOrEqual(20);
+        expect(plan.realFeedUrls.size).toBe(real.length);
+        const urls = new Set(plan.realFeedUrls.values());
+        expect(urls.size).toBe(real.length);
+        for (const feed of FEEDS) {
+            const host = new URL(feed.feedUrl).hostname;
+            expect(host.endsWith('.example.test'), feed.slug).toBe(
+                feed.scenario.kind !== 'real',
+            );
+            if (feed.scenario.kind === 'real') {
+                expect(feed.feedUrl.startsWith('https://'), feed.slug).toBe(
+                    true,
+                );
+            }
+        }
+        const categories = new Set(plan.categories.map((row) => row.id));
+        for (const feed of plan.feeds) {
+            if (!plan.realFeedUrls.has(feed.id)) continue;
+            expect(urls.has(feed.feed_url)).toBe(true);
+            expect(feed.next_refresh_at).toBeLessThanOrEqual(INPUT.anchor);
+            expect(feed.last_attempt_at).toBeNull();
+            expect(feed.favicon_updated_at).toBeNull();
+            expect(
+                plan.entries.filter((entry) => entry.feed_id === feed.id),
+            ).toHaveLength(0);
+            expect(
+                plan.feedRefreshes.filter((row) => row.feed_id === feed.id),
+            ).toHaveLength(0);
+            const subscription = plan.subscriptions.find(
+                (row) => row.feed_id === feed.id,
+            );
+            expect(categories.has(subscription?.category_id ?? -1)).toBe(true);
+        }
+    });
+
+    it('accepts only a loopback http origin for --fetch', () => {
+        for (const [value, origin] of [
+            ['http://localhost:5173', 'http://localhost:5173'],
+            ['http://localhost:5180/', 'http://localhost:5180'],
+            ['http://127.0.0.1:5173', 'http://127.0.0.1:5173'],
+            ['http://[::1]:5173', 'http://[::1]:5173'],
+        ]) {
+            expect(parseFetchOrigin(value)).toBe(origin);
+            expect(parseSeedOptions(['--fetch', value], {}).fetch).toBe(origin);
+        }
+        for (const value of [
+            'localhost:5173',
+            'https://localhost:5173',
+            'http://example.com',
+            'http://localhost.example.com',
+            'http://larafeedcf.stanislas.cloud',
+            'http://10.0.0.1:5173',
+            'http://0.0.0.0:5173',
+            'http://user:secret@localhost:5173',
+            'http://localhost:5173/api',
+            'http://localhost:5173/?cron=x',
+            '',
+        ]) {
+            expect(() => parseFetchOrigin(value), value).toThrow(/--fetch/u);
+            expect(() => parseSeedOptions(['--fetch', value], {})).toThrow(
+                /--fetch/u,
+            );
+        }
+        expect(scheduledUrl('http://localhost:5173')).toBe(
+            'http://localhost:5173/cdn-cgi/handler/scheduled?cron=*/10+*+*+*+*',
+        );
+    });
+
+    it('waits for real feeds until the cron would no longer pick them', () => {
+        const now = INPUT.anchor;
+        const status = (
+            feedUrl: string,
+            patch: Partial<RealFeedStatus>,
+        ): RealFeedStatus => ({
+            feedUrl,
+            lastAttemptAt: null,
+            nextRefreshAt: now - 1,
+            consecutiveFailures: 0,
+            lastErrorClass: null,
+            lastErrorMessage: null,
+            entries: 0,
+            ...patch,
+        });
+        const statuses = [
+            status('https://a.test/never', {}),
+            status('https://a.test/due-again', {
+                lastAttemptAt: now - DAY,
+                nextRefreshAt: now,
+            }),
+            status('https://a.test/refreshed', {
+                lastAttemptAt: now - 1,
+                nextRefreshAt: now + DAY,
+                entries: 12,
+            }),
+            status('https://a.test/failed', {
+                lastAttemptAt: now - 1,
+                nextRefreshAt: now + DAY,
+                consecutiveFailures: 1,
+                lastErrorClass: 'http',
+            }),
+        ];
+        expect(
+            pendingFeedUrls(
+                [
+                    ...statuses.map((row) => row.feedUrl),
+                    'https://a.test/missing',
+                ],
+                statuses,
+                now,
+            ),
+        ).toEqual([
+            'https://a.test/never',
+            'https://a.test/due-again',
+            'https://a.test/missing',
+        ]);
+        expect(statuses.filter(isFailed).map((row) => row.feedUrl)).toEqual([
+            'https://a.test/failed',
+        ]);
     });
 });

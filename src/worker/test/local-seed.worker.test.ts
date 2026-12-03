@@ -2,6 +2,11 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { beforeAll, describe, expect, it } from 'vitest';
 
+import {
+    parseRealFeedStatus,
+    pendingFeedUrls,
+    realFeedStatusSql,
+} from '../../../scripts/seed/fetch';
 import { buildSeedPlan, DAY } from '../../../scripts/seed/plan';
 import { seedStatements } from '../../../scripts/seed/sql';
 import { createApp } from '../app';
@@ -69,7 +74,30 @@ describe('local development seed', () => {
         ).toHaveLength(1);
         expect(
             subscriptions.filter((row) => row.lastSuccessfulRefreshAt === null),
-        ).toHaveLength(5);
+        ).toHaveLength(plan.realFeedUrls.size + 1);
+    });
+
+    it('leaves real feeds empty and due for --fetch', async () => {
+        const realUrls = [...plan.realFeedUrls.values()];
+        expect(realUrls.length).toBeGreaterThanOrEqual(20);
+        const { results } = await env.DB.prepare(
+            realFeedStatusSql(realUrls),
+        ).all<Record<string, unknown>>();
+        const statuses = parseRealFeedStatus(results);
+        expect(statuses).toHaveLength(realUrls.length);
+        for (const status of statuses) {
+            expect(status.entries, status.feedUrl).toBe(0);
+        }
+        // --fetch keeps calling the cron while these are due.
+        expect(pendingFeedUrls(realUrls, statuses, ANCHOR)).toEqual(realUrls);
+        // The same feeds the refresh cron selects (jobs/repository.ts).
+        const due = await env.DB.prepare(
+            `SELECT feed_url FROM feeds WHERE next_refresh_at <= ?
+             ORDER BY next_refresh_at, id`,
+        )
+            .bind(ANCHOR)
+            .all<{ feed_url: string }>();
+        expect(due.results.map((row) => row.feed_url)).toEqual(realUrls);
     });
 
     it('serves a favicon for every fabricated feed', async () => {

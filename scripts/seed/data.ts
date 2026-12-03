@@ -129,6 +129,16 @@ const fabricated = (
 
 const healthy: FeedScenario = { kind: 'healthy' };
 
+const real = (
+    feed: Pick<SeedFeed, 'slug' | 'name' | 'category' | 'feedUrl' | 'siteUrl'>,
+): SeedFeed => ({
+    ...feed,
+    scenario: { kind: 'real' },
+    authors: [],
+    postsPerWeek: 0,
+    subjects: [],
+});
+
 export const FEEDS: readonly SeedFeed[] = [
     // Programming
     fabricated({
@@ -232,24 +242,6 @@ export const FEEDS: readonly SeedFeed[] = [
             'feature flags',
             'refactoring legacy code',
             'pair programming',
-        ],
-    }),
-    fabricated({
-        slug: 'compiler-gazette',
-        name: 'Compiler Gazette',
-        host: 'compilergazette',
-        category: 'programming',
-        scenario: healthy,
-        authors: ['Ana Ribeiro', 'Kenji Watanabe'],
-        postsPerWeek: 0.9,
-        code: 'rust',
-        reading: { markedReadDaysAgo: 60, readShare: 0.3 },
-        subjects: [
-            'incremental compilation',
-            'register allocation',
-            'error messages',
-            'parser recovery',
-            'constant folding',
         ],
     }),
     fabricated({
@@ -629,51 +621,156 @@ export const FEEDS: readonly SeedFeed[] = [
         ],
     }),
 
-    // Real public feeds.
-    {
+    // Real public feeds. Each URL answered 200 with a feed body when it was
+    // added. Most of them ship full articles. The seed adds no entries for
+    // them: the local refresh fetches them.
+    real({
         slug: 'cloudflare-blog',
+        category: 'infrastructure',
         name: 'The Cloudflare Blog',
         feedUrl: 'https://blog.cloudflare.com/rss/',
         siteUrl: 'https://blog.cloudflare.com/',
-        category: 'infrastructure',
-        scenario: { kind: 'real' },
-        authors: [],
-        postsPerWeek: 0,
-        subjects: [],
-    },
-    {
+    }),
+    real({
         slug: 'simon-willison',
+        category: 'programming',
         name: "Simon Willison's Weblog",
         feedUrl: 'https://simonwillison.net/atom/everything/',
         siteUrl: 'https://simonwillison.net/',
-        category: 'programming',
-        scenario: { kind: 'real' },
-        authors: [],
-        postsPerWeek: 0,
-        subjects: [],
-    },
-    {
+    }),
+    real({
         slug: 'julia-evans',
+        category: 'programming',
         name: 'Julia Evans',
         feedUrl: 'https://jvns.ca/atom.xml',
         siteUrl: 'https://jvns.ca/',
-        category: 'programming',
-        scenario: { kind: 'real' },
-        authors: [],
-        postsPerWeek: 0,
-        subjects: [],
-    },
-    {
+    }),
+    real({
         slug: 'dan-luu',
+        category: 'programming',
         name: 'Dan Luu',
         feedUrl: 'https://danluu.com/atom.xml',
         siteUrl: 'https://danluu.com/',
+    }),
+    real({
+        slug: 'martin-fowler',
         category: 'programming',
-        scenario: { kind: 'real' },
-        authors: [],
-        postsPerWeek: 0,
-        subjects: [],
-    },
+        name: 'Martin Fowler',
+        feedUrl: 'https://martinfowler.com/feed.atom',
+        siteUrl: 'https://martinfowler.com/',
+    }),
+    real({
+        slug: 'old-new-thing',
+        category: 'programming',
+        name: 'The Old New Thing',
+        feedUrl: 'https://devblogs.microsoft.com/oldnewthing/feed',
+        siteUrl: 'https://devblogs.microsoft.com/oldnewthing/',
+    }),
+    real({
+        slug: 'go-blog',
+        category: 'programming',
+        name: 'The Go Blog',
+        feedUrl: 'https://go.dev/blog/feed.atom',
+        siteUrl: 'https://go.dev/blog/',
+    }),
+    real({
+        slug: 'rust-blog',
+        category: 'programming',
+        name: 'Rust Blog',
+        feedUrl: 'https://blog.rust-lang.org/feed.xml',
+        siteUrl: 'https://blog.rust-lang.org/',
+    }),
+    real({
+        slug: 'stanislas-blog',
+        category: 'infrastructure',
+        name: "Stan's blog",
+        feedUrl: 'https://stanislas.blog/feed.xml',
+        siteUrl: 'https://stanislas.blog/',
+    }),
+    real({
+        slug: 'lwn',
+        category: 'infrastructure',
+        name: 'LWN.net',
+        feedUrl: 'https://lwn.net/headlines/rss',
+        siteUrl: 'https://lwn.net/',
+    }),
+    real({
+        slug: 'fly-blog',
+        category: 'infrastructure',
+        name: 'The Fly Blog',
+        feedUrl: 'https://fly.io/blog/feed.xml',
+        siteUrl: 'https://fly.io/blog/',
+    }),
+    real({
+        slug: 'brendan-gregg',
+        category: 'infrastructure',
+        name: "Brendan Gregg's Blog",
+        feedUrl: 'https://www.brendangregg.com/blog/rss.xml',
+        siteUrl: 'https://www.brendangregg.com/blog/',
+    }),
+    real({
+        slug: 'krebs-on-security',
+        category: 'infrastructure',
+        name: 'Krebs on Security',
+        feedUrl: 'https://krebsonsecurity.com/feed/',
+        siteUrl: 'https://krebsonsecurity.com/',
+    }),
+    real({
+        slug: 'schneier',
+        category: 'infrastructure',
+        name: 'Schneier on Security',
+        feedUrl: 'https://www.schneier.com/feed/atom/',
+        siteUrl: 'https://www.schneier.com/',
+    }),
+    real({
+        slug: 'quanta',
+        category: 'science',
+        name: 'Quanta Magazine',
+        feedUrl: 'https://www.quantamagazine.org/feed/',
+        siteUrl: 'https://www.quantamagazine.org/',
+    }),
+    real({
+        slug: 'what-if',
+        category: 'science',
+        name: 'what if?',
+        feedUrl: 'https://what-if.xkcd.com/feed.atom',
+        siteUrl: 'https://what-if.xkcd.com/',
+    }),
+    real({
+        slug: 'ars-technica',
+        category: 'science',
+        name: 'Ars Technica',
+        feedUrl: 'https://feeds.arstechnica.com/arstechnica/index',
+        siteUrl: 'https://arstechnica.com/',
+    }),
+    real({
+        slug: 'smashing-magazine',
+        category: 'design',
+        name: 'Smashing Magazine',
+        feedUrl: 'https://www.smashingmagazine.com/feed/',
+        siteUrl: 'https://www.smashingmagazine.com/',
+    }),
+    real({
+        slug: 'a-list-apart',
+        category: 'design',
+        name: 'A List Apart',
+        feedUrl: 'https://alistapart.com/main/feed/',
+        siteUrl: 'https://alistapart.com/',
+    }),
+    real({
+        slug: 'daring-fireball',
+        category: 'reading',
+        name: 'Daring Fireball',
+        feedUrl: 'https://daringfireball.net/feeds/main',
+        siteUrl: 'https://daringfireball.net/',
+    }),
+    real({
+        slug: 'joel-on-software',
+        category: 'reading',
+        name: 'Joel on Software',
+        feedUrl: 'https://www.joelonsoftware.com/feed/',
+        siteUrl: 'https://www.joelonsoftware.com/',
+    }),
 ];
 
 export interface ArticleStyle {
