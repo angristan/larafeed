@@ -8,7 +8,7 @@ import {
     type RequestBodyError,
     readBoundedRequestBody,
 } from '../http/request-body';
-import { Auth, requestLayer, runRequest } from '../http/route';
+import { Auth, requestLayer, runRequest, servicesPerEnv } from '../http/route';
 import { Reader } from '../reader/service';
 import { subscriptionOptions } from '../subscriptions/routes';
 import { Subscriptions } from '../subscriptions/service';
@@ -330,7 +330,9 @@ export const registerCompatibilityRoutes = (
     app: Hono<{ Bindings: Env }>,
     dependencies: CompatibilityRouteDependencies = {},
 ): Hono<{ Bindings: Env }> => {
-    const services = dependencies.services ?? compatibilityServices;
+    const provideServices = servicesPerEnv(
+        dependencies.services ?? compatibilityServices,
+    );
     const loginRateLimit = dependencies.loginRateLimit ?? defaultLoginRateLimit;
     const syncRateLimit = dependencies.syncRateLimit ?? defaultSyncRateLimit;
     const nowSeconds = Clock.currentTimeMillis.pipe(
@@ -348,9 +350,7 @@ export const registerCompatibilityRoutes = (
                 const form = yield* requestParameters(context.req.raw);
                 const username = yield* requiredValue(form, 'Email', 100);
                 const plaintextToken = yield* requiredValue(form, 'Passwd');
-                const auth = yield* Auth.pipe(
-                    Effect.provide(services(context.env)),
-                );
+                const auth = yield* Auth.pipe(provideServices(context.env));
                 yield* auth.service.authenticateAppToken({
                     username,
                     plaintextToken,
@@ -395,7 +395,7 @@ export const registerCompatibilityRoutes = (
                         `compat:google:token:${authentication.tokenId}`,
                     );
                     return yield* operation(authentication, plaintextToken);
-                }).pipe(Effect.provide(services(context.env)));
+                }).pipe(provideServices(context.env));
             }),
         );
 
@@ -739,7 +739,7 @@ export const registerCompatibilityRoutes = (
                 );
                 const apiKey = yield* requiredValue(parameters, 'api_key', 32);
                 return yield* feverResponse(context, parameters, apiKey).pipe(
-                    Effect.provide(services(context.env)),
+                    provideServices(context.env),
                 );
             }),
             feverFailure,

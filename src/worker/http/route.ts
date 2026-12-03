@@ -1,5 +1,5 @@
 import { type ApiErrorCode, ApiErrorResponse } from '@shared/http';
-import { Context, Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Exit, Layer, Schema } from 'effect';
 import type { Hono, Context as HonoContext } from 'hono';
 import { getCookie } from 'hono/cookie';
 
@@ -24,6 +24,52 @@ export class Auth extends Context.Service<Auth, AuthRuntime>()(
 /** The services every API request gets: D1 through Drizzle, and auth. */
 export const requestLayer = (env: Env) =>
     Layer.merge(Database.layer(env.DB), Auth.layer(env));
+
+/**
+ * Builds `layer(env)` once per `env` object and reuses the services for
+ * every request of the isolate. Building them per request cost more CPU
+ * than the queries of a light endpoint: each service defines its
+ * `Effect.fn` operations, and a new Drizzle instance derives its column
+ * names again. The services hold only `env` bindings and configuration,
+ * and a new `env` object gets new services.
+ */
+export const servicesPerEnv = <R, E>(
+    layer: (env: Env) => Layer.Layer<R, E>,
+) => {
+    const built = new WeakMap<
+        object,
+        Promise<Exit.Exit<Context.Context<R>, E>>
+    >();
+    // Hono passes no env to `app.request` without one, as in route tests.
+    const noEnv = {};
+    const servicesOf = (env: Env) => {
+        const key = env ?? noEnv;
+        return Effect.promise(() => {
+            let services = built.get(key);
+            if (services === undefined) {
+                services = Effect.runPromiseExit(
+                    Effect.scoped(Layer.build(layer(env))),
+                );
+                built.set(key, services);
+            }
+            return services;
+        }).pipe(
+            Effect.flatMap((exit) => {
+                // Build again on the next request instead of caching a failure.
+                if (Exit.isFailure(exit)) built.delete(key);
+                return exit;
+            }),
+        );
+    };
+    /** Provides the services of `env` to `effect`. */
+    return (env: Env) =>
+        <A, E2, R2>(
+            effect: Effect.Effect<A, E2, R2>,
+        ): Effect.Effect<A, E | E2, Exclude<R2, R>> =>
+            Effect.flatMap(servicesOf(env), (services) =>
+                Effect.provideContext(effect, services),
+            );
+};
 
 export interface ApiFailure {
     readonly code: ApiErrorCode;
@@ -190,6 +236,7 @@ export const apiRoutes = <R>(options: {
 }) => {
     const errorResponse = (error: unknown) =>
         apiErrorResponse(options.failure?.(error) ?? apiFailure(error));
+    const provideServices = servicesPerEnv(options.services);
 
     const authenticate = (context: HonoContext<{ Bindings: Env }>) =>
         Effect.gen(function* () {
@@ -251,7 +298,7 @@ export const apiRoutes = <R>(options: {
                         body,
                     });
                     return yield* jsonResponse(spec.response, value);
-                }).pipe(Effect.provide(options.services(context.env)));
+                }).pipe(provideServices(context.env));
                 return runRequest(request, program, errorResponse);
             });
         };
