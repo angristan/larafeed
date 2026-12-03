@@ -85,12 +85,15 @@ const insertEntry = (
         ],
     });
 
-const interactionCount = (userId: number) =>
+const interactionCount = (userId: number, feedId?: number) =>
     Effect.runPromise(
         d1.first<number>(
             {
-                sql: 'SELECT COUNT(*) AS count FROM entry_interactions WHERE user_id = ?',
-                bindings: [userId],
+                sql:
+                    feedId === undefined
+                        ? 'SELECT COUNT(*) AS count FROM entry_interactions WHERE user_id = ?'
+                        : 'SELECT COUNT(*) AS count FROM entry_interactions WHERE user_id = ? AND feed_id = ?',
+                bindings: feedId === undefined ? [userId] : [userId, feedId],
             },
             'count',
         ),
@@ -136,7 +139,7 @@ describe('reader D1 repository', () => {
         ).toContain('entries_feed_created');
     });
 
-    it('marks a feed read through its newest entry, and later entries stay unread even when published earlier', async () => {
+    it('uses ingestion watermarks with sparse read exceptions and late old publications', async () => {
         const userId = 11_001;
         const feedId = 12_001;
         await Effect.runPromise(
@@ -151,7 +154,9 @@ describe('reader D1 repository', () => {
 
         await expect(
             Effect.runPromise(
-                atTime(now)(reader.advanceReadThrough(userId, feedId)),
+                atTime(1_900_000_000_000)(
+                    reader.advanceReadThrough(userId, feedId),
+                ),
             ),
         ).resolves.toEqual({ feedId, readThroughEntryId: 14_002 });
 
@@ -179,8 +184,7 @@ describe('reader D1 repository', () => {
         await Effect.runPromise(
             atTime(now + 3)(reader.setRead(userId, 14_001, true)),
         );
-        // One read_at row per read entry.
-        expect(await interactionCount(userId)).toBe(3);
+        expect(await interactionCount(userId)).toBe(1);
         await expect(
             Effect.runPromise(reader.getCounts(userId)),
         ).resolves.toEqual({ total: 3, unread: 0, read: 3, starred: 0 });
@@ -443,7 +447,7 @@ describe('reader D1 repository', () => {
         ).resolves.toMatchObject({ entries: [{ faviconUrl: expected }] });
     });
 
-    it('keeps star, archive, and filter state through mark-as-read', async () => {
+    it('cleans sparse desired states and preserves non-read state through one watermark write', async () => {
         const userId = 51_001;
         const feedId = 52_001;
         await Effect.runPromise(
@@ -476,28 +480,30 @@ describe('reader D1 repository', () => {
         await Effect.runPromise(
             d1.run({
                 sql: `INSERT INTO entry_interactions (
-                        user_id, feed_id, entry_id, filtered_at, created_at,
-                        updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?)`,
-                bindings: [userId, feedId, 54_003, now, now, now],
+                        user_id, feed_id, entry_id, read_override,
+                        read_changed_at, filtered_at, created_at, updated_at
+                    ) VALUES (?, ?, ?, 0, ?, ?, ?, ?)`,
+                bindings: [userId, feedId, 54_003, now, now, now, now],
             }),
         );
+        expect(await interactionCount(userId, feedId)).toBe(3);
 
         await expect(
             Effect.runPromise(
                 atTime(now + 6)(reader.advanceReadThrough(userId, feedId)),
             ),
         ).resolves.toEqual({ feedId, readThroughEntryId: 54_003 });
+        expect(await interactionCount(userId, feedId)).toBe(2);
 
         const rows = await Effect.runPromise(
             d1.all<{
                 entry_id: number;
-                read_at: number | null;
+                read_override: number | null;
                 starred_at: number | null;
                 archived_at: number | null;
                 filtered_at: number | null;
             }>({
-                sql: `SELECT entry_id, read_at, starred_at,
+                sql: `SELECT entry_id, read_override, starred_at,
                         archived_at, filtered_at
                     FROM entry_interactions
                     WHERE user_id = ? AND feed_id = ? ORDER BY entry_id`,
@@ -507,21 +513,14 @@ describe('reader D1 repository', () => {
         expect(rows.results).toEqual([
             {
                 entry_id: 54_001,
-                read_at: now + 6,
+                read_override: null,
                 starred_at: now + 1,
                 archived_at: now + 3,
                 filtered_at: null,
             },
             {
-                entry_id: 54_002,
-                read_at: now + 5,
-                starred_at: null,
-                archived_at: null,
-                filtered_at: null,
-            },
-            {
                 entry_id: 54_003,
-                read_at: null,
+                read_override: null,
                 starred_at: null,
                 archived_at: null,
                 filtered_at: now,
@@ -531,6 +530,7 @@ describe('reader D1 repository', () => {
         await Effect.runPromise(
             atTime(now + 7)(reader.advanceReadThrough(userId, feedId)),
         );
+        expect(await interactionCount(userId, feedId)).toBe(2);
         const visible = await list(userId);
         expect(
             visible.entries.map(({ id, read, starred, archived }) => ({
@@ -547,6 +547,7 @@ describe('reader D1 repository', () => {
         await Effect.runPromise(
             atTime(now + 8)(reader.setStarred(userId, 54_001, false)),
         );
+        expect(await interactionCount(userId, feedId)).toBe(2);
         await expect(
             Effect.runPromise(
                 d1.first<{
@@ -568,14 +569,9 @@ describe('reader D1 repository', () => {
             saved_count: 1,
             unsaved_count: 1,
         });
-        await expect(
-            Effect.runPromise(
-                atTime(now + 9)(reader.setArchived(userId, 54_001, false)),
-            ),
-        ).resolves.toMatchObject({
-            read: true,
-            starred: false,
-            archived: false,
-        });
+        await Effect.runPromise(
+            atTime(now + 9)(reader.setArchived(userId, 54_001, false)),
+        );
+        expect(await interactionCount(userId, feedId)).toBe(1);
     });
 });

@@ -22,7 +22,7 @@ describe('representative D1 fixture generator', () => {
         );
     });
 
-    it('classifies near-limit, oversized, equal-time, late-old, and interaction states', async () => {
+    it('classifies near-limit, oversized, equal-time, late-old, and sparse states', async () => {
         const fixture = await generateRepresentativeFixture(
             resolveFixtureConfig('ci', {
                 users: 1,
@@ -86,9 +86,8 @@ describe('representative D1 fixture generator', () => {
                 ],
             ),
         );
-        // At most one interaction row per user and entry.
-        expect(interactions.rows.length).toBeLessThanOrEqual(
-            entries.rows.length * fixture.config.users,
+        expect(interactions.rows.length / entries.rows.length).toBeLessThan(
+            0.5,
         );
     });
 

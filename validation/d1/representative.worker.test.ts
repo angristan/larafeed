@@ -62,6 +62,9 @@ const check = (
     detail: string,
 ): ValidationCheck => ({ name, passed, detail });
 
+const effectiveRead =
+    'COALESCE(ei.read_override, CASE WHEN fs.read_through_entry_id IS NOT NULL AND e.id <= fs.read_through_entry_id THEN 1 ELSE 0 END)';
+
 describe('production-shaped D1 validation', () => {
     it('validates integrity, semantics, and query plans', async () => {
         const fixture = await generateRepresentativeFixture(
@@ -195,14 +198,12 @@ describe('production-shaped D1 validation', () => {
                 JOIN entries e ON e.feed_id = fs.feed_id
                 GROUP BY fs.user_id, fs.feed_id)`,
         );
-        // At most one interaction row per user and entry: one per read,
-        // starred, archived, or filtered entry.
         const interactionRows = rowCounts.entry_interactions ?? 0;
         const amplificationRatio = interactionRows / logicalUserEntries;
         checks.push(
             check(
-                'interaction_amplification',
-                amplificationRatio <= 1,
+                'sparse_interaction_amplification',
+                amplificationRatio < 0.2,
                 `${interactionRows}/${logicalUserEntries}=${amplificationRatio.toFixed(6)}`,
             ),
         );
@@ -224,7 +225,7 @@ describe('production-shaped D1 validation', () => {
         );
 
         const stateRows = await env.DB.prepare(
-            `SELECT e.id, ei.read_at IS NOT NULL AS is_read,
+            `SELECT e.id, ${effectiveRead} AS is_read,
                 ei.starred_at IS NOT NULL AS is_starred,
                 ei.archived_at IS NOT NULL AS is_archived,
                 ei.filtered_at IS NOT NULL AS is_filtered
@@ -259,7 +260,7 @@ describe('production-shaped D1 validation', () => {
             states.get(semantics.archivedEntryId)?.is_archived === 1;
         checks.push(
             check(
-                'read_states',
+                'watermark_sparse_states',
                 semanticStatesPass,
                 `late_old=${states.get(semantics.lateOldEntryId)?.is_read} explicit_unread=${states.get(semantics.explicitUnreadEntryId)?.is_read} explicit_read=${states.get(semantics.explicitReadEntryId)?.is_read}`,
             ),
@@ -325,7 +326,7 @@ describe('production-shaped D1 validation', () => {
         };
         const lastFeedIndex = fixture.config.feeds - 1;
         const lastCategoryFeedIndex = lastFeedIndex - (lastFeedIndex % 3);
-        const readThroughIndex =
+        const watermarkIndex =
             Math.floor(fixture.config.entriesPerFeed / 2) - 1;
         const expectedFirstIds: Readonly<Record<string, number>> = {
             'reader.global':
@@ -340,7 +341,7 @@ describe('production-shaped D1 validation', () => {
             'reader.favorites':
                 1_000_000 +
                 lastFeedIndex * fixture.config.entriesPerFeed +
-                readThroughIndex +
+                watermarkIndex +
                 2,
             'reader.detail': fixture.semantics.lateOldEntryId,
             'refresh.due': 10_000,

@@ -128,6 +128,7 @@ const TABLE_COLUMNS = {
         'category_id',
         'custom_feed_name',
         'filter_rules_json',
+        'read_through_entry_id',
         'created_at',
         'updated_at',
     ],
@@ -135,7 +136,8 @@ const TABLE_COLUMNS = {
         'user_id',
         'feed_id',
         'entry_id',
-        'read_at',
+        'read_override',
+        'read_changed_at',
         'starred_at',
         'archived_at',
         'filtered_at',
@@ -293,7 +295,8 @@ export const resolveFixtureConfig = (
 };
 
 interface MutableInteraction {
-    readAt: number | null;
+    readOverride: number | null;
+    readChangedAt: number | null;
     starredAt: number | null;
     archivedAt: number | null;
     filteredAt: number | null;
@@ -313,7 +316,7 @@ export const generateRepresentativeFixture = async (
     const feedId = (index: number) => 10_000 + index;
     const categoryId = (userIndex: number, categoryIndex: number) =>
         100_000 + userIndex * 10 + categoryIndex;
-    const readThroughIndex = Math.floor(checked.entriesPerFeed / 2) - 1;
+    const watermarkIndex = Math.floor(checked.entriesPerFeed / 2) - 1;
 
     for (let userIndex = 0; userIndex < checked.users; userIndex += 1) {
         const id = userId(userIndex);
@@ -529,6 +532,7 @@ export const generateRepresentativeFixture = async (
                 feedIndex % 11 === 0
                     ? JSON.stringify({ include: ['cloudflare', 'sqlite'] })
                     : null,
+                entryId(feedIndex, watermarkIndex),
                 FIXTURE_NOW - 30 * 86_400_000,
                 FIXTURE_NOW,
             ]);
@@ -538,7 +542,8 @@ export const generateRepresentativeFixture = async (
                 const existing = interactions.get(index);
                 if (existing !== undefined) return existing;
                 const value: MutableInteraction = {
-                    readAt: null,
+                    readOverride: null,
+                    readChangedAt: null,
                     starredAt: null,
                     archivedAt: null,
                     filteredAt: null,
@@ -546,14 +551,14 @@ export const generateRepresentativeFixture = async (
                 interactions.set(index, value);
                 return value;
             };
-            // The older half is read, except the second entry; one recent
-            // entry is read too.
-            for (let index = 0; index <= readThroughIndex; index += 1) {
-                if (index !== 1) at(index).readAt = FIXTURE_NOW - 6_000;
-            }
-            at(checked.entriesPerFeed - 2).readAt = FIXTURE_NOW - 3_000;
-            at(readThroughIndex + 2).starredAt = FIXTURE_NOW - 2_000;
-            at(Math.max(2, readThroughIndex - 2)).archivedAt =
+            const unread = at(1);
+            unread.readOverride = 0;
+            unread.readChangedAt = FIXTURE_NOW - 4_000;
+            const explicitRead = at(checked.entriesPerFeed - 2);
+            explicitRead.readOverride = 1;
+            explicitRead.readChangedAt = FIXTURE_NOW - 3_000;
+            at(watermarkIndex + 2).starredAt = FIXTURE_NOW - 2_000;
+            at(Math.max(2, watermarkIndex - 2)).archivedAt =
                 FIXTURE_NOW - 1_000;
             at(7).filteredAt = FIXTURE_NOW;
 
@@ -562,7 +567,8 @@ export const generateRepresentativeFixture = async (
                     id,
                     feed,
                     entryId(feedIndex, index),
-                    interaction.readAt,
+                    interaction.readOverride,
+                    interaction.readChangedAt,
                     interaction.starredAt,
                     interaction.archivedAt,
                     interaction.filteredAt,
@@ -675,8 +681,8 @@ export const generateRepresentativeFixture = async (
             explicitUnreadEntryId: entryId(0, 1),
             explicitReadEntryId: entryId(0, checked.entriesPerFeed - 2),
             filteredEntryId: entryId(0, 7),
-            starredEntryId: entryId(0, readThroughIndex + 2),
-            archivedEntryId: entryId(0, Math.max(2, readThroughIndex - 2)),
+            starredEntryId: entryId(0, watermarkIndex + 2),
+            archivedEntryId: entryId(0, Math.max(2, watermarkIndex - 2)),
             nearLimitEntryId: entryId(0, 0),
             oversizedEntryId: entryId(0, 1),
             oversizedSourceBytes: MAX_STORED_CONTENT_BYTES + 1,

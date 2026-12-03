@@ -12,6 +12,7 @@ import {
     sql,
 } from 'drizzle-orm';
 import type { SelectResultFields } from 'drizzle-orm/query-builders/select.types';
+import { alias } from 'drizzle-orm/sqlite-core';
 import { Context, Effect, Layer } from 'effect';
 
 import { Database, inIds } from '../db/database';
@@ -25,7 +26,7 @@ import {
     users,
 } from '../db/schema';
 import { InvariantError } from '../errors';
-import { subscriptionCounts } from '../reader/service';
+import { effectiveRead, subscriptionCounts } from '../reader/service';
 
 export const MAX_COMPAT_CATEGORIES = 500;
 export const MAX_COMPAT_SUBSCRIPTIONS = 2_000;
@@ -53,6 +54,9 @@ const ec = entryContents;
 const ei = entryInteractions;
 const f = feeds;
 const fs = feedSubscriptions;
+const ue = alias(entries, 'ue');
+const uei = alias(entryInteractions, 'uei');
+const ufs = alias(feedSubscriptions, 'ufs');
 
 const entryFields = {
     id: e.id,
@@ -65,7 +69,7 @@ const entryFields = {
     feedName: f.name,
     customFeedName: fs.customFeedName,
     contentHtml: ec.contentHtml,
-    isRead: sql<number>`${ei.readAt} IS NOT NULL`,
+    isRead: effectiveRead,
     starredAt: ei.starredAt,
 };
 // entry_contents is left-joined: an entry may have no stored content.
@@ -88,7 +92,10 @@ const toEntry = (row: EntryRow) => ({
 });
 export type CompatibilityEntry = ReturnType<typeof toEntry>;
 
-const createdWithin = (entry: typeof e, bounds: CompatibilityItemIdBounds) =>
+const createdWithin = (
+    entry: typeof e | typeof ue,
+    bounds: CompatibilityItemIdBounds,
+) =>
     and(
         bounds.createdFrom === undefined
             ? undefined
@@ -102,9 +109,11 @@ const make = Effect.gen(function* () {
     const { db, query, batch } = yield* Database;
 
     /**
-     * The newest visible entry IDs. `all` and `unread` walk the newest
-     * entries and stop at the limit; `starred` starts from the starred
-     * interactions, which are few.
+     * The newest visible entry IDs. Each filter starts from the rows that
+     * can match instead of every entry: the newest entries for `all`, the
+     * starred interactions for `starred`, and for `unread` the entries above
+     * each read-through watermark plus the explicit unread overrides below
+     * it.
      */
     const itemIds = (
         userId: number,
@@ -112,44 +121,98 @@ const make = Effect.gen(function* () {
         limit: number,
         bounds: CompatibilityItemIdBounds,
     ) => {
-        if (filter === 'starred') {
-            return db
-                .select({ id: e.id })
-                .from(ei)
-                .innerJoin(
-                    fs,
-                    and(eq(fs.userId, ei.userId), eq(fs.feedId, ei.feedId)),
-                )
-                .innerJoin(e, eq(e.id, ei.entryId))
-                .where(
-                    and(
-                        eq(ei.userId, userId),
-                        isNotNull(ei.starredAt),
-                        isNull(ei.filteredAt),
-                        createdWithin(e, bounds),
-                    ),
-                )
-                .orderBy(desc(e.id))
-                .limit(limit);
+        switch (filter) {
+            case 'all':
+                // CROSS JOIN keeps entries the outer loop, so the query walks
+                // the newest IDs and stops at the limit.
+                return db
+                    .select({ id: e.id })
+                    .from(e)
+                    .crossJoin(fs)
+                    .leftJoin(
+                        ei,
+                        and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)),
+                    )
+                    .where(
+                        and(
+                            eq(fs.feedId, e.feedId),
+                            eq(fs.userId, userId),
+                            isNull(ei.filteredAt),
+                            createdWithin(e, bounds),
+                        ),
+                    )
+                    .orderBy(desc(e.id))
+                    .limit(limit);
+            case 'starred':
+                return db
+                    .select({ id: e.id })
+                    .from(ei)
+                    .innerJoin(
+                        fs,
+                        and(eq(fs.userId, ei.userId), eq(fs.feedId, ei.feedId)),
+                    )
+                    .innerJoin(e, eq(e.id, ei.entryId))
+                    .where(
+                        and(
+                            eq(ei.userId, userId),
+                            isNotNull(ei.starredAt),
+                            isNull(ei.filteredAt),
+                            createdWithin(e, bounds),
+                        ),
+                    )
+                    .orderBy(desc(e.id))
+                    .limit(limit);
+            case 'unread': {
+                const watermark = sql`COALESCE(${ufs.readThroughEntryId}, 0)`;
+                const unread = db
+                    .select({ id: ue.id })
+                    .from(ufs)
+                    .innerJoin(
+                        ue,
+                        and(eq(ue.feedId, ufs.feedId), gt(ue.id, watermark)),
+                    )
+                    .leftJoin(
+                        uei,
+                        and(eq(uei.userId, ufs.userId), eq(uei.entryId, ue.id)),
+                    )
+                    .where(
+                        and(
+                            eq(ufs.userId, userId),
+                            isNull(uei.filteredAt),
+                            sql`COALESCE(${uei.readOverride}, 0) = 0`,
+                            createdWithin(ue, bounds),
+                        ),
+                    )
+                    .unionAll(
+                        db
+                            .select({ id: ue.id })
+                            .from(uei)
+                            .innerJoin(
+                                ufs,
+                                and(
+                                    eq(ufs.userId, uei.userId),
+                                    eq(ufs.feedId, uei.feedId),
+                                ),
+                            )
+                            .innerJoin(ue, eq(ue.id, uei.entryId))
+                            .where(
+                                and(
+                                    eq(uei.userId, userId),
+                                    eq(uei.readOverride, 0),
+                                    isNull(uei.filteredAt),
+                                    lte(uei.entryId, watermark),
+                                    createdWithin(ue, bounds),
+                                ),
+                            ),
+                    )
+                    .as('unread');
+                return db
+                    .select({ id: unread.id })
+                    .from(unread)
+                    .orderBy(desc(unread.id))
+                    .limit(limit);
+            }
         }
-        // CROSS JOIN keeps entries the outer loop, so the query walks the
-        // newest IDs and stops at the limit.
-        return db
-            .select({ id: e.id })
-            .from(e)
-            .crossJoin(fs)
-            .leftJoin(ei, and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)))
-            .where(
-                and(
-                    eq(fs.feedId, e.feedId),
-                    eq(fs.userId, userId),
-                    isNull(ei.filteredAt),
-                    filter === 'unread' ? isNull(ei.readAt) : undefined,
-                    createdWithin(e, bounds),
-                ),
-            )
-            .orderBy(desc(e.id))
-            .limit(limit);
     };
 
     return {

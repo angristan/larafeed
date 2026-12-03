@@ -111,7 +111,7 @@ const insertEntries = (feedId: number, firstId: number, count: number) =>
         );
 
 describe('compatibility D1 repository', () => {
-    it('enforces ownership of reader mutations', async () => {
+    it('enforces ownership and uses sparse reader mutations', async () => {
         const ownerId = 7_110_001;
         const otherId = 7_110_002;
         const ownerFeedId = 7_120_001;
@@ -153,9 +153,13 @@ describe('compatibility D1 repository', () => {
         await Effect.runPromise(
             atTime(now + 2)(reader.setStarred(ownerId, entryId, false)),
         );
-        await expect(
-            Effect.runPromise(repository.listItemIds(ownerId, 'starred', 10)),
-        ).resolves.toEqual([]);
+        expect(
+            await env.DB.prepare(
+                'SELECT COUNT(*) AS count FROM entry_interactions WHERE user_id = ?',
+            )
+                .bind(ownerId)
+                .first<number>('count'),
+        ).toBe(0);
         expect(
             await env.DB.prepare(
                 'SELECT COUNT(*) AS count FROM entry_interactions WHERE user_id = ?',
@@ -192,38 +196,42 @@ describe('compatibility D1 repository', () => {
         );
         const interactions = (userId: number) =>
             env.DB.prepare(
-                `SELECT entry_id, read_at, starred_at
+                `SELECT entry_id, read_override, starred_at
                  FROM entry_interactions WHERE user_id = ? ORDER BY entry_id`,
             )
                 .bind(userId)
                 .all<{
                     entry_id: number;
-                    read_at: number | null;
+                    read_override: number | null;
                     starred_at: number | null;
                 }>()
                 .then((result) => result.results);
 
-        await Effect.runPromise(
-            atTime(now + 1)(
-                reader.changeEntries(
-                    ownerId,
-                    [...ownerIds, otherEntryId, 7_499_999],
-                    { read: true },
+        await expect(
+            Effect.runPromise(
+                atTime(now + 1)(
+                    reader.setReadMany(
+                        ownerId,
+                        [...ownerIds, otherEntryId, 7_499_999],
+                        true,
+                    ),
                 ),
             ),
-        );
-        await Effect.runPromise(
-            atTime(now + 2)(
-                reader.changeEntries(
-                    ownerId,
-                    [firstId, firstId + count - 1, otherEntryId],
-                    { starred: true },
+        ).resolves.toBe(count);
+        await expect(
+            Effect.runPromise(
+                atTime(now + 2)(
+                    reader.setStarredMany(
+                        ownerId,
+                        [firstId, firstId + count - 1, otherEntryId],
+                        true,
+                    ),
                 ),
             ),
-        );
+        ).resolves.toBe(2);
         const afterRead = await interactions(ownerId);
         expect(afterRead.map((row) => row.entry_id)).toEqual(ownerIds);
-        expect(afterRead.every((row) => row.read_at === now + 1)).toBe(true);
+        expect(afterRead.every((row) => row.read_override === 1)).toBe(true);
         expect(
             afterRead
                 .filter((row) => row.starred_at !== null)
@@ -231,17 +239,17 @@ describe('compatibility D1 repository', () => {
         ).toEqual([firstId, firstId + count - 1]);
 
         await Effect.runPromise(
-            atTime(now + 3)(
-                reader.changeEntries(ownerId, ownerIds, { read: false }),
-            ),
+            atTime(now + 3)(reader.setReadMany(ownerId, ownerIds, false)),
         );
-        const afterUnread = await interactions(ownerId);
-        expect(afterUnread.every((row) => row.read_at === null)).toBe(true);
-        expect(
-            afterUnread
-                .filter((row) => row.starred_at !== null)
-                .map((row) => row.entry_id),
-        ).toEqual([firstId, firstId + count - 1]);
+        // The entries are unread by default again, so only starred rows stay.
+        expect(await interactions(ownerId)).toEqual([
+            { entry_id: firstId, read_override: null, starred_at: now + 2 },
+            {
+                entry_id: firstId + count - 1,
+                read_override: null,
+                starred_at: now + 2,
+            },
+        ]);
         expect(await interactions(otherId)).toEqual([]);
     });
 

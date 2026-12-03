@@ -20,7 +20,7 @@ import {
 import { alias } from 'drizzle-orm/sqlite-core';
 import { Clock, Context, Effect, Layer } from 'effect';
 
-import { Database, inIds, insertRow, NULL, value } from '../db/database';
+import { Database, inIds, insertRow } from '../db/database';
 import {
     chartDailyRefreshes,
     entries,
@@ -88,6 +88,8 @@ const ofs = alias(feedSubscriptions, 'ofs');
 type Entry = typeof o | typeof n;
 
 const one = sql`1`;
+const value = <T>(bound: T) => sql<T>`${bound}`;
+const NULL = sql`NULL`;
 const ownedBy = (userId: number, feedId: number) =>
     and(eq(fs.userId, userId), eq(fs.feedId, feedId));
 const categoryJoin = and(eq(c.userId, fs.userId), eq(c.id, fs.categoryId));
@@ -229,10 +231,12 @@ const make = Effect.gen(function* () {
                             categoryId: c.id,
                             customFeedName: NULL,
                             filterRulesJson: NULL,
+                            readThroughEntryId: NULL,
                             createdAt: value(now),
                             updatedAt: value(now),
                             filterRevision: value(0),
                             dismissedMovedUrl: NULL,
+                            readThroughCount: value(0),
                         }),
                     )
                     .from(f)
@@ -595,15 +599,25 @@ const make = Effect.gen(function* () {
         const moved = db
             .select({
                 entryId: pairs.newId,
-                readAt: max(oi.readAt).as('read_at'),
+                wasRead: sql<number>`MAX(CASE
+                    WHEN ${oi.readOverride} IS NOT NULL THEN ${oi.readOverride}
+                    WHEN ${ofs.readThroughEntryId} IS NOT NULL
+                        AND ${o.id} <= ${ofs.readThroughEntryId} THEN 1
+                    ELSE 0 END)`.as('was_read'),
+                readChangedAt: max(oi.readChangedAt).as('read_changed_at'),
                 starredAt: max(oi.starredAt).as('starred_at'),
                 archivedAt: max(oi.archivedAt).as('archived_at'),
             })
             .from(pairs)
             .innerJoin(o, eq(o.id, pairs.oldId))
-            .innerJoin(oi, and(eq(oi.userId, userId), eq(oi.entryId, o.id)))
+            .innerJoin(
+                ofs,
+                and(eq(ofs.userId, userId), eq(ofs.feedId, o.feedId)),
+            )
+            .leftJoin(oi, and(eq(oi.userId, ofs.userId), eq(oi.entryId, o.id)))
             .groupBy(sql`${pairs.newId}`)
             .as('moved');
+        const movedRead = sql`${moved.wasRead} = 1`;
         const moveState = db
             .insert(ei)
             .select(
@@ -613,7 +627,9 @@ const make = Effect.gen(function* () {
                             userId: value(userId),
                             feedId: value(newFeedId),
                             entryId: moved.entryId,
-                            readAt: moved.readAt,
+                            readOverride: sql`CASE WHEN ${movedRead} THEN 1 END`,
+                            readChangedAt: sql`CASE WHEN ${movedRead}
+                            THEN COALESCE(${moved.readChangedAt}, ${now}) END`,
                             starredAt: moved.starredAt,
                             archivedAt: moved.archivedAt,
                             filteredAt: NULL,
@@ -624,7 +640,7 @@ const make = Effect.gen(function* () {
                     .from(moved)
                     .where(
                         or(
-                            isNotNull(moved.readAt),
+                            movedRead,
                             isNotNull(moved.starredAt),
                             isNotNull(moved.archivedAt),
                         ),
@@ -633,6 +649,10 @@ const make = Effect.gen(function* () {
             .onConflictDoUpdate({
                 target: [ei.userId, ei.entryId],
                 set: {
+                    readChangedAt: sql`CASE WHEN ${ei.readOverride} IS NULL
+                        THEN excluded.read_changed_at
+                        ELSE ${ei.readChangedAt} END`,
+                    readOverride: sql`COALESCE(${ei.readOverride}, excluded.read_override)`,
                     starredAt: sql`COALESCE(${ei.starredAt}, excluded.starred_at)`,
                     archivedAt: sql`COALESCE(${ei.archivedAt}, excluded.archived_at)`,
                     updatedAt: sql`MAX(${ei.updatedAt}, excluded.updated_at)`,
@@ -648,7 +668,8 @@ const make = Effect.gen(function* () {
                             userId: value(userId),
                             feedId: n.feedId,
                             entryId: n.id,
-                            readAt: value(now),
+                            readOverride: value(1),
+                            readChangedAt: value(now),
                             starredAt: NULL,
                             archivedAt: NULL,
                             filteredAt: NULL,
@@ -1092,13 +1113,12 @@ const make = Effect.gen(function* () {
                 unchanged,
             );
             const [, , , updated] = yield* batch([
-                // Rows that only held the filter are no longer needed.
                 db
                     .delete(ei)
                     .where(
                         and(
                             rebuilt,
-                            isNull(ei.readAt),
+                            isNull(ei.readOverride),
                             isNull(ei.starredAt),
                             isNull(ei.archivedAt),
                         ),
@@ -1116,7 +1136,8 @@ const make = Effect.gen(function* () {
                                     userId: value(userId),
                                     feedId: e.feedId,
                                     entryId: e.id,
-                                    readAt: NULL,
+                                    readOverride: NULL,
+                                    readChangedAt: NULL,
                                     starredAt: NULL,
                                     archivedAt: NULL,
                                     filteredAt: value(now),

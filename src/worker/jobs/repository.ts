@@ -1642,7 +1642,7 @@ export const makeJobRepository = (d1: D1): JobRepository => ({
             statements.push({
                 sql: `DELETE FROM entry_interactions
                     WHERE feed_id = ? AND filtered_at IS NOT NULL
-                      AND read_at IS NULL AND starred_at IS NULL
+                      AND read_override IS NULL AND starred_at IS NULL
                       AND archived_at IS NULL
                       AND ${snapshotUsers}
                       AND entry_id IN (${refreshedEntryIds})
@@ -1683,11 +1683,12 @@ export const makeJobRepository = (d1: D1): JobRepository => ({
             mutationKinds.push('any');
             statements.push({
                 sql: `INSERT INTO entry_interactions (
-                        user_id, feed_id, entry_id, read_at, starred_at,
-                        archived_at, filtered_at, created_at, updated_at
+                        user_id, feed_id, entry_id, read_override,
+                        read_changed_at, starred_at, archived_at,
+                        filtered_at, created_at, updated_at
                     )
                     SELECT CAST(users.value AS INTEGER), ?, e.id,
-                        NULL, NULL, NULL, ?, ?, ?
+                        NULL, NULL, NULL, NULL, ?, ?, ?
                     FROM json_each(?) mapping
                     CROSS JOIN entries e
                       ON e.feed_id = ?

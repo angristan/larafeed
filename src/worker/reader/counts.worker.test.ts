@@ -138,7 +138,7 @@ describe('stored entry counters', () => {
         );
         await expectCountsMatchReference(1);
 
-        // New entries, then reads and unreads around them.
+        // Entries above and below the watermark of feed 9.
         await env.DB.batch(
             [5_000, 5_001].map((id) =>
                 env.DB.prepare(
@@ -149,24 +149,15 @@ describe('stored entry counters', () => {
                 ).bind(id, now, now, now),
             ),
         );
+        await env.DB.prepare(
+            `UPDATE feed_subscriptions SET read_through_entry_id = 5000
+             WHERE user_id = 1 AND feed_id = 9`,
+        ).run();
         await expectCountsMatchReference(1);
-        await Effect.runPromise(
-            atTime(now)(reader.updateEntries(1, [5_000], { read: true })),
-        );
-        await expectCountsMatchReference(1);
-        await Effect.runPromise(atTime(now)(reader.advanceReadThrough(1, 12)));
-        const { results } = await env.DB.prepare(
-            'SELECT id FROM entries WHERE feed_id = 12',
-        ).all<{ id: number }>();
-        await Effect.runPromise(
-            atTime(now)(
-                reader.updateEntries(
-                    1,
-                    results.map(({ id }) => id),
-                    { read: false },
-                ),
-            ),
-        );
+        await env.DB.prepare(
+            `UPDATE feed_subscriptions SET read_through_entry_id = NULL
+             WHERE user_id = 1 AND feed_id = 12`,
+        ).run();
         await expectCountsMatchReference(1);
 
         await Effect.runPromise(subscriptions.unsubscribe(1, 4));
@@ -174,8 +165,14 @@ describe('stored entry counters', () => {
         await expectCountsMatchReference(1);
         await expectCountsMatchReference(2);
         const stale = await env.DB.prepare(
-            `SELECT COUNT(*) AS stale FROM feeds f
-             WHERE f.entry_count <> (SELECT COUNT(*) FROM entries e WHERE e.feed_id = f.id)`,
+            `SELECT
+                (SELECT COUNT(*) FROM feeds f
+                 WHERE f.entry_count <> (SELECT COUNT(*) FROM entries e WHERE e.feed_id = f.id))
+              + (SELECT COUNT(*) FROM feed_subscriptions fs
+                 WHERE fs.read_through_count <> (
+                    SELECT COUNT(*) FROM entries e
+                    WHERE e.feed_id = fs.feed_id AND e.id <= fs.read_through_entry_id))
+              AS stale`,
         ).first<{ stale: number }>();
         expect(stale?.stale).toBe(0);
     });

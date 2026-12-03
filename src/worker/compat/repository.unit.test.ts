@@ -53,6 +53,6 @@ describe('compatibility query bounds', () => {
         expect(idStatement?.params.at(-1)).toBe(10_000);
         expect(idStatement?.sql).not.toContain('entry_contents');
         expect(idStatement?.sql).not.toContain('content_html');
-        expect(idStatement?.sql).toMatch(/^select "entries"."id" from/u);
+        expect(idStatement?.sql).toMatch(/^select "id" from/u);
     });
 });
