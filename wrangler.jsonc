@@ -15,6 +15,7 @@
         "AUTH_CHALLENGE_TTL_SECONDS": "300",
         "AUTH_SESSION_TTL_SECONDS": "2592000",
         "TURNSTILE_ENABLED": "false",
+        "AUTH_DEV_LOGIN_ENABLED": "false",
         "AI_SUMMARY_ENABLED": "false",
         "AI_GATEWAY_NAME": "larafeed",
         "AI_MODEL": "@cf/mistralai/mistral-small-3.1-24b-instruct",
