@@ -111,7 +111,6 @@ const googleFailure = (
             return text('Error=NotFound\n', 404);
         case 'RateLimited':
             return text('Error=RateLimited\n', 429);
-        case 'AuthStorageError':
         case 'StorageError':
             return text('Error=ServiceUnavailable\n', 503);
         default:
@@ -139,7 +138,6 @@ const feverFailure = (error: unknown): Response => {
             return json({ api_version: 3, auth: 0 });
         case 'RateLimited':
             return json({ api_version: 3, auth: 1 }, 429);
-        case 'AuthStorageError':
         case 'StorageError':
             return json({ api_version: 3, auth: 0 }, 503);
         // Marking an item that is gone still succeeds.

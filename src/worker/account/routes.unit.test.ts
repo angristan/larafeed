@@ -10,8 +10,11 @@ import { describe, expect, it } from 'vitest';
 
 import type { AuthConfig } from '../auth/config';
 import { Forbidden } from '../auth/errors';
-import type { AuthRuntime } from '../auth/routes';
-import type { AuthenticatedSession, AuthService } from '../auth/service';
+import type {
+    AuthenticatedSession,
+    AuthRuntime,
+    AuthService,
+} from '../auth/service';
 import { Auth } from '../http/route';
 import { AccountConflict, AccountValidationError } from './errors';
 import { AccountRepository } from './repository';

@@ -5,8 +5,11 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import type { AuthConfig } from '../auth/config';
 import { Unauthenticated } from '../auth/errors';
-import type { AuthRuntime } from '../auth/routes';
-import type { AuthenticatedSession, AuthService } from '../auth/service';
+import type {
+    AuthenticatedSession,
+    AuthRuntime,
+    AuthService,
+} from '../auth/service';
 import { Database } from '../db/database';
 import type { FullContentService } from '../fullcontent/service';
 import { Auth } from '../http/route';

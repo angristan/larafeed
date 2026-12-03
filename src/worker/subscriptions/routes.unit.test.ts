@@ -10,8 +10,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { AuthConfig } from '../auth/config';
 import { CsrfInvalid } from '../auth/errors';
-import type { AuthRuntime } from '../auth/routes';
-import type { AuthenticatedSession, AuthService } from '../auth/service';
+import type {
+    AuthenticatedSession,
+    AuthRuntime,
+    AuthService,
+} from '../auth/service';
 import { Auth } from '../http/route';
 import { SubscriptionConflict, SubscriptionFeedError } from './errors';
 import { registerSubscriptionRoutes } from './routes';

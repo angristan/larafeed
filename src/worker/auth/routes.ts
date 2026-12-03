@@ -38,7 +38,6 @@ import {
     runRequest,
     servicesPerEnv,
 } from '../http/route';
-import type { D1 } from '../infrastructure/d1';
 import { CsrfInvalid } from './errors';
 import {
     Auth,
@@ -46,8 +45,6 @@ import {
     type CookieValue,
     type SessionCookieMaterial,
 } from './service';
-
-export type { AuthRuntime } from './service';
 
 const MAX_JSON_BODY_BYTES = 64 * 1_024;
 
@@ -97,15 +94,6 @@ export interface AuthRouteDependencies {
         input: PublicCeremonyCheckInput,
     ) => Effect.Effect<void, RateLimited>;
 }
-
-const provideAuth = servicesPerEnv(requestLayer);
-
-/**
- * The auth runtime of `env`, built once per env. For routes that are not
- * on `apiRoutes` yet; the D1 argument is no longer used.
- */
-export const makeDefaultAuthRuntime = (env: Env, _d1?: D1) =>
-    Auth.pipe(provideAuth(env));
 
 const failure = (
     code: ApiFailure['code'],

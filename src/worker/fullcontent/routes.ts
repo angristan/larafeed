@@ -108,7 +108,6 @@ const fullContentFailure = (error: unknown): ApiFailure | undefined => {
         case 'InvariantError':
         case 'StorageError':
         case 'SummaryProviderError':
-        case 'AuthStorageError':
             return failure(
                 'service_unavailable',
                 'Full article service unavailable',

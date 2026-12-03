@@ -11,7 +11,7 @@ import {
     securityEvents,
     users,
 } from '../db/schema';
-import { InvariantError, StorageError } from '../errors';
+import { InvariantError } from '../errors';
 
 /*
  * The per-user MCP opt-in (users.mcp_enabled_at) and one row per connected

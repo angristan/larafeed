@@ -87,7 +87,6 @@ export const apiFailure = (error: unknown): ApiFailure => {
     }
     switch (tagOf(error)) {
         case 'ValidationError':
-        case 'AuthValidationError':
             return failure('validation_error', 'Invalid request', 400);
         case 'Unauthenticated':
             return failure('unauthenticated', 'Authentication required', 401);
@@ -98,7 +97,6 @@ export const apiFailure = (error: unknown): ApiFailure => {
         case 'NotFound':
             return failure('not_found', 'Not found', 404);
         case 'StorageError':
-        case 'AuthStorageError':
             return failure('service_unavailable', 'Service unavailable', 503);
         default:
             return failure(

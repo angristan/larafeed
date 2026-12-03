@@ -15,9 +15,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { AuthConfig } from '../auth/config';
 import { CsrfInvalid, Unauthenticated } from '../auth/errors';
-import type { AuthRuntime } from '../auth/routes';
 import type {
     AuthenticatedSession,
+    AuthRuntime,
     AuthService,
     MutationRequestMetadata,
 } from '../auth/service';

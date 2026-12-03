@@ -52,7 +52,6 @@ const summaryFailure = (error: unknown): ApiFailure | undefined => {
         case 'SummaryConfigError':
         case 'SummaryProviderError':
         case 'StorageError':
-        case 'AuthStorageError':
             return {
                 code: 'service_unavailable',
                 message: 'Summary service unavailable',

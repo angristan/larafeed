@@ -5,8 +5,11 @@ import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 
 import type { AuthConfig } from '../auth/config';
-import type { AuthRuntime } from '../auth/routes';
-import type { AuthenticatedSession, AuthService } from '../auth/service';
+import type {
+    AuthenticatedSession,
+    AuthRuntime,
+    AuthService,
+} from '../auth/service';
 import { Auth } from '../http/route';
 import { parseChartQuery, registerChartRoutes } from './routes';
 import { Charts } from './service';

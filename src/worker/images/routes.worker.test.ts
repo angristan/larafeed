@@ -3,8 +3,11 @@ import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AuthConfig } from '../auth/config';
-import type { AuthRuntime } from '../auth/routes';
-import type { AuthenticatedSession, AuthService } from '../auth/service';
+import type {
+    AuthenticatedSession,
+    AuthRuntime,
+    AuthService,
+} from '../auth/service';
 import type { FullContentStore } from '../fullcontent';
 import { Auth } from '../http/route';
 import { ImageSources } from './repository';
