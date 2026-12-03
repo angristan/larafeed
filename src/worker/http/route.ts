@@ -32,25 +32,30 @@ export const servicesPerEnv = <R, E>(
     >();
     // Hono passes no env to `app.request` without one, as in route tests.
     const noEnv = {};
-    const servicesOf = (env: Env) => {
-        const key = env ?? noEnv;
-        return Effect.promise(() => {
+    const servicesOf = (env: Env) =>
+        Effect.suspend(() => {
+            const key = env ?? noEnv;
             let services = built.get(key);
             if (services === undefined) {
+                // The scope closes as soon as the layer is built, so these
+                // layers must not hold scoped (Layer.scoped) resources.
                 services = Effect.runPromiseExit(
                     Effect.scoped(Layer.build(layer(env))),
                 );
                 built.set(key, services);
             }
-            return services;
-        }).pipe(
-            Effect.flatMap((exit) => {
-                // Build again on the next request instead of caching a failure.
-                if (Exit.isFailure(exit)) built.delete(key);
-                return exit;
-            }),
-        );
-    };
+            const pending = services;
+            return Effect.promise(() => pending).pipe(
+                Effect.flatMap((exit) => {
+                    // Build again on the next request instead of caching a
+                    // failure, unless a newer build already replaced it.
+                    if (Exit.isFailure(exit) && built.get(key) === pending) {
+                        built.delete(key);
+                    }
+                    return exit;
+                }),
+            );
+        });
     /** Provides the services of `env` to `effect`. */
     return (env: Env) =>
         <A, E2, R2>(
