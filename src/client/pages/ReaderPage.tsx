@@ -462,10 +462,14 @@ export function ReaderPage() {
             ? `${baseScopeTitle}: ${filterTitles[state.filter]}`
             : baseScopeTitle;
 
+    const entryOpen = state.entryId !== null;
+
     return (
         <AppShell
             className={classes.shell}
-            header={{ height: { base: 52, sm: 0 } }}
+            // On a phone, an open entry's toolbar (with Back) replaces the
+            // app header, so the article gets one bar instead of two.
+            header={{ height: { base: entryOpen ? 0 : 52, sm: 0 } }}
             navbar={{
                 // 56px rail + 1px line, plus the feed library.
                 width: { base: 'min(88vw, 320px)', sm: 337 },
@@ -477,6 +481,7 @@ export function ReaderPage() {
             <ApplicationHeader
                 activePage="reader"
                 hasSidebar
+                hideMobileHeader={entryOpen}
                 navbarOpened={navbarOpened}
                 onNavbarToggle={navbar.toggle}
                 sidebar={

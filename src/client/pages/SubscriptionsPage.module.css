@@ -267,35 +267,6 @@
     display: none;
 }
 
-.feedIcon {
-    display: grid;
-    width: 20px;
-    height: 20px;
-    flex: 0 0 auto;
-    overflow: hidden;
-    border-radius: var(--ds-radius-xs);
-    color: var(--ds-muted);
-    background: var(--ds-paper-muted);
-    box-shadow: inset 0 0 0 1px var(--ds-line);
-    font-size: var(--mantine-font-size-xs);
-    font-weight: 600;
-    line-height: 1;
-    place-items: center;
-    user-select: none;
-}
-
-.feedIcon img {
-    display: block;
-    width: 16px;
-    height: 16px;
-    object-fit: contain;
-}
-
-/* A dark favicon gets a light frame in either scheme. */
-.feedIcon[data-dark] {
-    background: var(--ds-panel-text);
-}
-
 .categoryCell,
 .entriesCell,
 .timeCell {

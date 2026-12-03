@@ -9,7 +9,6 @@ import { subscriptionManagementKeys } from '../queries/subscriptions';
 import {
     buildAddFeedBookmarklet,
     compareSubscriptions,
-    feedInitial,
     getSubscriptionStatus,
     MoveFeedSection,
     nextSubscriptionSortDirection,
@@ -196,9 +195,6 @@ describe('SubscriptionsPage', () => {
 
         expect(markup).toMatch(/aria-hidden="true"[^>]*>D<\/span>/u);
         expect(markup).toContain('src="/api/images/feeds/8/small"');
-        expect(feedInitial('The Verge')).toBe('T');
-        expect(feedInitial('“42” things')).toBe('4');
-        expect(feedInitial('—')).toBe('#');
     });
 
     it('shows an error only for feeds that are failing or gone', () => {

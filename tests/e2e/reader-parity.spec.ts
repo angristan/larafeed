@@ -819,7 +819,14 @@ test('uses a single list or detail pane on mobile with working back navigation',
     await moreActions.click();
     await page.getByRole('menuitem', { name: 'Show AI summary' }).click();
     await expect(page).toHaveURL(/summarize=true/u);
-    await page.getByRole('button', { name: 'Toggle navigation' }).click();
+    // The entry toolbar replaces the app header while an entry is open.
+    const navigationToggle = page.getByRole('button', {
+        name: 'Toggle navigation',
+    });
+    await expect(navigationToggle).toHaveCount(0);
+    expect((await mobileToolbar.boundingBox())?.y).toBe(0);
+    await back.click();
+    await navigationToggle.click();
     await page.getByRole('link', { name: /^Unread(?: \d+)?$/u }).click();
 
     await expect

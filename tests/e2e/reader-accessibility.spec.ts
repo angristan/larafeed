@@ -222,7 +222,7 @@ test('stacks virtualized library rows without dead space', async ({ page }) => {
     expect(gaps).toEqual(gaps.map(() => 0));
 });
 
-test('shows the RSS fallback when a favicon request fails', async ({ page }) => {
+test('shows the feed initial when a favicon request fails', async ({ page }) => {
     await mockReaderApi(page, {
         faviconUrl: '/api/images/feeds/21/small',
     });
@@ -231,5 +231,5 @@ test('shows the RSS fallback when a favicon request fails', async ({ page }) => 
     const feedLink = page.getByRole('link', { name: 'Example feed' });
     await expect(feedLink).toBeVisible();
     await expect(feedLink.locator('img')).toHaveCount(0);
-    await expect(feedLink.locator('svg')).toBeVisible();
+    await expect(feedLink.locator('[data-fallback]')).toHaveText('E');
 });

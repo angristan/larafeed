@@ -21,6 +21,7 @@ import {
 import { modals } from '@mantine/modals';
 import { notifications } from '@mantine/notifications';
 import {
+    IconAlertTriangle,
     IconBook,
     IconCheck,
     IconCheckbox,
@@ -1774,9 +1775,11 @@ const CategoryRow = memo(function CategoryRow({
 // Rendered only while the tooltip is open, so rows do not format refresh
 // dates on every render.
 function FeedTooltipLabel({
+    healthNote,
     name,
     managed,
 }: {
+    readonly healthNote: string | null;
     readonly name: string;
     readonly managed: ManagedSubscription | undefined;
 }) {
@@ -1785,6 +1788,11 @@ function FeedTooltipLabel({
             <Text fw={500} size="sm">
                 {name}
             </Text>
+            {healthNote !== null && (
+                <Text className={classes.feedHealthTooltip} size="xs">
+                    {healthNote}
+                </Text>
+            )}
             <Text c="dimmed" size="xs">
                 {feedRefreshStatus(managed)}
             </Text>
@@ -1817,7 +1825,13 @@ const FeedRow = memo(function FeedRow({
 
     return (
         <Tooltip
-            label={<FeedTooltipLabel managed={managed} name={name} />}
+            label={
+                <FeedTooltipLabel
+                    healthNote={healthNote}
+                    managed={managed}
+                    name={name}
+                />
+            }
             multiline
             openDelay={1000}
             position="right"
@@ -1838,20 +1852,25 @@ const FeedRow = memo(function FeedRow({
                         <div className={classes.feedRowLeft}>
                             <FeedFavicon
                                 isDark={subscription.faviconIsDark}
+                                name={name}
                                 size={16}
                                 src={subscription.faviconUrl}
                             />
                             <span className={classes.feedLabel}>
                                 <span className={classes.feedName}>{name}</span>
-                                {healthNote !== null && (
-                                    <span className={classes.feedHealth}>
-                                        <VisuallyHidden>
-                                            Refresh failing:{' '}
-                                        </VisuallyHidden>
-                                        {healthNote}
-                                    </span>
-                                )}
                             </span>
+                            {healthNote !== null && (
+                                <span className={classes.feedHealth}>
+                                    <IconAlertTriangle
+                                        aria-hidden="true"
+                                        size={13}
+                                        stroke={1.75}
+                                    />
+                                    <VisuallyHidden>
+                                        Refresh failing: {healthNote}
+                                    </VisuallyHidden>
+                                </span>
+                            )}
                             <UnreadCountLabel
                                 count={subscription.unreadCount}
                             />

@@ -183,7 +183,8 @@ const ReaderEntryRow = memo(function ReaderEntryRow({
                     <span className={classes.feedMeta}>
                         <FeedFavicon
                             isDark={entry.faviconIsDark}
-                            size={18}
+                            name={feedName}
+                            size={16}
                             src={entry.faviconUrl}
                         />
                         <span title={feedName}>{feedName}</span>

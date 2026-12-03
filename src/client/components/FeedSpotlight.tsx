@@ -89,6 +89,7 @@ export const FeedSpotlight = memo(function FeedSpotlight() {
                 leftSection: (
                     <FeedFavicon
                         isDark={feed.faviconIsDark}
+                        name={feed.label}
                         size={20}
                         src={feed.faviconUrl}
                     />
