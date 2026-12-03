@@ -949,6 +949,69 @@ const decodeFeedBytes = (
     return decoder.decode(bytes);
 };
 
+const HTML_MIME_TYPES = new Set(['text/html', 'application/xhtml+xml']);
+
+const parseJsonFeed = (source: string, options: ParseFeedOptions) => {
+    let document: unknown;
+    try {
+        document = JSON.parse(source);
+    } catch {
+        throw new FeedParseError({ reason: 'malformed_json' });
+    }
+    return jsonFeed(document, options.finalUrl, options.fetchedAt);
+};
+
+const parseXmlFeed = (
+    source: string,
+    contentType: string | undefined,
+    options: ParseFeedOptions,
+) => {
+    if (HTML_DOCUMENT_START.test(source.trimStart())) {
+        throw new FeedParseError({ reason: 'html_page' });
+    }
+    // A web page served as HTML also fails the checks below; say so.
+    const servedAsHtml =
+        contentType !== undefined && HTML_MIME_TYPES.has(contentType);
+    const declarationScan = source.replace(/<!\[CDATA\[[\s\S]*?\]\]>/gu, '');
+    if (/<!\s*(?:doctype|entity)\b/iu.test(declarationScan)) {
+        throw new FeedParseError({
+            reason: servedAsHtml ? 'html_page' : 'forbidden_declaration',
+        });
+    }
+
+    let document: unknown;
+    try {
+        document = parser.parse(source, true);
+    } catch {
+        throw new FeedParseError({
+            reason: servedAsHtml ? 'html_page' : 'malformed_xml',
+        });
+    }
+
+    const shape = feedShape(document);
+    const candidates = shape.items
+        .map((item, sourceIndex) => {
+            try {
+                return candidateFromItem(
+                    shape.kind,
+                    item,
+                    sourceIndex,
+                    options.finalUrl,
+                    options.fetchedAt,
+                );
+            } catch {
+                return undefined;
+            }
+        })
+        .filter(
+            (candidate): candidate is EntryCandidate => candidate !== undefined,
+        );
+    return {
+        metadata: metadataFromShape(shape, options.finalUrl, options.fetchedAt),
+        candidates,
+    };
+};
+
 export const parseFeedDocument = async (
     bytes: Uint8Array,
     options: ParseFeedOptions,
@@ -968,75 +1031,9 @@ export const parseFeedDocument = async (
         firstCharacter === '{' ||
         firstCharacter === '[';
 
-    let metadata: NormalizedFeedMetadata;
-    let candidates: readonly EntryCandidate[];
-    if (isJson) {
-        let document: unknown;
-        try {
-            document = JSON.parse(source);
-        } catch {
-            throw new FeedParseError({ reason: 'malformed_json' });
-        }
-        ({ metadata, candidates } = jsonFeed(
-            document,
-            options.finalUrl,
-            options.fetchedAt,
-        ));
-    } else {
-        if (HTML_DOCUMENT_START.test(source.trimStart())) {
-            throw new FeedParseError({ reason: 'html_page' });
-        }
-        const declarationScan = source.replace(
-            /<!\[CDATA\[[\s\S]*?\]\]>/gu,
-            '',
-        );
-        if (/<!\s*(?:doctype|entity)\b/iu.test(declarationScan)) {
-            const reason =
-                contentType === 'text/html' ||
-                contentType === 'application/xhtml+xml'
-                    ? 'html_page'
-                    : 'forbidden_declaration';
-            throw new FeedParseError({ reason });
-        }
-
-        let document: unknown;
-        try {
-            document = parser.parse(source, true);
-        } catch {
-            const reason =
-                contentType === 'text/html' ||
-                contentType === 'application/xhtml+xml'
-                    ? 'html_page'
-                    : 'malformed_xml';
-            throw new FeedParseError({ reason });
-        }
-
-        const shape = feedShape(document);
-        metadata = metadataFromShape(
-            shape,
-            options.finalUrl,
-            options.fetchedAt,
-        );
-        candidates = shape.items
-            .map((item, sourceIndex) => {
-                try {
-                    return candidateFromItem(
-                        shape.kind,
-                        item,
-                        sourceIndex,
-                        options.finalUrl,
-                        options.fetchedAt,
-                    );
-                } catch {
-                    return undefined;
-                }
-            })
-            .filter(
-                (candidate): candidate is EntryCandidate =>
-                    candidate !== undefined,
-            );
-    }
-
+    const { metadata, candidates } = isJson
+        ? parseJsonFeed(source, options)
+        : parseXmlFeed(source, contentType, options);
     const entries = await entriesFromCandidates(
         candidates,
         options.webCrypto ?? globalThis.crypto,

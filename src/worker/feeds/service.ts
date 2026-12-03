@@ -315,99 +315,125 @@ const commonFeedDiscoveryCandidates = (pageUrl: URL): readonly URL[] => {
     return candidates;
 };
 
-const fetchDiscoveryPage = async (
-    rawUrl: string,
-    dependencies: Required<FeedRefreshServiceDependencies>,
+/**
+ * Runs `run` with a signal that aborts when the caller aborts or after
+ * FEED_FETCH_TIMEOUT_MS; `timedOut()` tells the two apart.
+ */
+const withFetchTimeout = async <A>(
     callerSignal: AbortSignal,
-): Promise<{ readonly finalUrl: URL; readonly links: readonly URL[] }> => {
-    let currentUrl = validateFeedUrl(rawUrl);
-    let redirects = 0;
+    timeoutMessage: string,
+    run: (signal: AbortSignal, timedOut: () => boolean) => Promise<A>,
+): Promise<A> => {
     let timedOut = false;
     const controller = new AbortController();
     const abortFromCaller = () => controller.abort(callerSignal.reason);
     callerSignal.addEventListener('abort', abortFromCaller, { once: true });
     const timeout = setTimeout(() => {
         timedOut = true;
-        controller.abort(
-            new DOMException('Feed discovery timed out', 'TimeoutError'),
-        );
+        controller.abort(new DOMException(timeoutMessage, 'TimeoutError'));
     }, FEED_FETCH_TIMEOUT_MS);
-
     try {
-        while (true) {
-            let response: Response;
-            try {
-                response = await dependencies.fetch(currentUrl, {
-                    method: 'GET',
-                    headers: {
-                        accept: 'text/html, application/xhtml+xml;q=0.9, */*;q=0.1',
-                        'user-agent': LARAFEED_USER_AGENT,
-                    },
-                    redirect: 'manual',
-                    signal: controller.signal,
-                });
-            } catch {
-                if (timedOut) {
-                    throw new FeedTimeoutError({
-                        timeoutMs: FEED_FETCH_TIMEOUT_MS,
-                    });
-                }
-                throw new FeedNetworkError();
-            }
-
-            if (REDIRECT_STATUSES.has(response.status)) {
-                if (redirects === MAX_FEED_REDIRECTS) {
-                    await response.body?.cancel();
-                    throw new FeedPolicyError({
-                        reason: 'too_many_redirects',
-                    });
-                }
-                const location = response.headers.get('location');
-                await response.body?.cancel();
-                if (location === null) {
-                    throw new FeedPolicyError({
-                        reason: 'redirect_location_missing',
-                    });
-                }
-                try {
-                    currentUrl = validateFeedUrl(new URL(location, currentUrl));
-                } catch {
-                    throw new FeedPolicyError({ reason: 'invalid_url' });
-                }
-                redirects += 1;
-                continue;
-            }
-            if (response.status < 200 || response.status >= 300) {
-                await response.body?.cancel();
-                throw new FeedHttpError({
-                    status: response.status,
-                    retryable: retryableHttpStatus(response.status),
-                });
-            }
-            const contentType = response.headers
-                .get('content-type')
-                ?.split(';', 1)[0]
-                .trim()
-                .toLocaleLowerCase();
-            if (
-                contentType !== undefined &&
-                contentType !== 'text/html' &&
-                contentType !== 'application/xhtml+xml'
-            ) {
-                await response.body?.cancel();
-                throw new FeedParseError({ reason: 'unsupported_feed' });
-            }
-            const body = await readBoundedBody(response);
-            return {
-                finalUrl: currentUrl,
-                links: discoverFeedLinks(body, currentUrl),
-            };
-        }
+        return await run(controller.signal, () => timedOut);
     } finally {
         clearTimeout(timeout);
         callerSignal.removeEventListener('abort', abortFromCaller);
     }
 };
+
+const fetchFailure = (timedOut: boolean) =>
+    timedOut
+        ? new FeedTimeoutError({ timeoutMs: FEED_FETCH_TIMEOUT_MS })
+        : new FeedNetworkError();
+
+/**
+ * The Location of a redirect response, which the caller still has to
+ * check. Redirects are followed by hand so that each target passes the URL
+ * policy.
+ */
+const redirectLocation = async (
+    response: Response,
+    redirects: number,
+): Promise<string> => {
+    if (redirects === MAX_FEED_REDIRECTS) {
+        await response.body?.cancel();
+        throw new FeedPolicyError({ reason: 'too_many_redirects' });
+    }
+    const location = response.headers.get('location');
+    await response.body?.cancel();
+    if (location === null) {
+        throw new FeedPolicyError({ reason: 'redirect_location_missing' });
+    }
+    return location;
+};
+
+const fetchDiscoveryPage = (
+    rawUrl: string,
+    dependencies: Required<FeedRefreshServiceDependencies>,
+    callerSignal: AbortSignal,
+): Promise<{ readonly finalUrl: URL; readonly links: readonly URL[] }> =>
+    withFetchTimeout(
+        callerSignal,
+        'Feed discovery timed out',
+        async (signal, timedOut) => {
+            let currentUrl = validateFeedUrl(rawUrl);
+            for (let redirects = 0; ; redirects += 1) {
+                let response: Response;
+                try {
+                    response = await dependencies.fetch(currentUrl, {
+                        method: 'GET',
+                        headers: {
+                            accept: 'text/html, application/xhtml+xml;q=0.9, */*;q=0.1',
+                            'user-agent': LARAFEED_USER_AGENT,
+                        },
+                        redirect: 'manual',
+                        signal,
+                    });
+                } catch {
+                    throw fetchFailure(timedOut());
+                }
+
+                if (REDIRECT_STATUSES.has(response.status)) {
+                    const location = await redirectLocation(
+                        response,
+                        redirects,
+                    );
+                    try {
+                        currentUrl = validateFeedUrl(
+                            new URL(location, currentUrl),
+                        );
+                    } catch {
+                        throw new FeedPolicyError({ reason: 'invalid_url' });
+                    }
+                    continue;
+                }
+                if (response.status < 200 || response.status >= 300) {
+                    await response.body?.cancel();
+                    throw new FeedHttpError({
+                        status: response.status,
+                        retryable: retryableHttpStatus(response.status),
+                    });
+                }
+                const contentType = response.headers
+                    .get('content-type')
+                    ?.split(';', 1)[0]
+                    .trim()
+                    .toLocaleLowerCase();
+                if (
+                    contentType !== undefined &&
+                    contentType !== 'text/html' &&
+                    contentType !== 'application/xhtml+xml'
+                ) {
+                    await response.body?.cancel();
+                    throw new FeedParseError({ reason: 'unsupported_feed' });
+                }
+                const body = await readBoundedBody(response);
+                return {
+                    finalUrl: currentUrl,
+                    links: discoverFeedLinks(body, currentUrl),
+                };
+            }
+        },
+    );
 
 const retryableHttpStatus = (status: number): boolean =>
     RETRYABLE_HTTP_STATUSES.has(status) || status >= 500;
@@ -426,151 +452,117 @@ const retryAfterMs = (
         : undefined;
 };
 
-const fetchFeed = async (
+const fetchFeed = (
     feed: AuthoritativeFeedSource,
     dependencies: Required<FeedRefreshServiceDependencies>,
     callerSignal: AbortSignal,
-): Promise<FeedRefreshResult> => {
-    let currentUrl = validateFeedUrl(feed.url);
-    let redirects = 0;
-    let timedOut = false;
-    const controller = new AbortController();
-    const abortFromCaller = () => controller.abort(callerSignal.reason);
-    callerSignal.addEventListener('abort', abortFromCaller, { once: true });
-    const timeout = setTimeout(() => {
-        timedOut = true;
-        controller.abort(
-            new DOMException('Feed fetch timed out', 'TimeoutError'),
-        );
-    }, FEED_FETCH_TIMEOUT_MS);
+): Promise<FeedRefreshResult> =>
+    withFetchTimeout(
+        callerSignal,
+        'Feed fetch timed out',
+        async (signal, timedOut) => {
+            let currentUrl = validateFeedUrl(feed.url);
+            for (let redirects = 0; ; redirects += 1) {
+                let response: Response;
+                try {
+                    response = await dependencies.fetch(currentUrl, {
+                        method: 'GET',
+                        headers: requestHeaders(feed),
+                        redirect: 'manual',
+                        signal,
+                    });
+                } catch (cause) {
+                    if (!timedOut() && isFeedRefreshError(cause)) throw cause;
+                    throw fetchFailure(timedOut());
+                }
 
-    try {
-        while (true) {
-            let response: Response;
-            try {
-                response = await dependencies.fetch(currentUrl, {
-                    method: 'GET',
-                    headers: requestHeaders(feed),
-                    redirect: 'manual',
-                    signal: controller.signal,
-                });
-            } catch (cause) {
-                if (timedOut) {
-                    throw new FeedTimeoutError({
-                        timeoutMs: FEED_FETCH_TIMEOUT_MS,
+                if (REDIRECT_STATUSES.has(response.status)) {
+                    const location = await redirectLocation(
+                        response,
+                        redirects,
+                    );
+                    let redirectUrl: URL;
+                    try {
+                        redirectUrl = new URL(location, currentUrl);
+                    } catch {
+                        throw new FeedPolicyError({ reason: 'invalid_url' });
+                    }
+                    currentUrl = validateFeedUrl(redirectUrl);
+                    continue;
+                }
+
+                if (response.status === 304) {
+                    await response.body?.cancel();
+                    return {
+                        kind: 'not-modified',
+                        ...responseMetadata(
+                            response,
+                            currentUrl,
+                            feed,
+                            dependencies.now(),
+                        ),
+                    };
+                }
+
+                if (response.status < 200 || response.status >= 300) {
+                    await response.body?.cancel();
+                    const retryAfter = retryAfterMs(
+                        response.headers.get('retry-after'),
+                        dependencies.now(),
+                    );
+                    throw new FeedHttpError({
+                        status: response.status,
+                        retryable: retryableHttpStatus(response.status),
+                        ...(retryAfter === undefined
+                            ? {}
+                            : { retryAfterMs: retryAfter }),
                     });
                 }
-                if (isFeedRefreshError(cause)) {
-                    throw cause;
-                }
-                throw new FeedNetworkError();
-            }
-
-            if (REDIRECT_STATUSES.has(response.status)) {
-                if (redirects === MAX_FEED_REDIRECTS) {
+                if (isObviousBinary(response.headers.get('content-type'))) {
                     await response.body?.cancel();
                     throw new FeedPolicyError({
-                        reason: 'too_many_redirects',
+                        reason: 'binary_content_type',
                     });
                 }
-                const location = response.headers.get('location');
-                await response.body?.cancel();
-                if (location === null) {
-                    throw new FeedPolicyError({
-                        reason: 'redirect_location_missing',
-                    });
-                }
-                let redirectUrl: URL;
-                try {
-                    redirectUrl = new URL(location, currentUrl);
-                } catch {
-                    throw new FeedPolicyError({ reason: 'invalid_url' });
-                }
-                currentUrl = validateFeedUrl(redirectUrl);
-                redirects += 1;
-                continue;
-            }
 
-            if (response.status === 304) {
-                await response.body?.cancel();
+                let body: Uint8Array;
+                try {
+                    body = await readBoundedBody(response);
+                } catch (cause) {
+                    if (!timedOut() && isFeedRefreshError(cause)) throw cause;
+                    throw fetchFailure(timedOut());
+                }
+
+                const fetchedAt = dependencies.now();
+                const parsed = await parseFeedDocument(body, {
+                    finalUrl: currentUrl,
+                    fetchedAt,
+                    contentType: response.headers.get('content-type'),
+                    webCrypto: dependencies.webCrypto,
+                });
+                const metadata = responseMetadata(
+                    response,
+                    currentUrl,
+                    feed,
+                    fetchedAt,
+                );
+                const publisherIntervals = [
+                    metadata.publisherRefreshIntervalMs,
+                    parsed.metadata.refreshIntervalMs ?? undefined,
+                ].filter((value): value is number => value !== undefined);
                 return {
-                    kind: 'not-modified',
-                    ...responseMetadata(
-                        response,
-                        currentUrl,
-                        feed,
-                        dependencies.now(),
-                    ),
+                    kind: 'updated',
+                    ...metadata,
+                    publisherRefreshIntervalMs:
+                        publisherIntervals.length === 0
+                            ? null
+                            : Math.max(...publisherIntervals),
+                    feed: parsed.metadata,
+                    entries: parsed.entries,
                 };
             }
-
-            if (response.status < 200 || response.status >= 300) {
-                await response.body?.cancel();
-                const retryAfter = retryAfterMs(
-                    response.headers.get('retry-after'),
-                    dependencies.now(),
-                );
-                throw new FeedHttpError({
-                    status: response.status,
-                    retryable: retryableHttpStatus(response.status),
-                    ...(retryAfter === undefined
-                        ? {}
-                        : { retryAfterMs: retryAfter }),
-                });
-            }
-            if (isObviousBinary(response.headers.get('content-type'))) {
-                await response.body?.cancel();
-                throw new FeedPolicyError({ reason: 'binary_content_type' });
-            }
-
-            let body: Uint8Array;
-            try {
-                body = await readBoundedBody(response);
-            } catch (cause) {
-                if (timedOut) {
-                    throw new FeedTimeoutError({
-                        timeoutMs: FEED_FETCH_TIMEOUT_MS,
-                    });
-                }
-                if (isFeedRefreshError(cause)) {
-                    throw cause;
-                }
-                throw new FeedNetworkError();
-            }
-
-            const fetchedAt = dependencies.now();
-            const parsed = await parseFeedDocument(body, {
-                finalUrl: currentUrl,
-                fetchedAt,
-                contentType: response.headers.get('content-type'),
-                webCrypto: dependencies.webCrypto,
-            });
-            const metadata = responseMetadata(
-                response,
-                currentUrl,
-                feed,
-                fetchedAt,
-            );
-            const publisherIntervals = [
-                metadata.publisherRefreshIntervalMs,
-                parsed.metadata.refreshIntervalMs ?? undefined,
-            ].filter((value): value is number => value !== undefined);
-            return {
-                kind: 'updated',
-                ...metadata,
-                publisherRefreshIntervalMs:
-                    publisherIntervals.length === 0
-                        ? null
-                        : Math.max(...publisherIntervals),
-                feed: parsed.metadata,
-                entries: parsed.entries,
-            };
-        }
-    } finally {
-        clearTimeout(timeout);
-        callerSignal.removeEventListener('abort', abortFromCaller);
-    }
-};
+        },
+    );
 
 export const makeFeedRefreshService = (
     provided: FeedRefreshServiceDependencies = {},
