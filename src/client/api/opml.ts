@@ -40,8 +40,3 @@ export const createOpmlImport = Effect.fn('OpmlClient.createImport')(
 export const listOpmlImports = Effect.fn('OpmlClient.listImports')(() =>
     requestJson('/api/opml/imports', OpmlImportListResponse),
 );
-
-export const getOpmlImport = Effect.fn('OpmlClient.getImport')(
-    (importId: number) =>
-        requestJson(`/api/opml/imports/${importId}`, OpmlImportResponse),
-);

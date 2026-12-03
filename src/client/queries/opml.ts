@@ -8,7 +8,6 @@ import { Effect } from 'effect';
 import { requireCsrfToken } from '../api/auth';
 import {
     createOpmlImport,
-    getOpmlImport,
     listOpmlImports,
     OpmlClientError,
     type OpmlImport,
@@ -23,8 +22,6 @@ export const opmlKeys = {
     imports: () => [...opmlKeys.all, 'imports'] as const,
     lists: () => [...opmlKeys.imports(), 'list'] as const,
     list: () => [...opmlKeys.lists(), 'recent'] as const,
-    details: () => [...opmlKeys.imports(), 'detail'] as const,
-    detail: (importId: number) => [...opmlKeys.details(), importId] as const,
     create: () => [...opmlKeys.imports(), 'create'] as const,
 };
 
@@ -49,21 +46,6 @@ export const opmlImportListQueryOptions = queryOptions({
             : false,
 });
 
-export function opmlImportDetailQueryOptions(importId: number) {
-    return queryOptions({
-        queryKey: opmlKeys.detail(importId),
-        queryFn: ({ signal }) =>
-            Effect.runPromise(getOpmlImport(importId), { signal }),
-        staleTime: 10_000,
-        retry: false,
-        refetchInterval: (query) =>
-            query.state.data !== undefined &&
-            isActiveOpmlImport(query.state.data)
-                ? OPML_IMPORT_POLL_INTERVAL_MS
-                : false,
-    });
-}
-
 export interface CreateOpmlImportVariables {
     readonly opml: string;
     readonly filename?: string;
@@ -80,11 +62,7 @@ export function createOpmlImportMutationOptions(queryClient: QueryClient) {
                     csrfToken: requireCsrfToken(OpmlClientError),
                 }),
             ),
-        onSuccess: async (opmlImport) => {
-            queryClient.setQueryData(
-                opmlKeys.detail(opmlImport.id),
-                opmlImport,
-            );
+        onSuccess: async () => {
             await queryClient.invalidateQueries({
                 queryKey: opmlKeys.lists(),
             });

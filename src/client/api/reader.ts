@@ -1,16 +1,13 @@
 import {
-    ReaderCategoryListResponse,
-    ReaderCountsResponse,
-    ReaderEntryDetail,
     ReaderEntryListResponse,
     type ReaderFilter,
     ReaderInteractionResponse,
     type ReaderOrder,
     ReaderReadThroughListResponse,
     ReaderReadThroughResponse,
-    ReaderSubscriptionListResponse,
 } from '@shared/http';
 import { Effect } from 'effect';
+
 import { jsonClient } from './jsonClient';
 import type {
     ReaderCategoryListData,
@@ -74,25 +71,9 @@ export interface CategoryReadThroughInput {
 
 const { requestJson } = jsonClient('reader', ReaderClientError);
 
-export const listCategories = Effect.fn('ReaderClient.listCategories')(() =>
-    requestJson('/api/categories', ReaderCategoryListResponse),
-);
-
-export const listSubscriptions = Effect.fn('ReaderClient.listSubscriptions')(
-    () => requestJson('/api/subscriptions', ReaderSubscriptionListResponse),
-);
-
-export const getReaderCounts = Effect.fn('ReaderClient.getCounts')(() =>
-    requestJson('/api/entries/counts', ReaderCountsResponse),
-);
-
 export const listEntries = Effect.fn('ReaderClient.listEntries')(
     (input: ReaderEntryListInput) =>
         requestJson(readerEntryListPath(input), ReaderEntryListResponse),
-);
-
-export const getEntry = Effect.fn('ReaderClient.getEntry')((entryId: number) =>
-    requestJson(`/api/entries/${entryId}`, ReaderEntryDetail),
 );
 
 export const setEntryRead = Effect.fn('ReaderClient.setEntryRead')(
