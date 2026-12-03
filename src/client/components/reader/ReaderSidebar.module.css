@@ -40,7 +40,8 @@
     min-width: 0;
     min-height: 32px;
     align-items: center;
-    padding: 3px var(--ds-space-2);
+    /* 4px on the right puts every count in the sidebar on one right edge. */
+    padding: 3px 4px 3px var(--ds-space-2);
     border: 0;
     border-radius: var(--ds-radius-sm);
     color: var(--ds-ink);
@@ -117,7 +118,7 @@
     min-width: 24px;
     min-height: 24px;
     flex: 0 0 auto;
-    place-items: center;
+    place-items: center end;
     margin-left: 2px;
 }
 
@@ -170,12 +171,12 @@
 }
 
 .managementMenuTarget:hover,
-.managementControl:hover .managementMenuTarget,
 .managementMenuTarget:focus-visible,
 .managementMenuTarget[data-expanded],
 .managementMenuTarget[aria-expanded='true'] {
     color: var(--ds-ink) !important;
-    background: var(--ds-paper-strong) !important;
+    background: color-mix(in srgb, var(--ds-ink) 9%, transparent) !important;
+    box-shadow: inset 0 0 0 1px var(--ds-line-strong) !important;
 }
 
 .feedRow:hover .managementCount,
@@ -193,6 +194,10 @@
     width: 100%;
     min-height: 32px;
     align-items: center;
+    /* Chevron, name and count line up with the feed rows below: the
+       chevron in the icon column, the name in the text column, and the
+       count in the count column. */
+    padding: 0 4px;
     border: 0;
     border-radius: var(--ds-radius-sm);
     transition: background-color var(--ds-motion-fast)
@@ -210,7 +215,7 @@
     min-width: 0;
     min-height: 30px;
     flex: 1;
-    padding: 3px 6px;
+    padding: 3px 0 3px 4px;
     border-color: transparent;
     color: inherit;
     background: transparent;
@@ -238,8 +243,7 @@
 
 .categoryDisclosure:hover,
 .categoryDisclosure:focus-visible {
-    background: var(--ds-paper-strong) !important;
-    transform: none;
+    background: color-mix(in srgb, var(--ds-ink) 9%, transparent) !important;
 }
 
 .categoryDisclosureOpened,
@@ -279,10 +283,12 @@
 }
 
 .collectionLink {
-    display: block;
+    display: flex;
     min-width: 0;
     min-height: 30px;
-    padding: 4px 4px 4px var(--ds-space-2);
+    /* The link fills the row, so the whole highlighted area is clickable;
+       only the menu button on the right is outside it. */
+    padding: 0 4px 0 0;
     border: 0;
     border-radius: var(--ds-radius-sm);
     color: var(--ds-ink);
@@ -313,17 +319,24 @@
     display: flex;
     width: 100%;
     min-width: 0;
-    align-items: center;
+    align-items: stretch;
     justify-content: space-between;
-    gap: var(--ds-space-2);
 }
 
 .feedNavigationLink {
     display: flex;
     min-width: 0;
     flex: 1;
+    align-items: center;
+    padding: 4px var(--ds-space-2);
     color: inherit;
     text-decoration: none;
+}
+
+.feedRow > .managementControl,
+.categoryRow > .managementControl {
+    align-self: center;
+    margin-left: 0;
 }
 
 .feedNavigationLink > * {

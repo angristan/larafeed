@@ -1732,6 +1732,21 @@ const CategoryRow = memo(function CategoryRow({
                 active ? classes.activeFeed : ''
             }`}
         >
+            <ActionIcon
+                aria-controls={feedsId}
+                aria-expanded={opened}
+                aria-label={`${opened ? 'Collapse' : 'Expand'} ${categoryName} feeds`}
+                className={`${classes.categoryDisclosure} ${
+                    opened ? classes.categoryDisclosureOpened : ''
+                }`}
+                color="gray"
+                onClick={() => onToggle(categoryId, !opened)}
+                size="xs"
+                type="button"
+                variant="subtle"
+            >
+                <IconChevronRight aria-hidden="true" size={15} stroke={1.5} />
+            </ActionIcon>
             <NavLink
                 active={active}
                 aria-current={active ? 'page' : undefined}
@@ -1753,21 +1768,6 @@ const CategoryRow = memo(function CategoryRow({
                 feedIds={feedIds}
                 name={categoryName}
             />
-            <ActionIcon
-                aria-controls={feedsId}
-                aria-expanded={opened}
-                aria-label={`${opened ? 'Collapse' : 'Expand'} ${categoryName} feeds`}
-                className={`${classes.categoryDisclosure} ${
-                    opened ? classes.categoryDisclosureOpened : ''
-                }`}
-                color="gray"
-                onClick={() => onToggle(categoryId, !opened)}
-                size="xs"
-                type="button"
-                variant="subtle"
-            >
-                <IconChevronRight aria-hidden="true" size={15} stroke={1.5} />
-            </ActionIcon>
         </div>
     );
 }, sameCategoryRowProps);
