@@ -2,11 +2,11 @@ import { env } from 'cloudflare:workers';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 
-import { makeD1 } from '../infrastructure/d1';
+import { Database } from '../db/database';
+import { d1 } from '../test/d1';
 import { indexStatements, runSearchIndexer } from './indexer';
 import { toFtsQuery } from './query';
 
-const d1 = makeD1(env.DB);
 const now = 1_970_000_000_000;
 const FEED = 7_810_001;
 const bytes = (value: number) => new Uint8Array(32).fill(value % 251 || 1);
@@ -48,7 +48,10 @@ const matches = async (query: string): Promise<number[]> => {
     return result.results.map((row) => row.rowid);
 };
 
-const run = () => Effect.runPromise(runSearchIndexer(d1));
+const run = () =>
+    Effect.runPromise(
+        runSearchIndexer.pipe(Effect.provide(Database.layer(env.DB))),
+    );
 
 describe('search indexer with Workerd D1', () => {
     it('indexes new entries, reindexes changed ones, and drops deleted ones', async () => {
@@ -102,18 +105,16 @@ describe('search indexer with Workerd D1', () => {
         expect(await matches('peppers')).toEqual([]);
 
         // An entry deleted between the pending read and the write is skipped.
-        await Effect.runPromise(
-            d1.batch(
-                indexStatements([
-                    {
-                        id: 7_820_001,
-                        title: 'Volcanoes of Iceland',
-                        author: 'Ana',
-                        body: 'Lava fields near Reykjavik',
-                        updatedAt: now,
-                    },
-                ]),
-            ),
+        await env.DB.batch(
+            indexStatements([
+                {
+                    id: 7_820_001,
+                    title: 'Volcanoes of Iceland',
+                    author: 'Ana',
+                    body: 'Lava fields near Reykjavik',
+                    updatedAt: now,
+                },
+            ]).map(({ sql, params }) => env.DB.prepare(sql).bind(...params)),
         );
         expect(await matches('reykjavik')).toEqual([]);
     });

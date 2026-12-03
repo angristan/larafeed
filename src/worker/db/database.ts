@@ -63,7 +63,7 @@ const make = (d1: D1Database) => {
     };
 };
 
-interface Statement {
+export interface Statement {
     readonly sql: string;
     readonly params: unknown[];
 }

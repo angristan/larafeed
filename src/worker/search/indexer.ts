@@ -1,6 +1,8 @@
+import { eq, isNull, lt, or, sql } from 'drizzle-orm';
 import { Effect } from 'effect';
 
-import type { D1, D1Statement } from '../infrastructure/d1';
+import { Database, type Statement } from '../db/database';
+import { entries, entryContents } from '../db/schema';
 import { htmlToText } from '../mcp/content';
 import { recordCronResult } from '../observability';
 
@@ -30,14 +32,6 @@ const INSERT_ROWS_PER_STATEMENT = 25; // 4 parameters per row
 const STAMP_ROWS_PER_STATEMENT = 50; // 2 parameters per row
 const DELETE_IDS_PER_STATEMENT = 100;
 
-interface PendingEntry {
-    readonly id: number;
-    readonly title: string;
-    readonly author: string | null;
-    readonly updated_at: number;
-    readonly content_html: string | null;
-}
-
 const chunks = <T>(items: readonly T[], size: number): T[][] => {
     const result: T[][] = [];
     for (let index = 0; index < items.length; index += size) {
@@ -58,10 +52,10 @@ export const indexStatements = (
         readonly body: string;
         readonly updatedAt: number;
     }[],
-): D1Statement[] => [
+): Statement[] => [
     ...chunks(rows, DELETE_IDS_PER_STATEMENT).map((chunk) => ({
         sql: `DELETE FROM entry_search WHERE rowid IN (${placeholders(chunk.length, '?')})`,
-        bindings: chunk.map((row) => row.id),
+        params: chunk.map((row) => row.id),
     })),
     ...chunks(rows, INSERT_ROWS_PER_STATEMENT).map((chunk) => ({
         // An entry deleted after the pending read has already lost its row
@@ -70,7 +64,7 @@ export const indexStatements = (
               SELECT v.column1, v.column2, v.column3, v.column4
               FROM (VALUES ${placeholders(chunk.length, '(?, ?, ?, ?)')}) v
               WHERE EXISTS (SELECT 1 FROM entries e WHERE e.id = v.column1)`,
-        bindings: chunk.flatMap((row) => [
+        params: chunk.flatMap((row) => [
             row.id,
             row.title,
             row.author,
@@ -82,7 +76,7 @@ export const indexStatements = (
     ...chunks(rows, STAMP_ROWS_PER_STATEMENT).map((chunk) => ({
         sql: `UPDATE entries SET search_indexed_at = updated_at
               WHERE (id, updated_at) IN (VALUES ${placeholders(chunk.length, '(?, ?)')})`,
-        bindings: chunk.flatMap((row) => [row.id, row.updatedAt]),
+        params: chunk.flatMap((row) => [row.id, row.updatedAt]),
     })),
 ];
 
@@ -92,48 +86,59 @@ export interface SearchIndexRun {
     readonly backlog: boolean;
 }
 
-export const runSearchIndexer = (d1: D1) =>
-    Effect.gen(function* () {
-        const pending = yield* d1.all<PendingEntry>({
-            sql: `SELECT e.id, e.title, e.author, e.updated_at,
-                    substr(ec.content_html, 1, ?) AS content_html
-                  FROM entries e
-                  LEFT JOIN entry_contents ec ON ec.entry_id = e.id
-                  WHERE e.search_indexed_at IS NULL
-                     OR e.search_indexed_at < e.updated_at
-                  ORDER BY e.id
-                  LIMIT ?`,
-            // HTML is longer than its text; read enough to fill the body.
-            bindings: [MAX_BODY_CHARS * 2, BATCH_SIZE],
-        });
-
-        const rows = yield* Effect.forEach(
-            pending.results,
-            (entry) =>
-                Effect.promise(() => htmlToText(entry.content_html ?? '')).pipe(
-                    Effect.map((text) => ({
-                        id: entry.id,
-                        title: entry.title,
-                        author: entry.author ?? '',
-                        body: text.slice(0, MAX_BODY_CHARS),
-                        updatedAt: entry.updated_at,
-                    })),
+export const runSearchIndexer = Effect.gen(function* () {
+    const { db, query, runBatch } = yield* Database;
+    const pending = yield* query(
+        db
+            .select({
+                id: entries.id,
+                title: entries.title,
+                author: entries.author,
+                updatedAt: entries.updatedAt,
+                // HTML is longer than its text; read enough to fill the body.
+                contentHtml: sql<
+                    string | null
+                >`substr(${entryContents.contentHtml}, 1, ${MAX_BODY_CHARS * 2})`,
+            })
+            .from(entries)
+            .leftJoin(entryContents, eq(entryContents.entryId, entries.id))
+            .where(
+                or(
+                    isNull(entries.searchIndexedAt),
+                    lt(entries.searchIndexedAt, entries.updatedAt),
                 ),
-            { concurrency: 8 },
-        );
-        if (rows.length > 0) {
-            yield* d1.batch(indexStatements(rows));
-        }
+            )
+            .orderBy(entries.id)
+            .limit(BATCH_SIZE),
+    );
 
-        return {
-            indexed: rows.length,
-            backlog: pending.results.length === BATCH_SIZE,
-        } satisfies SearchIndexRun;
-    });
+    const rows = yield* Effect.forEach(
+        pending,
+        (entry) =>
+            Effect.promise(() => htmlToText(entry.contentHtml ?? '')).pipe(
+                Effect.map((text) => ({
+                    id: entry.id,
+                    title: entry.title,
+                    author: entry.author ?? '',
+                    body: text.slice(0, MAX_BODY_CHARS),
+                    updatedAt: entry.updatedAt,
+                })),
+            ),
+        { concurrency: 8 },
+    );
+    if (rows.length > 0) {
+        yield* runBatch(indexStatements(rows));
+    }
 
-export const handleSearchIndexCron = (d1: D1): Promise<SearchIndexRun> =>
+    return {
+        indexed: rows.length,
+        backlog: pending.length === BATCH_SIZE,
+    } satisfies SearchIndexRun;
+});
+
+export const handleSearchIndexCron = (env: Env): Promise<SearchIndexRun> =>
     Effect.runPromise(
-        runSearchIndexer(d1).pipe(
+        runSearchIndexer.pipe(
             Effect.tap((run) =>
                 Effect.sync(() =>
                     recordCronResult('search', {
@@ -142,5 +147,6 @@ export const handleSearchIndexCron = (d1: D1): Promise<SearchIndexRun> =>
                     }),
                 ),
             ),
+            Effect.provide(Database.layer(env.DB)),
         ),
     );

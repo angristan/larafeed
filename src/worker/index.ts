@@ -2,7 +2,6 @@ import { app } from './app';
 import { handleFaviconCron } from './favicons/cron';
 import { handleFaviconQueue } from './favicons/handlers';
 import type { FaviconQueueMessage } from './favicons/job-types';
-import { makeD1 } from './infrastructure/d1';
 import type { RefreshQueueMessage } from './jobs';
 import { operationNames, traceOperation } from './observability';
 import { handleOpmlCron, handleOpmlQueue, type OpmlQueueMessage } from './opml';
@@ -84,7 +83,7 @@ export default {
                     operationNames.searchCron,
                     'scheduled',
                     {},
-                    () => handleSearchIndexCron(makeD1(env.DB)),
+                    () => handleSearchIndexCron(env),
                 );
             },
         ]);

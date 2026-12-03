@@ -711,7 +711,9 @@ describe('MCP over OAuth with Workerd KV and D1', () => {
         ).toEqual([ENTRY]);
 
         // Both users' entries contain "welcome"; search sees only the owner's.
-        await Effect.runPromise(runSearchIndexer(d1));
+        await Effect.runPromise(
+            runSearchIndexer.pipe(Effect.provide(Database.layer(env.DB))),
+        );
         const found = await callTool(token, 'search_entries', {
             query: 'welcome',
         });
