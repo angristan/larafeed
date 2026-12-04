@@ -400,8 +400,11 @@ const make = Effect.gen(function* () {
                               isNotNull(users.disabledAt),
                           ),
                       );
-            // A disabled user keeps no way back in. The read before these
-            // statements does not depend on them.
+            // A disabled user keeps no way back in. The revokes apply only
+            // when this batch recorded the event, so a refused disable keeps
+            // the user signed in. The read before them does not depend on
+            // them.
+            const disabledHere = recorded(input.eventId, 'account.disabled');
             const revokes = input.disabled
                 ? [
                       db
@@ -411,6 +414,7 @@ const make = Effect.gen(function* () {
                               and(
                                   eq(sessions.userId, userId),
                                   isNull(sessions.revokedAt),
+                                  disabledHere,
                               ),
                           ),
                       db
@@ -421,6 +425,7 @@ const make = Effect.gen(function* () {
                                   eq(l.userId, userId),
                                   isNull(l.consumedAt),
                                   isNull(l.revokedAt),
+                                  disabledHere,
                               ),
                           ),
                   ]

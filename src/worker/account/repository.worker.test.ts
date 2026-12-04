@@ -362,4 +362,79 @@ describe('account D1 repository', () => {
             ),
         ).toBe(1);
     });
+
+    it('keeps the sessions of the last active admin when disabling it is refused', async () => {
+        const firstId = 953_001;
+        const secondId = 953_002;
+        await Effect.runPromise(
+            Effect.gen(function* () {
+                yield* insertUser(firstId, 'racing-admin-one', true);
+                yield* insertUser(secondId, 'racing-admin-two', true);
+                // Earlier tests in this file leave active admins behind.
+                yield* d1.run({
+                    sql: `UPDATE users SET disabled_at = ?
+                        WHERE is_admin = 1 AND disabled_at IS NULL
+                          AND id NOT IN (?, ?)`,
+                    bindings: [now, firstId, secondId],
+                });
+                yield* insertSession(954_001, firstId);
+                yield* d1.run({
+                    sql: `INSERT INTO user_access_links (
+                            id, user_id, created_by_user_id, purpose,
+                            token_hash, expires_at, created_at
+                        ) VALUES (?, ?, ?, 'recovery', ?, ?, ?)`,
+                    bindings: [
+                        954_002,
+                        firstId,
+                        secondId,
+                        bytes(21),
+                        now + 10_000,
+                        now,
+                    ],
+                });
+            }),
+        );
+
+        // Each admin disables the other; the second request was authorized
+        // before the first one disabled its actor.
+        await Effect.runPromise(
+            repository.setUserDisabled({
+                actorUserId: firstId,
+                targetUserId: secondId,
+                disabled: true,
+                eventId: 955_001,
+                now: now + 1,
+            }),
+        );
+        await expect(
+            Effect.runPromise(
+                repository.setUserDisabled({
+                    actorUserId: secondId,
+                    targetUserId: firstId,
+                    disabled: true,
+                    eventId: 955_002,
+                    now: now + 2,
+                }),
+            ),
+        ).rejects.toBeInstanceOf(AccountConflict);
+
+        expect(
+            await count(
+                'SELECT COUNT(*) AS count FROM users WHERE id = ? AND disabled_at IS NULL',
+                [firstId],
+            ),
+        ).toBe(1);
+        expect(
+            await count(
+                'SELECT COUNT(*) AS count FROM sessions WHERE user_id = ? AND revoked_at IS NULL',
+                [firstId],
+            ),
+        ).toBe(1);
+        expect(
+            await count(
+                'SELECT COUNT(*) AS count FROM user_access_links WHERE user_id = ? AND revoked_at IS NULL',
+                [firstId],
+            ),
+        ).toBe(1);
+    });
 });
