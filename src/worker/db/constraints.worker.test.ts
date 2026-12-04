@@ -79,8 +79,6 @@ describe('D1 schema', () => {
                 'entry_contents',
                 'feed_subscriptions',
                 'entry_interactions',
-                'jobs',
-                'outbox_messages',
                 'opml_imports',
                 'opml_import_items',
             ]),

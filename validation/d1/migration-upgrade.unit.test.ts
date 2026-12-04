@@ -119,11 +119,7 @@ describe('D1 migration upgrades', () => {
             await apply(workflowMigration);
             // Feed refresh jobs are gone; the favicon job stays.
             expect(jobIds()).toEqual([104]);
-            for (const migration of migrations.filter(
-                (name) => name >= faviconMigration,
-            )) {
-                await apply(migration);
-            }
+            await apply(faviconMigration);
             expect(jobIds()).toEqual([]);
             expect(
                 field(
@@ -219,6 +215,119 @@ describe('D1 migration upgrades', () => {
                 [1, 2],
                 [2, 0],
             ]);
+        } finally {
+            database.close();
+        }
+    });
+
+    it('drops the job tables and keeps the rows that pointed at them', async () => {
+        const database = new DatabaseSync(':memory:');
+        try {
+            database.exec('PRAGMA foreign_keys = ON');
+            const migrations = (await readdir(migrationsDirectory))
+                .filter((name) => /^\d{4}_.+\.sql$/u.test(name))
+                .toSorted();
+            const apply = async (name: string) =>
+                database.exec(
+                    await readFile(
+                        new URL(`../../migrations/${name}`, import.meta.url),
+                        'utf8',
+                    ),
+                );
+            const dropMigration = '0035_drop_jobs.sql';
+            for (const migration of migrations.filter(
+                (name) => name < dropMigration,
+            )) {
+                await apply(migration);
+            }
+
+            database.exec(`
+                INSERT INTO users (
+                    id, webauthn_user_handle, username, email, display_name,
+                    created_at, updated_at
+                ) VALUES (1, randomblob(32), 'u', 'u@example.test', 'U', 0, 0);
+                INSERT INTO subscription_categories (id, user_id, name, created_at, updated_at)
+                VALUES (1, 1, 'News', 0, 0);
+                INSERT INTO feeds (id, name, feed_url, next_refresh_at, created_at, updated_at)
+                VALUES (1, 'One', 'https://one.example.test/', 0, 0, 0);
+                INSERT INTO entries (
+                    id, feed_id, deduplication_key, title, published_at,
+                    content_status, created_at, updated_at
+                ) VALUES (10, 1, randomblob(32), 'a', 0, 'empty', 0, 0);
+                INSERT INTO feed_refreshes (
+                    id, feed_id, refreshed_at, was_successful, was_not_modified,
+                    http_status, entries_seen, entries_created, entries_updated,
+                    duration_ms, error_class, error_message, created_at
+                ) VALUES (20, 1, 5, 1, 1, 304, 3, 2, 1, 40, 'E', 'msg', 6);
+                INSERT INTO entry_summaries (
+                    id, entry_id, requested_by_user_id, content_hash, model,
+                    prompt_version, summary_html, created_at, updated_at
+                ) VALUES (30, 10, 1, zeroblob(32), 'model', 'v1', '<p>s</p>', 7, 8);
+                INSERT INTO opml_imports (
+                    id, user_id, state, total_items, created_at, updated_at
+                ) VALUES (40, 1, 'pending', 1, 0, 0);
+                INSERT INTO opml_import_items (
+                    id, import_id, user_id, position, operation_id, title,
+                    custom_title, feed_url, normalized_feed_url, site_url,
+                    category_path_json, state, attempt_count, max_attempts,
+                    feed_id, category_id, error_class, error_message,
+                    started_at, completed_at, created_at, updated_at
+                ) VALUES (
+                    41, 40, 1, 0, 'op', 'Title', 'Custom', 'https://one.example.test/',
+                    'https://one.example.test/', 'https://one.example.test',
+                    '["News"]', 'failed', 2, 5, 1, 1, 'E', 'msg', 3, NULL, 1, 4
+                );
+            `);
+            const rows = (table: string) =>
+                database.prepare(`SELECT * FROM ${table} ORDER BY id`).all();
+            const before = {
+                refreshes: rows('feed_refreshes'),
+                summaries: rows('entry_summaries'),
+                items: rows('opml_import_items'),
+            };
+            const withoutJobId = (list: unknown[]) =>
+                list.map((row) => {
+                    const { job_id: _, ...rest } = row as Record<
+                        string,
+                        unknown
+                    >;
+                    return rest;
+                });
+
+            for (const migration of migrations.filter(
+                (name) => name >= dropMigration,
+            )) {
+                await apply(migration);
+            }
+
+            expect(rows('feed_refreshes')).toEqual(
+                withoutJobId(before.refreshes),
+            );
+            expect(rows('entry_summaries')).toEqual(
+                withoutJobId(before.summaries),
+            );
+            expect(rows('opml_import_items')).toEqual(
+                withoutJobId(before.items),
+            );
+            expect(
+                database
+                    .prepare(
+                        `SELECT name FROM sqlite_master
+                        WHERE name IN ('jobs', 'outbox_messages')`,
+                    )
+                    .all(),
+            ).toEqual([]);
+            expect(database.prepare('PRAGMA foreign_key_check').all()).toEqual(
+                [],
+            );
+            // The rebuilt tables keep their foreign keys.
+            database.exec('DELETE FROM opml_imports WHERE id = 40');
+            database.exec('DELETE FROM feeds WHERE id = 1');
+            expect(
+                ['feed_refreshes', 'entry_summaries', 'opml_import_items'].map(
+                    (table) => rows(table).length,
+                ),
+            ).toEqual([0, 0, 0]);
         } finally {
             database.close();
         }
