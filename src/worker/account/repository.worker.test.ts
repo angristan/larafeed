@@ -108,8 +108,8 @@ describe('account D1 repository', () => {
                         sql: `INSERT INTO opml_import_items (
                                 id, import_id, user_id, position, operation_id,
                                 feed_url, normalized_feed_url,
-                                state, max_attempts, created_at, updated_at
-                            ) VALUES (?, ?, ?, 0, ?, ?, ?, 'pending', 3, ?, ?)`,
+                                state, created_at, updated_at
+                            ) VALUES (?, ?, ?, 0, ?, ?, ?, 'pending', ?, ?)`,
                         bindings: [
                             934_004,
                             934_003,

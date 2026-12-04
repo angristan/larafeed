@@ -26,7 +26,6 @@ import {
     OpmlRepository,
     type StartedItem,
 } from './repository';
-import { OPML_ITEM_ATTEMPTS } from './types';
 
 const UNSTARTED_IMPORT_AGE_MS = 10 * 60_000;
 const MAX_UNSTARTED_IMPORTS = 50;
@@ -195,7 +194,6 @@ const make = (options: OpmlOptions) =>
                 userId,
                 filename: filename?.trim() || null,
                 items,
-                maxAttempts: OPML_ITEM_ATTEMPTS,
             });
             if (created.totalItems === 0) return created;
             yield* Effect.tryPromise({
@@ -310,7 +308,6 @@ const make = (options: OpmlOptions) =>
                         'app.opml.import_id': item.importId,
                         'app.opml.item_id': item.itemId,
                         'app.job.attempt': item.attemptCount,
-                        'app.job.max_attempts': item.maxAttempts,
                     },
                     {
                         errorClass: failure.errorClass,

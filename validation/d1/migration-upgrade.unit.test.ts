@@ -332,4 +332,110 @@ describe('D1 migration upgrades', () => {
             database.close();
         }
     });
+
+    it('rebuilds OPML items without the job-era attempt cap', async () => {
+        const database = new DatabaseSync(':memory:');
+        try {
+            database.exec('PRAGMA foreign_keys = ON');
+            const migrations = (await readdir(migrationsDirectory))
+                .filter((name) => /^\d{4}_.+\.sql$/u.test(name))
+                .toSorted();
+            const apply = async (name: string) =>
+                database.exec(
+                    await readFile(
+                        new URL(`../../migrations/${name}`, import.meta.url),
+                        'utf8',
+                    ),
+                );
+            const firstMigration = '0036_opml_item_attempts.sql';
+            for (const migration of migrations.filter(
+                (name) => name < firstMigration,
+            )) {
+                await apply(migration);
+            }
+
+            database.exec(`
+                INSERT INTO users (
+                    id, webauthn_user_handle, username, email, display_name,
+                    created_at, updated_at
+                ) VALUES (1, randomblob(32), 'u', 'u@example.test', 'U', 0, 0);
+                INSERT INTO subscription_categories (id, user_id, name, created_at, updated_at)
+                VALUES (1, 1, 'News', 0, 0);
+                INSERT INTO feeds (id, name, feed_url, next_refresh_at, created_at, updated_at)
+                VALUES (1, 'One', 'https://one.example.test/', 0, 0, 0);
+                INSERT INTO opml_imports (
+                    id, user_id, state, total_items, created_at, updated_at
+                ) VALUES (40, 1, 'processing', 2, 0, 0);
+                INSERT INTO opml_import_items (
+                    id, import_id, user_id, position, operation_id, title,
+                    custom_title, feed_url, normalized_feed_url, site_url,
+                    category_path_json, state, attempt_count, max_attempts,
+                    feed_id, category_id, error_class, error_message,
+                    started_at, completed_at, created_at, updated_at
+                ) VALUES
+                    (41, 40, 1, 0, 'op-1', 'Title', 'Custom',
+                     'https://one.example.test/', 'https://one.example.test/',
+                     'https://one.example.test', '["News"]', 'failed', 5, 5,
+                     1, 1, 'E', 'msg', 3, 9, 1, 9),
+                    (42, 40, 1, 1, 'op-2', NULL, NULL,
+                     'https://two.example.test/', 'https://two.example.test/',
+                     NULL, '[]', 'queued', 0, 5,
+                     NULL, NULL, NULL, NULL, NULL, NULL, 1, 1);
+            `);
+            const items = () =>
+                database
+                    .prepare('SELECT * FROM opml_import_items ORDER BY id')
+                    .all()
+                    .map((row) => {
+                        const { max_attempts: _, ...rest } = row as Record<
+                            string,
+                            unknown
+                        >;
+                        return rest;
+                    });
+            const before = items();
+
+            for (const migration of migrations.filter(
+                (name) => name >= firstMigration,
+            )) {
+                await apply(migration);
+            }
+
+            // Every row survives; a queued item waits as pending.
+            expect(items()).toEqual([
+                before[0],
+                { ...before[1], state: 'pending' },
+            ]);
+            expect(() =>
+                database.exec(
+                    "UPDATE opml_import_items SET state = 'queued' WHERE id = 42",
+                ),
+            ).toThrow('CHECK constraint failed');
+            // A replayed Workflow step may start an item past the old cap.
+            database.exec(
+                'UPDATE opml_import_items SET attempt_count = 6 WHERE id = 41',
+            );
+            expect(database.prepare('PRAGMA foreign_key_check').all()).toEqual(
+                [],
+            );
+            database.exec('DELETE FROM opml_imports WHERE id = 40');
+            expect(items()).toEqual([]);
+            expect(
+                database
+                    .prepare(
+                        `SELECT name FROM sqlite_master
+                        WHERE tbl_name = 'opml_import_items' AND type = 'index'
+                          AND name NOT LIKE 'sqlite_autoindex%'
+                        ORDER BY name`,
+                    )
+                    .all()
+                    .map((row) => field(row, 'name')),
+            ).toEqual([
+                'opml_import_items_progress',
+                'opml_import_items_retry',
+            ]);
+        } finally {
+            database.close();
+        }
+    });
 });

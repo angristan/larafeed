@@ -101,7 +101,6 @@ export interface StartedItem {
     readonly importId: number;
     readonly userId: number;
     readonly attemptCount: number;
-    readonly maxAttempts: number;
     readonly title: string | null;
     readonly customTitle: string | null;
     readonly normalizedFeedUrl: string;
@@ -260,7 +259,6 @@ const make = Effect.gen(function* () {
             siteUrl: sql.placeholder('siteUrl'),
             categoryPathJson: sql.placeholder('categoryPathJson'),
             state: 'pending',
-            maxAttempts: sql.placeholder('maxAttempts'),
             createdAt: sql.placeholder('now'),
             updatedAt: sql.placeholder('now'),
         }),
@@ -276,7 +274,6 @@ const make = Effect.gen(function* () {
         readonly userId: number;
         readonly filename: string | null;
         readonly items: readonly (ParsedOpmlItem & { readonly id: number })[];
-        readonly maxAttempts: number;
     }) {
         const operation = 'opml.createImport';
         const now = yield* Clock.currentTimeMillis;
@@ -310,7 +307,6 @@ const make = Effect.gen(function* () {
                                 importId: input.id,
                                 userId: input.userId,
                                 operationId: `opml-import:${input.id}:${item.position}`,
-                                maxAttempts: input.maxAttempts,
                                 now,
                                 categoryPathJson: JSON.stringify(
                                     item.categoryPath,
@@ -383,8 +379,7 @@ const make = Effect.gen(function* () {
                 .update(items)
                 .set({
                     state: 'running',
-                    // A replayed step must not break attempt_count <= max.
-                    attemptCount: sql`MIN(${items.attemptCount} + 1, ${items.maxAttempts})`,
+                    attemptCount: sql`${items.attemptCount} + 1`,
                     startedAt: sql`COALESCE(${items.startedAt}, ${now})`,
                     updatedAt: now,
                 })
@@ -414,7 +409,6 @@ const make = Effect.gen(function* () {
                     importId: items.importId,
                     userId: items.userId,
                     attemptCount: items.attemptCount,
-                    maxAttempts: items.maxAttempts,
                     title: items.title,
                     customTitle: items.customTitle,
                     normalizedFeedUrl: items.normalizedFeedUrl,

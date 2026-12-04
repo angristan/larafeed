@@ -42,7 +42,6 @@ const startedImport = async (input: {
     readonly userId: number;
     readonly now: number;
     readonly feedUrls: readonly string[];
-    readonly maxAttempts?: number;
 }) => {
     await at(
         input.now,
@@ -50,7 +49,6 @@ const startedImport = async (input: {
             id: input.id,
             userId: input.userId,
             filename: 'subscriptions.opml',
-            maxAttempts: input.maxAttempts ?? 3,
             items: input.feedUrls.map((feedUrl, position) => ({
                 id: input.id + position + 1,
                 position,
@@ -134,7 +132,6 @@ describe('OPML D1 repository', () => {
                 id: importId,
                 userId,
                 filename: 'subscriptions.opml',
-                maxAttempts: 3,
                 items: [
                     {
                         id: importId + 1,
@@ -313,7 +310,6 @@ describe('OPML D1 repository', () => {
             id: importId,
             userId,
             now,
-            maxAttempts: 2,
             feedUrls: [
                 'https://flaky.example.test/rss',
                 'https://other.example.test/rss',
@@ -342,10 +338,10 @@ describe('OPML D1 repository', () => {
 
         const retried = await startItem(itemId, now + 1);
         expect(retried.attemptCount).toBe(2);
-        // A replayed step can start once more than max_attempts allows.
+        // A replayed step counts as one more start.
         await expect(
             at(now + 1, repository.startItem(itemId)),
-        ).resolves.toMatchObject({ attemptCount: 2 });
+        ).resolves.toMatchObject({ attemptCount: 3 });
         await at(
             now + 2,
             repository.recordFailure({
@@ -424,7 +420,6 @@ describe('OPML D1 repository', () => {
                 id: 751_000,
                 userId,
                 filename: null,
-                maxAttempts: 3,
                 items: [
                     {
                         id: 751_001,

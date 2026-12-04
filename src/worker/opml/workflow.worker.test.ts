@@ -61,7 +61,6 @@ const createImport = async (
             id,
             userId,
             filename: null,
-            maxAttempts: 5,
             items: feedUrls.map((feedUrl, position) => ({
                 id: id + position + 1,
                 position,

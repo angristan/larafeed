@@ -50,7 +50,6 @@ const FAILED_REFRESH_BACKOFF_MS = [
     24 * HOUR,
 ] as const;
 const GONE_AFTER_NOT_FOUND_REFRESHES = 10;
-const OPML_ITEM_MAX_ATTEMPTS = 5;
 /** A feed returns at most this many entries, as most publishers do. */
 const FEED_WINDOW = 20;
 /**
@@ -249,7 +248,6 @@ export type OpmlItemRow = {
     category_path_json: string;
     state: 'succeeded' | 'failed' | 'skipped';
     attempt_count: number;
-    max_attempts: number;
     feed_id: number | null;
     category_id: number;
     error_class: string | null;
@@ -1355,7 +1353,6 @@ export const buildSeedPlan = (input: SeedInput): SeedPlan => {
         | 'user_id'
         | 'position'
         | 'operation_id'
-        | 'max_attempts'
         | 'started_at'
         | 'completed_at'
         | 'created_at'
@@ -1408,7 +1405,6 @@ export const buildSeedPlan = (input: SeedInput): SeedPlan => {
             user_id: user.id,
             position,
             operation_id: `seed-opml-${user.id}-${position}`,
-            max_attempts: OPML_ITEM_MAX_ATTEMPTS,
             started_at: startedAt,
             completed_at: startedAt + importRandom.int(300, 4_000),
             created_at: importCreatedAt,

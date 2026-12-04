@@ -32,17 +32,9 @@ export const opmlImportItems = sqliteTable('opml_import_items', {
     siteUrl: text(),
     categoryPathJson: text().notNull().default('[]'),
     state: text({
-        enum: [
-            'pending',
-            'queued',
-            'running',
-            'succeeded',
-            'failed',
-            'skipped',
-        ],
+        enum: ['pending', 'running', 'succeeded', 'failed', 'skipped'],
     }).notNull(),
     attemptCount: integer().notNull().default(0),
-    maxAttempts: integer().notNull(),
     feedId: integer(),
     categoryId: integer(),
     errorClass: text(),

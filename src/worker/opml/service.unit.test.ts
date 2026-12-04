@@ -73,7 +73,6 @@ const started = (item: {
         userId: 3,
         normalizedFeedUrl: item.feedUrl,
         attemptCount: 1,
-        maxAttempts: 5,
         ...item,
     });
 

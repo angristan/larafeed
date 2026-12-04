@@ -7,6 +7,10 @@ import * as schema from './index';
 const snakeCase = (name: string) =>
     name.replace(/[A-Z]/gu, (letter) => `_${letter.toLowerCase()}`);
 
+// The next migration drops max_attempts. Until then, the Worker must not name
+// it: migrations run before the Worker upload.
+const unusedColumns = new Set(['opml_import_items.max_attempts']);
+
 describe('Drizzle schema', () => {
     it('matches the columns the migrations create', async () => {
         for (const table of Object.values(schema) as SQLiteTable[]) {
@@ -24,6 +28,10 @@ describe('Drizzle schema', () => {
                 config.name,
             ).toEqual(
                 results
+                    .filter(
+                        (column) =>
+                            !unusedColumns.has(`${config.name}.${column.name}`),
+                    )
                     .map((column) => ({
                         name: column.name,
                         // SQLite reports INTEGER PRIMARY KEY columns as
