@@ -161,6 +161,15 @@ export const validateFilterRules = (rules: SubscriptionFilterRules): boolean =>
         ...rules.excludeAuthor,
     ].every(isSafeFilterPattern);
 
+export const sameRules = (
+    left: SubscriptionFilterRules,
+    right: SubscriptionFilterRules,
+): boolean =>
+    JSON.stringify(left.excludeTitle) === JSON.stringify(right.excludeTitle) &&
+    JSON.stringify(left.excludeContent) ===
+        JSON.stringify(right.excludeContent) &&
+    JSON.stringify(left.excludeAuthor) === JSON.stringify(right.excludeAuthor);
+
 const foldCase = (value: string): string => value.toLowerCase();
 
 class PatternSyntaxError extends Error {}
