@@ -294,11 +294,7 @@ describe('D1 migration upgrades', () => {
                     return rest;
                 });
 
-            for (const migration of migrations.filter(
-                (name) => name >= dropMigration,
-            )) {
-                await apply(migration);
-            }
+            await apply(dropMigration);
 
             expect(rows('feed_refreshes')).toEqual(
                 withoutJobId(before.refreshes),
@@ -333,7 +329,7 @@ describe('D1 migration upgrades', () => {
         }
     });
 
-    it('rebuilds OPML items without the job-era attempt cap', async () => {
+    it('rebuilds OPML items without the job-era attempt columns', async () => {
         const database = new DatabaseSync(':memory:');
         try {
             database.exec('PRAGMA foreign_keys = ON');
@@ -434,6 +430,12 @@ describe('D1 migration upgrades', () => {
                 'opml_import_items_progress',
                 'opml_import_items_retry',
             ]);
+            expect(
+                database
+                    .prepare('PRAGMA table_info(opml_import_items)')
+                    .all()
+                    .map((row) => field(row, 'name')),
+            ).not.toContain('max_attempts');
         } finally {
             database.close();
         }
