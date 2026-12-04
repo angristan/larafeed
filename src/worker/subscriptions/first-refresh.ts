@@ -1,4 +1,4 @@
-import { and, eq, exists, isNull, type Placeholder, sql } from 'drizzle-orm';
+import { and, eq, exists, type Placeholder, sql } from 'drizzle-orm';
 import { alias, type SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import { Effect } from 'effect';
 
@@ -25,8 +25,8 @@ const history = alias(feedRefreshes, 'history');
 const one = sql`1`;
 
 /**
- * True when history row `historyId` is the feed's first refresh: written
- * by this batch, without a job. The writes after the feed insert apply only
+ * True when history row `historyId` is the feed's first refresh, written
+ * by this batch. The writes after the feed insert apply only
  * then, so a feed that already existed keeps its entries.
  */
 export const isFirstRefresh = (
@@ -38,13 +38,7 @@ export const isFirstRefresh = (
         db
             .select({ one })
             .from(history)
-            .where(
-                and(
-                    eq(history.id, historyId),
-                    eq(history.feedId, feedId),
-                    isNull(history.jobId),
-                ),
-            ),
+            .where(and(eq(history.id, historyId), eq(history.feedId, feedId))),
     );
 
 /**

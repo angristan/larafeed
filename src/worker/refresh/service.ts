@@ -233,7 +233,7 @@ const make = Effect.fnUntraced(function* (options: RefreshOptions) {
     });
 
     /**
-     * Asks the favicon jobs to look at the feed. It never fails: the
+     * Starts a favicon refresh for the feed. It never fails: the
      * favicon cron finds the feed later if this does not work.
      */
     const scheduleFavicon = Effect.fn('refresh.scheduleFavicon')(function* (

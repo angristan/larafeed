@@ -12,7 +12,6 @@ export const entrySummaries = sqliteTable('entry_summaries', {
     id: integer().primaryKey(),
     entryId: integer().notNull(),
     requestedByUserId: integer(),
-    jobId: integer(),
     contentHash: bytes().notNull(),
     model: text().notNull(),
     promptVersion: text().notNull(),

@@ -209,12 +209,6 @@ describe('OPML D1 repository', () => {
             content_html: '<p>Initial OPML content</p>',
             history_entries: 1,
         });
-        await expect(
-            first(
-                `SELECT (SELECT COUNT(*) FROM jobs) AS jobs,
-                    (SELECT COUNT(*) FROM outbox_messages) AS outbox`,
-            ),
-        ).resolves.toEqual({ jobs: 0, outbox: 0 });
         // A replayed step finds the item done and changes nothing.
         await expect(
             at(now + 2, repository.startItem(importId + 1)),

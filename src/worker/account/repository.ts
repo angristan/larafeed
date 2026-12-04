@@ -5,7 +5,6 @@ import {
     eq,
     exists,
     gte,
-    inArray,
     isNotNull,
     isNull,
     ne,
@@ -28,8 +27,6 @@ import { Database } from '../db/database';
 import {
     feedSubscriptions,
     feeds,
-    jobs,
-    opmlImportItems,
     opmlImports,
     passkeys,
     securityEvents,
@@ -130,24 +127,6 @@ const make = Effect.gen(function* () {
                         eq(securityEvents.kind, kind),
                     ),
                 ),
-        );
-    const deleteImportJobs = (input: DestructiveAction, kind: string) =>
-        db.delete(jobs).where(
-            and(
-                inArray(
-                    jobs.id,
-                    db
-                        .select({ id: opmlImportItems.jobId })
-                        .from(opmlImportItems)
-                        .where(
-                            and(
-                                eq(opmlImportItems.userId, input.userId),
-                                isNotNull(opmlImportItems.jobId),
-                            ),
-                        ),
-                ),
-                recorded(input.eventId, kind),
-            ),
         );
     /** Feeds nobody follows any more. */
     const deleteOrphanFeeds = (eventId: number, kind: string) =>
@@ -260,7 +239,6 @@ const make = Effect.gen(function* () {
                         freshSession(input),
                     ),
                 ),
-                deleteImportJobs(input, kind),
                 db
                     .delete(opmlImports)
                     .where(
@@ -289,7 +267,7 @@ const make = Effect.gen(function* () {
 
         deleteAccount: Effect.fnUntraced(function* (input: DestructiveAction) {
             const kind = 'account.deleted';
-            const [event, , deleted] = yield* batch([
+            const [event, deleted] = yield* batch([
                 insertEvent(
                     db,
                     {
@@ -307,7 +285,6 @@ const make = Effect.gen(function* () {
                         freshSession(input),
                     ),
                 ),
-                deleteImportJobs(input, kind),
                 db
                     .delete(users)
                     .where(

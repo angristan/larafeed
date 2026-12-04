@@ -12,7 +12,7 @@ import {
 import { alias } from 'drizzle-orm/sqlite-core';
 import { Context, Effect, Layer } from 'effect';
 
-import { Database, insertRow, NULL, value } from '../db/database';
+import { Database, insertRow, value } from '../db/database';
 import {
     entries,
     entryContents,
@@ -348,7 +348,6 @@ const make = Effect.gen(function* () {
                                     id: value(input.id),
                                     entryId: e.id,
                                     requestedByUserId: value(input.userId),
-                                    jobId: NULL,
                                     contentHash: currentHash,
                                     model: value(input.model),
                                     promptVersion: value(input.promptVersion),

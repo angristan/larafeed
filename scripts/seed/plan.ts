@@ -139,7 +139,6 @@ export type EntrySearchRow = {
 export type FeedRefreshRow = {
     id: number;
     feed_id: number;
-    job_id: null;
     refreshed_at: number;
     was_successful: number;
     was_not_modified: number;
@@ -243,7 +242,6 @@ export type OpmlItemRow = {
     user_id: number;
     position: number;
     operation_id: string;
-    job_id: null;
     title: string;
     feed_url: string;
     normalized_feed_url: string;
@@ -941,7 +939,6 @@ export const buildSeedPlan = (input: SeedInput): SeedPlan => {
             feedRefreshes.push({
                 id: nextId(),
                 feed_id: id,
-                job_id: null,
                 refreshed_at: attempt.at,
                 was_successful: failure === null ? 1 : 0,
                 was_not_modified: notModified ? 1 : 0,
@@ -1358,7 +1355,6 @@ export const buildSeedPlan = (input: SeedInput): SeedPlan => {
         | 'user_id'
         | 'position'
         | 'operation_id'
-        | 'job_id'
         | 'max_attempts'
         | 'started_at'
         | 'completed_at'
@@ -1412,7 +1408,6 @@ export const buildSeedPlan = (input: SeedInput): SeedPlan => {
             user_id: user.id,
             position,
             operation_id: `seed-opml-${user.id}-${position}`,
-            job_id: null,
             max_attempts: OPML_ITEM_MAX_ATTEMPTS,
             started_at: startedAt,
             completed_at: startedAt + importRandom.int(300, 4_000),

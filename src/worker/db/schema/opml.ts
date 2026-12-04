@@ -26,7 +26,6 @@ export const opmlImportItems = sqliteTable('opml_import_items', {
     userId: integer().notNull(),
     position: integer().notNull(),
     operationId: text().notNull(),
-    jobId: integer(),
     title: text(),
     feedUrl: text().notNull(),
     normalizedFeedUrl: text().notNull(),

@@ -618,8 +618,7 @@ describe('feed refresh repository', () => {
         await expect(
             run(
                 d1.all({
-                    sql: `SELECT was_successful, was_not_modified, http_status,
-                            job_id
+                    sql: `SELECT was_successful, was_not_modified, http_status
                           FROM feed_refreshes WHERE feed_id = ?`,
                     bindings: [feedId],
                 }),
@@ -629,7 +628,6 @@ describe('feed refresh repository', () => {
                 was_successful: 1,
                 was_not_modified: 1,
                 http_status: 304,
-                job_id: null,
             },
         ]);
         await expect(
@@ -1589,7 +1587,7 @@ describe('feed refresh repository', () => {
                     length(f.last_error_message) AS message_length,
                     length(r.error_class) AS history_class_length,
                     length(r.error_message) AS history_message_length,
-                    r.job_id, f.is_gone, f.consecutive_failures,
+                    f.is_gone, f.consecutive_failures,
                     f.last_failed_refresh_at, f.next_refresh_at
                  FROM feeds f JOIN feed_refreshes r ON r.feed_id = f.id
                  WHERE f.id = ?`,
@@ -1600,7 +1598,6 @@ describe('feed refresh repository', () => {
             message_length: 512,
             history_class_length: 64,
             history_message_length: 512,
-            job_id: null,
             is_gone: 0,
             consecutive_failures: 1,
             last_failed_refresh_at: failedAt,

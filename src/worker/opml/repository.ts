@@ -533,7 +533,6 @@ const make = Effect.gen(function* () {
                         insertRow({
                             id: value(historyId),
                             feedId: f.id,
-                            jobId: NULL,
                             refreshedAt: value(now),
                             wasSuccessful: value(1),
                             wasNotModified: value(0),
@@ -624,7 +623,7 @@ const make = Effect.gen(function* () {
                     entriesCreated: input.entries.length,
                     entriesUpdated: 0,
                 })
-                .where(and(eq(fr.id, historyId), isNull(fr.jobId))),
+                .where(eq(fr.id, historyId)),
             db
                 .insert(chartDailyRefreshes)
                 .select(

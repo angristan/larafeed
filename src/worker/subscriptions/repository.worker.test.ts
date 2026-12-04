@@ -440,13 +440,6 @@ describe('subscription management D1 repository', () => {
             ),
         );
         if (nextEntryId === null) throw new Error('Expected entry sequence');
-        const workBefore = await Effect.runPromise(
-            d1.first<{ jobs: number; outbox: number }>({
-                sql: `SELECT
-                    (SELECT COUNT(*) FROM jobs) AS jobs,
-                    (SELECT COUNT(*) FROM outbox_messages) AS outbox`,
-            }),
-        );
         const input = discoveredInput({
             feedUrl: 'https://inline-discovery.example.test/feed.xml',
             name: 'Inline discovery feed',
@@ -581,19 +574,17 @@ describe('subscription management D1 repository', () => {
         await expect(
             Effect.runPromise(
                 d1.first<{
-                    job_id: number | null;
                     entries_seen: number;
                     entries_created: number;
                     entries_updated: number;
                 }>({
-                    sql: `SELECT job_id, entries_seen, entries_created,
+                    sql: `SELECT entries_seen, entries_created,
                             entries_updated
                         FROM feed_refreshes WHERE id = ?`,
                     bindings: [input.historyId],
                 }),
             ),
         ).resolves.toEqual({
-            job_id: null,
             entries_seen: 2,
             entries_created: 2,
             entries_updated: 0,
@@ -623,15 +614,6 @@ describe('subscription management D1 repository', () => {
                 },
             ],
         });
-        await expect(
-            Effect.runPromise(
-                d1.first<{ jobs: number; outbox: number }>({
-                    sql: `SELECT
-                        (SELECT COUNT(*) FROM jobs) AS jobs,
-                        (SELECT COUNT(*) FROM outbox_messages) AS outbox`,
-                }),
-            ),
-        ).resolves.toEqual(workBefore);
     });
 
     it('fails when a first-refresh entry insert changes nothing', async () => {

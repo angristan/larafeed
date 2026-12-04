@@ -63,7 +63,6 @@ export const entryContents = sqliteTable('entry_contents', {
 export const feedRefreshes = sqliteTable('feed_refreshes', {
     id: integer().primaryKey(),
     feedId: integer().notNull(),
-    jobId: integer(),
     refreshedAt: integer().notNull(),
     wasSuccessful: integer({ mode: 'boolean' }).notNull(),
     wasNotModified: integer({ mode: 'boolean' }).notNull().default(false),

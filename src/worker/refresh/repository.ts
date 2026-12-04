@@ -686,7 +686,6 @@ const make = Effect.gen(function* () {
                         insertRow({
                             id: value(input.historyId),
                             feedId: value(feedId),
-                            jobId: NULL,
                             refreshedAt: value(now),
                             wasSuccessful: value(1),
                             wasNotModified: value(input.notModified ? 1 : 0),
@@ -774,7 +773,6 @@ const make = Effect.gen(function* () {
                         insertRow({
                             id: value(input.historyId),
                             feedId: guard.id,
-                            jobId: NULL,
                             refreshedAt: value(now),
                             wasSuccessful: value(0),
                             wasNotModified: value(0),

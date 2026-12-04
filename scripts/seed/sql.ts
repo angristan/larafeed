@@ -70,8 +70,6 @@ export const resetStatements = (
     return [
         // Imports first: their items reference the user's categories.
         `DELETE FROM opml_imports WHERE user_id = ${user}`,
-        `DELETE FROM jobs WHERE kind = 'opml_import_feed'
-            AND CAST(json_extract(payload_json, '$.userId') AS INTEGER) = ${user}`,
         // Seeded feeds, whoever follows them, and feeds only this user
         // follows. The cascade removes entries, contents, search rows,
         // interactions, subscriptions, history, and chart rows; the 0029
@@ -85,11 +83,6 @@ export const resetStatements = (
         `DELETE FROM favicon_svg_assets WHERE hash IN (${list(faviconHashes)})
             AND NOT EXISTS (
                 SELECT 1 FROM feeds WHERE feeds.favicon_asset_hash = favicon_svg_assets.hash)`,
-        // Favicon jobs of deleted feeds; outbox rows cascade.
-        `DELETE FROM jobs WHERE kind = 'favicon_refresh'
-            AND NOT EXISTS (
-                SELECT 1 FROM feeds
-                WHERE feeds.id = CAST(json_extract(jobs.payload_json, '$.feedId') AS INTEGER))`,
         // Subscriptions to feeds other users still follow.
         `DELETE FROM entry_interactions WHERE user_id = ${user}`,
         `DELETE FROM chart_daily_activity WHERE user_id = ${user}`,

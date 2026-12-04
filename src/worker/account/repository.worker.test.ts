@@ -99,26 +99,6 @@ describe('account D1 repository', () => {
                 yield* subscribe(otherId, sharedFeed, 932_003);
                 yield* d1.batch([
                     {
-                        sql: `INSERT INTO jobs (
-                                id, operation_id, kind, state, payload_json,
-                                max_attempts, available_at, created_at, updated_at
-                            ) VALUES (?, ?, 'opml_import_feed', 'pending', '{}', 3, ?, ?, ?)`,
-                        bindings: [
-                            934_001,
-                            'wipe-opml-operation',
-                            now,
-                            now,
-                            now,
-                        ],
-                    },
-                    {
-                        sql: `INSERT INTO outbox_messages (
-                                id, job_id, topic, payload_json, state,
-                                available_at, created_at, updated_at
-                            ) VALUES (?, ?, 'opml_import_feed', '{}', 'pending', ?, ?, ?)`,
-                        bindings: [934_002, 934_001, now, now, now],
-                    },
-                    {
                         sql: `INSERT INTO opml_imports (
                                 id, user_id, state, total_items, created_at, updated_at
                             ) VALUES (?, ?, 'pending', 1, ?, ?)`,
@@ -127,15 +107,14 @@ describe('account D1 repository', () => {
                     {
                         sql: `INSERT INTO opml_import_items (
                                 id, import_id, user_id, position, operation_id,
-                                job_id, feed_url, normalized_feed_url,
+                                feed_url, normalized_feed_url,
                                 state, max_attempts, created_at, updated_at
-                            ) VALUES (?, ?, ?, 0, ?, ?, ?, ?, 'pending', 3, ?, ?)`,
+                            ) VALUES (?, ?, ?, 0, ?, ?, ?, 'pending', 3, ?, ?)`,
                         bindings: [
                             934_004,
                             934_003,
                             userId,
                             'wipe-opml-operation',
-                            934_001,
                             'https://wipe-opml.example.test/feed',
                             'https://wipe-opml.example.test/feed',
                             now,
@@ -226,11 +205,6 @@ describe('account D1 repository', () => {
                 "SELECT COUNT(*) AS count FROM security_events WHERE kind = 'account.reader.wiped'",
             ),
         ).toBe(1);
-        expect(
-            await count(
-                "SELECT COUNT(*) AS count FROM jobs WHERE operation_id = 'wipe-opml-operation'",
-            ),
-        ).toBe(0);
         expect(
             await count(
                 'SELECT COUNT(*) AS count FROM opml_imports WHERE user_id = ?',
