@@ -76,3 +76,13 @@ export const toolInput = <S extends Schema.ConstraintDecoder<unknown>>(
         },
     } as unknown as typeof standard;
 };
+
+export const SafeId = Schema.Int.check(
+    Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+);
+export const intBetween = (minimum: number, maximum: number) =>
+    Schema.Int.check(Schema.isBetween({ minimum, maximum }));
+export const described = <S extends Schema.Top>(
+    schema: S,
+    description: string,
+) => Schema.optionalKey(schema.annotate({ description }));

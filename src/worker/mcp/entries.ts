@@ -3,7 +3,7 @@ import { Effect } from 'effect';
 
 import { errorTag } from '../errors';
 import { htmlToText, truncateText } from './content';
-import type { McpToolServices } from './server';
+import type { McpToolServices } from './services';
 
 /*
  * Loads one entry for MCP and renders it for a language model: metadata, the
@@ -197,3 +197,23 @@ export const buildExcerpts = (
             ),
         { concurrency: 8 },
     ).pipe(Effect.map((pairs) => new Map(pairs)));
+
+export const excerptsFor = (
+    services: Pick<McpToolServices, 'contentPrefixes'>,
+    userId: number,
+    entryIds: readonly number[],
+    chars: number,
+) =>
+    chars === 0 || entryIds.length === 0
+        ? Effect.succeed(new Map<number, string>())
+        : services
+              .contentPrefixes(
+                  userId,
+                  entryIds,
+                  // Markup usually outweighs text, so read several
+                  // times the excerpt length.
+                  Math.min(16_384, chars * 8 + 2_048),
+              )
+              .pipe(
+                  Effect.flatMap((prefixes) => buildExcerpts(prefixes, chars)),
+              );
