@@ -1,9 +1,4 @@
-import type {
-    ReaderEntry,
-    ReaderEntryDetail,
-    ReaderFilter,
-    ReaderOrder,
-} from '@shared/schemas/reader';
+import type { ReaderEntryDetail, ReaderFilter } from '@shared/schemas/reader';
 import {
     and,
     asc,
@@ -11,21 +6,14 @@ import {
     desc,
     eq,
     gt,
-    gte,
-    inArray,
     isNotNull,
     isNull,
-    lt,
-    or,
-    type Placeholder,
     type SQL,
     sql,
 } from 'drizzle-orm';
-import type { SelectResultFields } from 'drizzle-orm/query-builders/select.types';
-import {
-    alias,
-    type SQLiteColumn,
-    type SQLiteInsertSelectQueryBuilder,
+import type {
+    SQLiteColumn,
+    SQLiteInsertSelectQueryBuilder,
 } from 'drizzle-orm/sqlite-core';
 import { Clock, Context, Effect, Layer } from 'effect';
 
@@ -51,43 +39,33 @@ import {
 } from '../db/read-state';
 import {
     chartDailyActivity,
-    entries,
     entryContents,
-    entryInteractions,
-    feedSubscriptions,
-    feeds,
     subscriptionCategories,
 } from '../db/schema';
 import { InvariantError, NotFound } from '../errors';
 import { feedFaviconUrl } from '../favicons/assets';
 import { rewriteArticleImageUrls } from '../images/article';
 
-type EntryScope<Id> =
-    | { readonly type: 'all' }
-    | { readonly type: 'feed'; readonly id: Id }
-    | { readonly type: 'category'; readonly id: Id };
-export type ReaderEntryScope = EntryScope<number>;
+import { makeEntryList, type ReaderEntryQuery } from './entry-list';
+import {
+    bool,
+    e,
+    ei,
+    entryFields,
+    f,
+    filterWhere,
+    fs,
+    param,
+    type ReaderEntryScope,
+    rangeWhere,
+    scopeWhere,
+    subscriptionScopeWhere,
+    toEntry,
+    type Value,
+} from './sql';
 
-export interface ReaderEntryCursor {
-    readonly orderValue: number;
-    readonly id: number;
-}
-
-export interface ReaderEntryQuery {
-    readonly scope: ReaderEntryScope;
-    readonly filter: ReaderFilter;
-    readonly orderBy: ReaderOrder;
-    readonly cursor: ReaderEntryCursor | null;
-    readonly pageSize: number;
-    /**
-     * Optional bounds in epoch milliseconds on the order column: inclusive
-     * `from`, exclusive `to`. The total counts only entries inside them.
-     */
-    readonly range?: {
-        readonly from?: number;
-        readonly to?: number;
-    };
-}
+export type { ReaderEntryCursor, ReaderEntryQuery } from './entry-list';
+export { type ReaderEntryScope, subscriptionScopeWhere } from './sql';
 
 export interface ReaderSearchQuery {
     /** An FTS5 query string; build it with `toFtsQuery`. */
@@ -99,205 +77,6 @@ export interface ReaderSearchQuery {
     readonly offset: number;
 }
 
-const e = entries;
-const f = feeds;
-const fs = feedSubscriptions;
-const ei = entryInteractions;
-// The per-feed page subquery's own entries and interactions.
-const pe = alias(entries, 'pe');
-const pei = alias(entryInteractions, 'pei');
-type EntryTable = typeof e | typeof pe;
-type InteractionTable = typeof ei | typeof pei;
-
-const bool = (value: SQL) => value.mapWith((raw) => raw === 1);
-const entryFields = {
-    id: e.id,
-    feedId: e.feedId,
-    title: e.title,
-    url: e.url,
-    author: e.author,
-    publishedAt: e.publishedAt,
-    createdAt: e.createdAt,
-    feedName: f.name,
-    customFeedName: fs.customFeedName,
-    faviconUrl: f.faviconUrl,
-    faviconAssetHash: f.faviconAssetHash,
-    faviconIsDark: f.faviconIsDark,
-    read: bool(effectiveRead()),
-    starred: bool(sql`${ei.starredAt} IS NOT NULL`),
-    archived: bool(sql`${ei.archivedAt} IS NOT NULL`),
-};
-type EntryRow = SelectResultFields<typeof entryFields>;
-
-const toEntry = ({ faviconAssetHash, ...row }: EntryRow): ReaderEntry => ({
-    ...row,
-    faviconUrl: feedFaviconUrl({
-        feedId: row.feedId,
-        upstreamUrl: row.faviconUrl,
-        assetHash: faviconAssetHash,
-    }),
-});
-
-// A bound value, or a placeholder of a prepared query.
-type Value = number | Placeholder;
-
-const scopeWhere = (scope: EntryScope<Value>, userId: Value) => {
-    switch (scope.type) {
-        case 'feed':
-            return and(eq(fs.userId, userId), eq(e.feedId, scope.id));
-        case 'category':
-            return and(eq(fs.userId, userId), eq(fs.categoryId, scope.id));
-        case 'all':
-            return eq(fs.userId, userId);
-    }
-};
-/** The same scope as `scopeWhere`, over `fs` only. */
-export const subscriptionScopeWhere = (
-    scope: EntryScope<Value>,
-    userId: Value,
-) =>
-    scope.type === 'feed'
-        ? and(eq(fs.userId, userId), eq(fs.feedId, scope.id))
-        : scopeWhere(scope, userId);
-
-const filterWhere = (
-    filter: ReaderFilter,
-    entry: EntryTable = e,
-    interaction: InteractionTable = ei,
-): SQL | undefined => {
-    switch (filter) {
-        case 'unread':
-            return sql`${effectiveRead(entry.id, interaction)} = 0`;
-        case 'read':
-            return sql`${effectiveRead(entry.id, interaction)} = 1`;
-        case 'favorites':
-            return isNotNull(interaction.starredAt);
-        case 'all':
-            return undefined;
-    }
-};
-const orderColumnOf = (orderBy: ReaderOrder, entry: EntryTable = e) =>
-    orderBy === 'created_at' ? entry.createdAt : entry.publishedAt;
-interface Range {
-    readonly from?: Value | undefined;
-    readonly to?: Value | undefined;
-}
-const rangeWhere = (
-    orderBy: ReaderOrder,
-    range: Range | undefined,
-    entry: EntryTable = e,
-) => {
-    const column = orderColumnOf(orderBy, entry);
-    return and(
-        range?.from === undefined ? undefined : gte(column, range.from),
-        range?.to === undefined ? undefined : lt(column, range.to),
-    );
-};
-// Keyset pagination: an OFFSET shifts when reads or new arrivals change the
-// filtered set, skipping or repeating entries.
-const cursorWhere = (query: EntryQueryShape, entry: EntryTable = e) => {
-    if (query.cursor === null) return undefined;
-    const column = orderColumnOf(query.orderBy, entry);
-    const { orderValue, id } = query.cursor;
-    return or(
-        lt(column, orderValue),
-        and(eq(column, orderValue), lt(entry.id, id)),
-    );
-};
-const orderOf = (orderBy: ReaderOrder, entry: EntryTable = e) => [
-    desc(orderColumnOf(orderBy, entry)),
-    desc(entry.id),
-];
-
-/**
- * An entry list query with a placeholder for each value. List queries are
- * prepared once per shape: building one costs about as much CPU as D1
- * takes to run it.
- */
-interface EntryQueryShape {
-    readonly scope: EntryScope<Placeholder>;
-    readonly filter: ReaderFilter;
-    readonly orderBy: ReaderOrder;
-    readonly cursor: {
-        readonly orderValue: Placeholder;
-        readonly id: Placeholder;
-    } | null;
-    readonly range: Range | undefined;
-}
-const param = {
-    userId: sql.placeholder('userId'),
-    scopeId: sql.placeholder('scopeId'),
-    cursorValue: sql.placeholder('cursorValue'),
-    cursorId: sql.placeholder('cursorId'),
-    from: sql.placeholder('from'),
-    to: sql.placeholder('to'),
-    limit: sql.placeholder('limit'),
-    now: sql.placeholder('now'),
-    dayStart: sql.placeholder('dayStart'),
-};
-const shapeOf = (query: ReaderEntryQuery): EntryQueryShape => ({
-    scope:
-        query.scope.type === 'all'
-            ? query.scope
-            : { type: query.scope.type, id: param.scopeId },
-    filter: query.filter,
-    orderBy: query.orderBy,
-    cursor:
-        query.cursor === null
-            ? null
-            : { orderValue: param.cursorValue, id: param.cursorId },
-    // A range with no bound is no range: the total then comes from the
-    // stored counts instead of a scan.
-    range:
-        query.range?.from === undefined && query.range?.to === undefined
-            ? undefined
-            : {
-                  from: query.range.from === undefined ? undefined : param.from,
-                  to: query.range.to === undefined ? undefined : param.to,
-              },
-});
-/** Names the shape of `query`: queries with the same name share SQL. */
-const shapeKey = ({
-    scope,
-    filter,
-    orderBy,
-    cursor,
-    range,
-}: ReaderEntryQuery) =>
-    [
-        scope.type,
-        filter,
-        orderBy,
-        cursor === null ? '' : 'after',
-        range?.from === undefined ? '' : 'from',
-        range?.to === undefined ? '' : 'to',
-    ].join(' ');
-const valuesOf = (userId: number, query: ReaderEntryQuery) => ({
-    userId,
-    scopeId: query.scope.type === 'all' ? null : query.scope.id,
-    cursorValue: query.cursor?.orderValue,
-    cursorId: query.cursor?.id,
-    from: query.range?.from,
-    to: query.range?.to,
-    limit: query.pageSize + 1,
-});
-
-/**
- * How a page of entries is read. Each plan returns the same rows; they
- * differ in which index drives the query, so a page reads close to one
- * page of entries instead of every entry in the scope.
- *
- * - `feed`: one feed's ordering index.
- * - `starred`: the user's starred interactions, which are few.
- * - `global`: the global ordering index, in order, stopping after one page.
- * - `perFeed`: each feed's ordering index, at most one page per feed, then
- *   a sort. A scope with few feeds would otherwise walk the global index
- *   past every other feed's entries.
- */
-type EntryListPlan = 'feed' | 'starred' | 'global' | 'perFeed';
-
-// Scopes with at most this many subscriptions use the `perFeed` plan.
-const PER_FEED_PLAN_MAX_FEEDS = 16;
 // Entry IDs per statement for bulk changes, which D1 bounds in size.
 const BULK_ENTRIES_PER_BATCH = 500;
 const UTC_DAY_MS = 24 * 60 * 60_000;
@@ -317,252 +96,9 @@ interface ReaderOptions {
 
 const make = ({ proxyImages }: ReaderOptions) =>
     Effect.gen(function* () {
-        const { db, query, batchThen, executeBatch, executeBatchThen } =
-            yield* Database;
+        const { db, query, batchThen, executeBatchThen } = yield* Database;
 
-        const planQueries =
-            preparedByShape<ReturnType<typeof preparePlanQuery>>();
-        const preparePlanQuery = (scope: EntryQueryShape['scope']) => {
-            const scoped = db
-                .select({ feedId: fs.feedId })
-                .from(fs)
-                .where(
-                    and(
-                        eq(fs.userId, param.userId),
-                        scope.type === 'category'
-                            ? eq(fs.categoryId, scope.id)
-                            : undefined,
-                    ),
-                )
-                .limit(PER_FEED_PLAN_MAX_FEEDS + 1)
-                .as('scoped');
-            return db.select({ total: count() }).from(scoped).prepare();
-        };
-        const entryListPlan = (
-            entryQuery: ReaderEntryQuery,
-            values: ReturnType<typeof valuesOf>,
-        ) =>
-            Effect.gen(function* () {
-                if (entryQuery.filter === 'favorites')
-                    return 'starred' as const;
-                if (entryQuery.scope.type === 'feed') return 'feed' as const;
-                const plan = planQueries(entryQuery.scope.type, () =>
-                    preparePlanQuery(shapeOf(entryQuery).scope),
-                );
-                const [row] = yield* query(plan.execute(values));
-                return (row?.total ?? 0) > PER_FEED_PLAN_MAX_FEEDS
-                    ? ('global' as const)
-                    : ('perFeed' as const);
-            });
-
-        /** The page query of an entry list: one row more than the page size. */
-        const preparePage = (
-            entryQuery: EntryQueryShape,
-            plan: EntryListPlan,
-        ) => {
-            const limit = param.limit;
-            const visible = and(
-                isNull(ei.filteredAt),
-                filterWhere(entryQuery.filter),
-                rangeWhere(entryQuery.orderBy, entryQuery.range),
-                cursorWhere(entryQuery),
-            );
-            const scope = scopeWhere(entryQuery.scope, param.userId);
-            const interaction = and(
-                eq(ei.userId, fs.userId),
-                eq(ei.entryId, e.id),
-            );
-            const order = orderOf(entryQuery.orderBy);
-            switch (plan) {
-                case 'feed':
-                    return db
-                        .select(entryFields)
-                        .from(e)
-                        .innerJoin(fs, eq(fs.feedId, e.feedId))
-                        .innerJoin(f, eq(f.id, e.feedId))
-                        .leftJoin(ei, interaction)
-                        .where(and(scope, visible))
-                        .orderBy(...order)
-                        .limit(limit)
-                        .prepare();
-                case 'global':
-                    // CROSS JOIN keeps entries as the outer loop, so SQLite reads
-                    // the global ordering index in order and stops after one page.
-                    return db
-                        .select(entryFields)
-                        .from(e)
-                        .crossJoin(fs)
-                        .innerJoin(f, eq(f.id, e.feedId))
-                        .leftJoin(ei, interaction)
-                        .where(and(eq(fs.feedId, e.feedId), scope, visible))
-                        .orderBy(...order)
-                        .limit(limit)
-                        .prepare();
-                case 'starred':
-                    return db
-                        .select(entryFields)
-                        .from(ei)
-                        .crossJoin(e)
-                        .crossJoin(fs)
-                        .innerJoin(f, eq(f.id, e.feedId))
-                        .where(
-                            and(
-                                eq(e.id, ei.entryId),
-                                eq(fs.userId, ei.userId),
-                                eq(fs.feedId, ei.feedId),
-                                eq(ei.userId, param.userId),
-                                isNotNull(ei.starredAt),
-                                scope,
-                                visible,
-                            ),
-                        )
-                        .orderBy(...order)
-                        .limit(limit)
-                        .prepare();
-                case 'perFeed': {
-                    const feedPage = db
-                        .select({ id: pe.id })
-                        .from(pe)
-                        .leftJoin(
-                            pei,
-                            and(
-                                eq(pei.userId, fs.userId),
-                                eq(pei.entryId, pe.id),
-                            ),
-                        )
-                        .where(
-                            and(
-                                eq(pe.feedId, fs.feedId),
-                                isNull(pei.filteredAt),
-                                filterWhere(entryQuery.filter, pe, pei),
-                                rangeWhere(
-                                    entryQuery.orderBy,
-                                    entryQuery.range,
-                                    pe,
-                                ),
-                                cursorWhere(entryQuery, pe),
-                            ),
-                        )
-                        .orderBy(...orderOf(entryQuery.orderBy, pe))
-                        .limit(limit);
-                    return db
-                        .select(entryFields)
-                        .from(fs)
-                        .innerJoin(e, inArray(e.id, feedPage))
-                        .innerJoin(f, eq(f.id, e.feedId))
-                        .leftJoin(ei, interaction)
-                        .where(scope)
-                        .orderBy(...order)
-                        .limit(limit)
-                        .prepare();
-                }
-            }
-        };
-        const pageQueries = preparedByShape<ReturnType<typeof preparePage>>();
-        const pageQuery = (entryQuery: ReaderEntryQuery, plan: EntryListPlan) =>
-            pageQueries(`${plan} ${shapeKey(entryQuery)}`, () =>
-                preparePage(shapeOf(entryQuery), plan),
-            );
-
-        /**
-         * The number of entries in the scope, for the first page. Without a
-         * range it adds up the stored per-subscription counts, or counts the
-         * starred interactions, instead of reading every entry.
-         */
-        const prepareTotal = (entryQuery: EntryQueryShape) => {
-            if (entryQuery.range !== undefined) {
-                // The reader asks for a range to count recent arrivals, which
-                // the ingestion-time indexes find directly.
-                return db
-                    .select({ total: count() })
-                    .from(e)
-                    .innerJoin(fs, eq(fs.feedId, e.feedId))
-                    .leftJoin(
-                        ei,
-                        and(eq(ei.userId, fs.userId), eq(ei.entryId, e.id)),
-                    )
-                    .where(
-                        and(
-                            scopeWhere(entryQuery.scope, param.userId),
-                            isNull(ei.filteredAt),
-                            filterWhere(entryQuery.filter),
-                            rangeWhere(entryQuery.orderBy, entryQuery.range),
-                        ),
-                    )
-                    .prepare();
-            }
-            const scope = subscriptionScopeWhere(
-                entryQuery.scope,
-                param.userId,
-            );
-            if (entryQuery.filter === 'favorites') {
-                return db
-                    .select({ total: count() })
-                    .from(ei)
-                    .crossJoin(fs)
-                    .where(
-                        and(
-                            eq(fs.userId, ei.userId),
-                            eq(fs.feedId, ei.feedId),
-                            eq(ei.userId, param.userId),
-                            isNotNull(ei.starredAt),
-                            isNull(ei.filteredAt),
-                            scope,
-                        ),
-                    )
-                    .prepare();
-            }
-            const counts = subscriptionCounts(db, scope);
-            const column =
-                entryQuery.filter === 'unread'
-                    ? counts.unreadCount
-                    : entryQuery.filter === 'read'
-                      ? sql`${counts.totalCount} - ${counts.unreadCount}`
-                      : counts.totalCount;
-            return db
-                .select({ total: sql<number>`COALESCE(SUM(${column}), 0)` })
-                .from(counts)
-                .prepare();
-        };
-        const totalQueries = preparedByShape<ReturnType<typeof prepareTotal>>();
-        const totalQuery = (entryQuery: ReaderEntryQuery) =>
-            totalQueries(shapeKey({ ...entryQuery, cursor: null }), () =>
-                prepareTotal(shapeOf(entryQuery)),
-            );
-
-        const pageOf = (
-            entryQuery: ReaderEntryQuery,
-            rows: readonly EntryRow[],
-        ) => {
-            const hasMore = rows.length > entryQuery.pageSize;
-            const page = (
-                hasMore ? rows.slice(0, entryQuery.pageSize) : rows
-            ).map(toEntry);
-            const last = page.at(-1);
-            return {
-                entries: page,
-                nextCursor:
-                    hasMore && last !== undefined
-                        ? `${entryQuery.orderBy === 'created_at' ? last.createdAt : last.publishedAt}:${last.id}`
-                        : null,
-            };
-        };
-
-        const listEntries = Effect.fn('reader.entries.list')(function* (
-            userId: number,
-            entryQuery: ReaderEntryQuery,
-        ) {
-            const values = valuesOf(userId, entryQuery);
-            const plan = yield* entryListPlan(entryQuery, values);
-            const [[total], rows] = yield* executeBatch(
-                [totalQuery(entryQuery), pageQuery(entryQuery, plan)],
-                values,
-            );
-            return {
-                total: total?.total ?? 0,
-                ...pageOf(entryQuery, rows),
-            };
-        });
+        const { listEntries, listEntryPage } = yield* makeEntryList;
 
         /** The state of the visible entries among the `ids` placeholder. */
         const prepareInteractions = (many: boolean) =>
@@ -1018,24 +554,7 @@ const make = ({ proxyImages }: ReaderOptions) =>
 
             listEntries,
 
-            /**
-             * Counts the scope only for the first page. The reader keeps that
-             * total while it loads more, and each count reads every entry.
-             */
-            listEntryPage: Effect.fn('reader.entries.page')(function* (
-                userId: number,
-                entryQuery: ReaderEntryQuery,
-            ) {
-                if (entryQuery.cursor === null) {
-                    return yield* listEntries(userId, entryQuery);
-                }
-                const values = valuesOf(userId, entryQuery);
-                const plan = yield* entryListPlan(entryQuery, values);
-                const rows = yield* query(
-                    pageQuery(entryQuery, plan).execute(values),
-                );
-                return { total: null, ...pageOf(entryQuery, rows) };
-            }),
+            listEntryPage,
 
             searchEntries: Effect.fn('reader.entries.search')(function* (
                 userId: number,
