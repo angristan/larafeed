@@ -28,7 +28,6 @@ export const feeds = sqliteTable('feeds', {
     faviconAssetHash: text(),
     consecutiveUnchangedRefreshes: integer().notNull().default(0),
     publisherRefreshIntervalMs: integer(),
-    entryWindowTruncated: integer({ mode: 'boolean' }).notNull().default(false),
     feedFaviconUrl: text(),
     movedToUrl: text(),
     // Kept by the entries_count_* triggers of migration 0029.

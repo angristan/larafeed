@@ -94,7 +94,6 @@ export const newFeedRow = (input: {
         publisherRefreshIntervalMs: value(
             input.publisherRefreshIntervalMs ?? null,
         ),
-        entryWindowTruncated: value(0),
         feedFaviconUrl: value(input.faviconUrl),
         movedToUrl: NULL,
         entryCount: value(0),
