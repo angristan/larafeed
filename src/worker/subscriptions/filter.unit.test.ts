@@ -76,4 +76,14 @@ describe('subscription filters', () => {
         expect(matchesTitle('^(a|aa)+$', nearMiss)).toBe(false);
         expect(matchesTitle('^(a+)+$', nearMiss)).toBe(false);
     });
+
+    it('matches patterns beyond the repeat or state bounds as literal text', () => {
+        expect(matchesTitle('^a{256}$', 'a'.repeat(256))).toBe(true);
+        expect(matchesTitle('a{300}', 'a'.repeat(300))).toBe(false);
+        expect(matchesTitle('a{300}', 'Literal A{300} marker')).toBe(true);
+        expect(matchesTitle('(a{200}){6}', 'a'.repeat(1_200))).toBe(false);
+        expect(matchesTitle('(a{200}){6}', 'Literal (A{200}){6} marker')).toBe(
+            true,
+        );
+    });
 });
