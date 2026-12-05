@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import type { Context } from 'hono';
 
 import type { RateLimited, StorageError } from '../errors';
@@ -94,6 +94,38 @@ export const requestParameters = (
         }
         return parameters;
     });
+
+/**
+ * Decodes `parameters` with `schema`, reading the first value of each key
+ * as URLSearchParams.get does: clients repeat keys, and a query-string value
+ * comes before the form. Unknown keys are ignored.
+ */
+export const decodeParameters = <S extends Schema.ConstraintDecoder<unknown>>(
+    parameters: URLSearchParams,
+    schema: S,
+): Effect.Effect<S['Type'], ValidationError> =>
+    Schema.decodeUnknownEffect(schema)(
+        Object.fromEntries(
+            Array.from(new Set(parameters.keys()), (key) => [
+                key,
+                parameters.get(key),
+            ]),
+        ),
+    ).pipe(Effect.mapError(() => new ValidationError()));
+
+/**
+ * Decimal digits, leading zeros allowed, read as an integer from `minimum`
+ * to `maximum`. Digits always parse to an integer, so a safe `maximum`
+ * keeps the result a safe integer.
+ */
+export const IntFromDigits = (minimum: number, maximum: number) =>
+    Schema.String.check(Schema.isPattern(/^\d+$/u)).pipe(
+        Schema.decodeTo(
+            Schema.FiniteFromString.check(
+                Schema.isBetween({ minimum, maximum }),
+            ),
+        ),
+    );
 
 export const requiredValue = (
     parameters: URLSearchParams,

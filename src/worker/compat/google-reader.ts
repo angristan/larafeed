@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Effect, Schema, SchemaGetter, SchemaIssue } from 'effect';
 import type { Hono } from 'hono';
 
 import type { AppTokenAuthenticationResult } from '../auth/service';
@@ -11,11 +11,11 @@ import {
     type CompatibilityContext,
     type CompatibilityRouteOptions,
     type CompatibilityServices,
+    decodeParameters,
+    IntFromDigits,
     json,
-    parseBoundedInt,
     preAuthenticationRateLimitKey,
     requestParameters,
-    requiredValue,
     text,
 } from './http';
 import {
@@ -71,55 +71,94 @@ const MAX_FEED_URL_LENGTH = 2_048;
 const MAX_CATEGORY_NAME_LENGTH = 255;
 const DEFAULT_GOOGLE_CATEGORY = 'Uncategorized';
 
-type GoogleFeedStream =
-    | { readonly kind: 'id'; readonly feedId: number }
-    | { readonly kind: 'url'; readonly url: string };
+// `ot` and `nt` are seconds that must still fit in milliseconds.
+const MAX_SECONDS = Math.floor(Number.MAX_SAFE_INTEGER / 1_000);
+
+const GoogleFeedStream = Schema.Union([
+    Schema.Struct({ kind: Schema.Literal('id'), feedId: Schema.Number }),
+    Schema.Struct({ kind: Schema.Literal('url'), url: Schema.String }),
+]);
+
+type GoogleFeedStream = typeof GoogleFeedStream.Type;
 
 /** Parses `feed/<id>` (as listed by Larafeed) or `feed/<url>` (as sent by clients). */
-const parseGoogleFeedStream = (
-    value: string | null,
-): Effect.Effect<GoogleFeedStream, ValidationError> => {
-    if (value === null || !value.startsWith('feed/')) {
-        return Effect.fail(new ValidationError());
-    }
+const parseGoogleFeedStream = (value: string): GoogleFeedStream | null => {
+    if (!value.startsWith('feed/')) return null;
     const target = value.slice('feed/'.length).trim();
     if (target.length === 0 || target.length > MAX_FEED_URL_LENGTH) {
-        return Effect.fail(new ValidationError());
+        return null;
     }
     if (/^\d+$/u.test(target)) {
         const feedId = Number(target);
         return Number.isSafeInteger(feedId) && feedId > 0
-            ? Effect.succeed({ kind: 'id', feedId })
-            : Effect.fail(new ValidationError());
+            ? { kind: 'id', feedId }
+            : null;
     }
-    return Effect.succeed({ kind: 'url', url: target });
+    return { kind: 'url', url: target };
 };
+
+const GoogleFeedStreamId = Schema.String.pipe(
+    Schema.decodeTo(GoogleFeedStream, {
+        decode: SchemaGetter.transformOrFail((value) => {
+            const stream = parseGoogleFeedStream(value);
+            return stream === null
+                ? Effect.fail(new SchemaIssue.InvalidValue())
+                : Effect.succeed(stream);
+        }),
+        encode: SchemaGetter.forbidden(() => 'stream IDs are only decoded'),
+    }),
+);
 
 /**
- * Parses `user/-/label/<name>` or `user/<id>/label/<name>`. Absent values and
- * other tags (such as `user/-/state/...`) yield undefined and are ignored.
+ * Decodes `user/-/label/<name>` or `user/<id>/label/<name>` to the name.
+ * Other tags (such as `user/-/state/...`) decode to undefined and are ignored.
  */
-const parseGoogleLabel = (
-    value: string | null,
-): Effect.Effect<string | undefined, ValidationError> => {
-    if (value === null) return Effect.succeed(undefined);
-    const match = /^user\/(?:-|\d+)\/label\/(.*)$/u.exec(value);
-    if (match === null) return Effect.succeed(undefined);
-    const name = match[1]?.trim() ?? '';
-    return name.length > 0 && name.length <= MAX_CATEGORY_NAME_LENGTH
-        ? Effect.succeed(name)
-        : Effect.fail(new ValidationError());
-};
+const GoogleLabel = Schema.String.pipe(
+    Schema.decodeTo(
+        Schema.UndefinedOr(
+            Schema.String.check(
+                Schema.isLengthBetween(1, MAX_CATEGORY_NAME_LENGTH),
+            ),
+        ),
+        {
+            decode: SchemaGetter.transform((value) =>
+                /^user\/(?:-|\d+)\/label\/(.*)$/u.exec(value)?.[1]?.trim(),
+            ),
+            encode: SchemaGetter.forbidden(() => 'labels are only decoded'),
+        },
+    ),
+);
 
-const parseGoogleTitle = (
-    value: string | null,
-): Effect.Effect<string | undefined, ValidationError> => {
-    if (value === null) return Effect.succeed(undefined);
-    const title = value.trim();
-    return title.length <= MAX_CATEGORY_NAME_LENGTH
-        ? Effect.succeed(title)
-        : Effect.fail(new ValidationError());
-};
+const ClientLoginForm = Schema.Struct({
+    Email: Schema.String.check(Schema.isLengthBetween(1, 100)),
+    Passwd: Schema.String.check(Schema.isLengthBetween(1, 2_048)),
+});
+
+const QuickAddForm = Schema.Struct({
+    quickadd: Schema.String.check(
+        Schema.isLengthBetween(1, MAX_FEED_URL_LENGTH),
+    ),
+});
+
+const SubscriptionEditForm = Schema.Struct({
+    ac: Schema.Literals(['subscribe', 'unsubscribe', 'edit']),
+    s: GoogleFeedStreamId,
+    t: Schema.optionalKey(
+        Schema.Trim.check(Schema.isMaxLength(MAX_CATEGORY_NAME_LENGTH)),
+    ),
+    a: Schema.optionalKey(GoogleLabel),
+    r: Schema.optionalKey(GoogleLabel),
+});
+
+const ItemIdsQuery = Schema.Struct({
+    n: Schema.optionalKey(IntFromDigits(1, MAX_COMPAT_ITEM_IDS)),
+    s: Schema.optionalKey(Schema.String),
+    xt: Schema.optionalKey(Schema.String),
+    // Unix seconds bounding when Larafeed fetched the item. Both seconds are
+    // included.
+    ot: Schema.optionalKey(IntFromDigits(0, MAX_SECONDS - 1)),
+    nt: Schema.optionalKey(IntFromDigits(0, MAX_SECONDS - 1)),
+});
 
 const googleCredential = (
     context: CompatibilityContext,
@@ -147,9 +186,11 @@ export const registerGoogleReaderRoutes = (
                     context.env,
                     preAuthenticationRateLimitKey(context, 'google'),
                 );
-                const form = yield* requestParameters(context.req.raw);
-                const username = yield* requiredValue(form, 'Email', 100);
-                const plaintextToken = yield* requiredValue(form, 'Passwd');
+                const { Email: username, Passwd: plaintextToken } =
+                    yield* decodeParameters(
+                        yield* requestParameters(context.req.raw),
+                        ClientLoginForm,
+                    );
                 const auth = yield* Auth.pipe(provideServices(context.env));
                 yield* auth.service.authenticateAppToken({
                     username,
@@ -291,11 +332,9 @@ export const registerGoogleReaderRoutes = (
         protectedGoogle(context, (authentication) =>
             Effect.gen(function* () {
                 const userId = authentication.user.id;
-                const form = yield* requestParameters(context.req.raw);
-                const query = yield* requiredValue(
-                    form,
-                    'quickadd',
-                    MAX_FEED_URL_LENGTH,
+                const { quickadd: query } = yield* decodeParameters(
+                    yield* requestParameters(context.req.raw),
+                    QuickAddForm,
                 );
                 // Some clients send the stream id rather than the bare URL.
                 const feedUrl = query.startsWith('feed/')
@@ -331,12 +370,16 @@ export const registerGoogleReaderRoutes = (
             Effect.gen(function* () {
                 const userId = authentication.user.id;
                 const subscriptions = yield* Subscriptions;
-                const form = yield* requestParameters(context.req.raw);
-                const action = form.get('ac');
-                const stream = yield* parseGoogleFeedStream(form.get('s'));
-                const title = yield* parseGoogleTitle(form.get('t'));
-                const addLabel = yield* parseGoogleLabel(form.get('a'));
-                const removeLabel = yield* parseGoogleLabel(form.get('r'));
+                const {
+                    ac: action,
+                    s: stream,
+                    t: title,
+                    a: addLabel,
+                    r: removeLabel,
+                } = yield* decodeParameters(
+                    yield* requestParameters(context.req.raw),
+                    SubscriptionEditForm,
+                );
                 const customFeedName =
                     title === undefined
                         ? {}
@@ -406,8 +449,6 @@ export const registerGoogleReaderRoutes = (
                         );
                         return text('OK');
                     }
-                    default:
-                        return yield* new ValidationError();
                 }
             }),
         ),
@@ -416,45 +457,28 @@ export const registerGoogleReaderRoutes = (
     app.get(`${GOOGLE_ROOT}/stream/items/ids`, (context) =>
         protectedGoogle(context, (authentication) =>
             Effect.gen(function* () {
-                const search = yield* requestParameters(context.req.raw);
-                const requestedLimit =
-                    (yield* parseBoundedInt(
-                        search.get('n'),
-                        MAX_COMPAT_ITEM_IDS,
-                    )) ?? MAX_COMPAT_ITEM_IDS;
+                const query = yield* decodeParameters(
+                    yield* requestParameters(context.req.raw),
+                    ItemIdsQuery,
+                );
                 const filter =
-                    search.get('s') === 'user/-/state/com.google/starred'
+                    query.s === 'user/-/state/com.google/starred'
                         ? 'starred'
-                        : search.get('xt') === 'user/-/state/com.google/read'
+                        : query.xt === 'user/-/state/com.google/read'
                           ? 'unread'
                           : 'all';
-                // `ot` and `nt` are Unix seconds bounding when Larafeed
-                // fetched the item. Both seconds are included.
-                const maximumSeconds = Math.floor(
-                    Number.MAX_SAFE_INTEGER / 1_000,
-                );
-                const oldest = yield* parseBoundedInt(
-                    search.get('ot'),
-                    maximumSeconds - 1,
-                    true,
-                );
-                const newest = yield* parseBoundedInt(
-                    search.get('nt'),
-                    maximumSeconds - 1,
-                    true,
-                );
                 const compat = yield* Compat;
                 const ids = yield* compat.listItemIds(
                     authentication.user.id,
                     filter,
-                    requestedLimit,
+                    query.n ?? MAX_COMPAT_ITEM_IDS,
                     {
-                        ...(oldest === undefined
+                        ...(query.ot === undefined
                             ? {}
-                            : { createdFrom: oldest * 1_000 }),
-                        ...(newest === undefined
+                            : { createdFrom: query.ot * 1_000 }),
+                        ...(query.nt === undefined
                             ? {}
-                            : { createdBefore: (newest + 1) * 1_000 }),
+                            : { createdBefore: (query.nt + 1) * 1_000 }),
                     },
                 );
                 return json({
