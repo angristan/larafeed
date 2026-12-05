@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import type { Hono } from 'hono';
 
 import { errorTag, ValidationError } from '../errors';
@@ -11,11 +11,11 @@ import { Reader } from '../reader/service';
 import {
     type CompatibilityContext,
     type CompatibilityRouteOptions,
+    decodeParameters,
+    IntFromDigits,
     json,
-    parseBoundedInt,
     preAuthenticationRateLimitKey,
     requestParameters,
-    requiredValue,
 } from './http';
 import { feverItem, parseCompatibilityItemId } from './protocol';
 import { Compat } from './repository';
@@ -54,6 +54,16 @@ const feverRequestParameters = (
         return yield* requestParameters(request);
     });
 
+const FeverAuthForm = Schema.Struct({
+    api_key: Schema.String.check(Schema.isLengthBetween(1, 32)),
+});
+
+const FeverItemsQuery = Schema.Struct({
+    since_id: Schema.optionalKey(IntFromDigits(0, Number.MAX_SAFE_INTEGER)),
+    // Zero means no upper bound.
+    max_id: Schema.optionalKey(IntFromDigits(0, Number.MAX_SAFE_INTEGER)),
+});
+
 const feedsGroups = (
     subscriptions: readonly {
         readonly categoryId: number;
@@ -89,7 +99,10 @@ export const registerFeverRoutes = (
                 const parameters = yield* feverRequestParameters(
                     context.req.raw,
                 );
-                const apiKey = yield* requiredValue(parameters, 'api_key', 32);
+                const { api_key: apiKey } = yield* decodeParameters(
+                    parameters,
+                    FeverAuthForm,
+                );
                 return yield* feverResponse(context, parameters, apiKey).pipe(
                     provideServices(context.env),
                 );
@@ -153,17 +166,12 @@ export const registerFeverRoutes = (
             }
 
             if (parameters.has('items')) {
-                const sinceId = yield* parseBoundedInt(
-                    parameters.get('since_id'),
-                    Number.MAX_SAFE_INTEGER,
-                    true,
+                const cursor = yield* decodeParameters(
+                    parameters,
+                    FeverItemsQuery,
                 );
-                const parsedMaxId = yield* parseBoundedInt(
-                    parameters.get('max_id'),
-                    Number.MAX_SAFE_INTEGER,
-                    true,
-                );
-                const maxId = parsedMaxId === 0 ? undefined : parsedMaxId;
+                const sinceId = cursor.since_id;
+                const maxId = cursor.max_id === 0 ? undefined : cursor.max_id;
                 if (sinceId !== undefined && maxId !== undefined) {
                     return yield* new ValidationError();
                 }

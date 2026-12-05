@@ -127,34 +127,6 @@ export const IntFromDigits = (minimum: number, maximum: number) =>
         ),
     );
 
-export const requiredValue = (
-    parameters: URLSearchParams,
-    key: string,
-    maximum = 2_048,
-): Effect.Effect<string, ValidationError> => {
-    const value = parameters.get(key);
-    return value !== null && value.length > 0 && value.length <= maximum
-        ? Effect.succeed(value)
-        : Effect.fail(new ValidationError());
-};
-
-export const parseBoundedInt = (
-    value: string | null,
-    maximum: number,
-    allowZero = false,
-): Effect.Effect<number | undefined, ValidationError> => {
-    if (value === null) return Effect.succeed(undefined);
-    if (!/^\d+$/u.test(value)) {
-        return Effect.fail(new ValidationError());
-    }
-    const parsed = Number(value);
-    return Number.isSafeInteger(parsed) &&
-        parsed <= maximum &&
-        (allowZero ? parsed >= 0 : parsed > 0)
-        ? Effect.succeed(parsed)
-        : Effect.fail(new ValidationError());
-};
-
 const remoteIp = (context: CompatibilityContext): string =>
     context.req.header('CF-Connecting-IP') ?? 'local-development';
 
