@@ -131,7 +131,7 @@ export const makeFilterQueries = Effect.gen(function* () {
                 isNotNull(ei.filteredAt),
                 unchanged,
             );
-            const [, , , updated] = yield* batch([
+            const [_deleted, _cleared, _filtered, updated] = yield* batch([
                 db
                     .delete(ei)
                     .where(

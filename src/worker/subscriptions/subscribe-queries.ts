@@ -214,14 +214,18 @@ export const makeSubscribeQueries = Effect.gen(function* () {
                 ),
             ...newEntries,
         ]);
-        const [, created, subscribed, , , , selected] = results;
+        const [
+            _newFeed,
+            created,
+            subscribed,
+            _feedUpdate,
+            _historyUpdate,
+            _chart,
+            selected,
+            ...entryResults
+        ] = results;
         const createdFeed = created?.results.length === 1;
-        if (
-            !firstRefreshEntriesApplied(
-                results.slice(results.length - newEntries.length),
-                createdFeed,
-            )
-        ) {
+        if (!firstRefreshEntriesApplied(entryResults, createdFeed)) {
             return yield* new InvariantError({
                 operation: 'subscriptions.subscribe',
             });

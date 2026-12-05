@@ -212,7 +212,7 @@ export const makeMoveQueries = Effect.gen(function* () {
                     ),
             )
             .onConflictDoNothing();
-        const [, , , , kept] = yield* batch([
+        const [_moved, _read, _oldSubscription, _oldFeed, kept] = yield* batch([
             moveState,
             readUnmatched,
             db.delete(fs).where(

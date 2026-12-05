@@ -706,11 +706,17 @@ const make = Effect.gen(function* () {
                 .where(eq(items.id, item.itemId)),
         ]);
 
-        const [newCategory, newFeed, firstHistory] = results;
-        const entryResults = results.slice(3, 3 + newEntries.length);
-        const [feedUpdate, historyUpdate, chart, subscription, completed] =
-            results.slice(3 + newEntries.length);
-        const itemState = results.at(-1);
+        const [newCategory, newFeed, firstHistory, ...rest] = results;
+        const entryResults = rest.slice(0, newEntries.length);
+        const [
+            feedUpdate,
+            historyUpdate,
+            chart,
+            subscription,
+            completed,
+            _recount,
+            itemState,
+        ] = rest.slice(newEntries.length);
         // Another attempt completed the item: every guarded write was a no-op.
         if (changes(completed) === 0) return null;
         const bootstrapped = changes(firstHistory) === 1;
