@@ -1549,11 +1549,17 @@ describe('Fever parameters', () => {
             },
             starred: [72, 4_660, true],
         },
-        // The mark kind is not checked: every ID is read as an item ID.
+        // Feed and group marks carry no item ID and change nothing.
+        { fields: { mark: 'feed', as: 'read', id: '8', before: '1800000000' } },
         {
-            fields: { mark: 'feed', as: 'read', id: '8' },
-            read: [72, 8, true],
+            fields: {
+                mark: 'group',
+                as: 'read',
+                id: '3',
+                before: '1800000000',
+            },
         },
+        { fields: { mark: 'items', as: 'read', id: '4660' } },
         { fields: { as: 'read', id: 'not-an-item' } },
         { fields: { as: 'read', id: '0' } },
         { fields: { as: 'read' } },

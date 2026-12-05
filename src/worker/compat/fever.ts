@@ -195,7 +195,9 @@ export const registerFeverRoutes = (
                 )).join(',');
             }
 
-            if (parameters.get('mark') !== null) {
+            // Only single items can be marked. mark=feed and mark=group carry a
+            // feed or group ID, which must not be read as an item ID.
+            if (parameters.get('mark') === 'item') {
                 const id = parseCompatibilityItemId(parameters.get('id') ?? '');
                 const action = parameters.get('as') ?? '';
                 if (id !== null) {
