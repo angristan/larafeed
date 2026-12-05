@@ -21,6 +21,7 @@ import {
     EmptyJsonObject,
     requestLayer,
 } from '../http/route';
+import { decodeCursor } from './entry-list';
 import {
     Reader,
     type ReaderEntryQuery,
@@ -28,7 +29,6 @@ import {
 } from './service';
 
 const DEFAULT_PAGE_SIZE = 20;
-const CURSOR_PATTERN = /^(\d{1,15}):(\d{1,15})$/u;
 const allowedQueryKeys = new Set([
     'feed_id',
     'category_id',
@@ -112,17 +112,8 @@ export const parseReaderEntryQuery = (
         const cursorValue = search.get('cursor');
         let cursor: ReaderEntryQuery['cursor'] = null;
         if (cursorValue !== null) {
-            const match = CURSOR_PATTERN.exec(cursorValue);
-            if (match === null) return yield* new ValidationError();
-            const orderValue = Number(match[1]);
-            const id = Number(match[2]);
-            if (
-                !Number.isSafeInteger(orderValue) ||
-                !Number.isSafeInteger(id)
-            ) {
-                return yield* new ValidationError();
-            }
-            cursor = { orderValue, id };
+            cursor = decodeCursor(cursorValue);
+            if (cursor === null) return yield* new ValidationError();
         }
         const pageSizeValue = search.get('page_size');
         const pageSize =

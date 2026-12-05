@@ -46,6 +46,27 @@ export interface ReaderEntryCursor {
     readonly id: number;
 }
 
+const CURSOR_PATTERN = /^(\d{1,15}):(\d{1,15})$/u;
+
+/** The cursor of the page after `entry` in a list ordered by `orderBy`. */
+export const encodeCursor = (
+    orderBy: ReaderOrder,
+    entry: {
+        readonly createdAt: number;
+        readonly publishedAt: number;
+        readonly id: number;
+    },
+) =>
+    `${orderBy === 'created_at' ? entry.createdAt : entry.publishedAt}:${entry.id}`;
+
+/** The cursor `encodeCursor` made, or null for any other text. */
+export const decodeCursor = (text: string): ReaderEntryCursor | null => {
+    const match = CURSOR_PATTERN.exec(text);
+    return match === null
+        ? null
+        : { orderValue: Number(match[1]), id: Number(match[2]) };
+};
+
 export interface ReaderEntryQuery {
     readonly scope: ReaderEntryScope;
     readonly filter: ReaderFilter;
@@ -336,7 +357,7 @@ export const makeEntryList = Effect.gen(function* () {
             entries: page,
             nextCursor:
                 hasMore && last !== undefined
-                    ? `${entryQuery.orderBy === 'created_at' ? last.createdAt : last.publishedAt}:${last.id}`
+                    ? encodeCursor(entryQuery.orderBy, last)
                     : null,
         };
     };

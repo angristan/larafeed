@@ -1,12 +1,12 @@
 import { Effect, Schema } from 'effect';
 
+import { decodeCursor } from '../reader/entry-list';
 import type { ReaderEntryScope } from '../reader/service';
 import { described, SafeId } from './schema';
 import { ToolInputError } from './tool';
 
 export const DEFAULT_PAGE_SIZE = 20;
 export const DEFAULT_EXCERPT_CHARS = 200;
-const CURSOR_PATTERN = /^(\d{1,15}):(\d{1,15})$/u;
 
 // Descriptions state only what the schema cannot: meaning and defaults.
 export const scopeFields = {
@@ -48,18 +48,15 @@ export const parseCursor = (
     value: string | undefined,
 ): Effect.Effect<{ orderValue: number; id: number } | null, ToolInputError> => {
     if (value === undefined) return Effect.succeed(null);
-    const match = CURSOR_PATTERN.exec(value);
-    if (match === null) {
-        return Effect.fail(
-            new ToolInputError({
-                message: 'Invalid cursor. Pass nextCursor exactly as returned.',
-            }),
-        );
-    }
-    return Effect.succeed({
-        orderValue: Number(match[1]),
-        id: Number(match[2]),
-    });
+    const cursor = decodeCursor(value);
+    return cursor === null
+        ? Effect.fail(
+              new ToolInputError({
+                  message:
+                      'Invalid cursor. Pass nextCursor exactly as returned.',
+              }),
+          )
+        : Effect.succeed(cursor);
 };
 
 export const entryScope = (input: {
