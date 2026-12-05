@@ -28,3 +28,7 @@ jobs:
         run: bunx --no-install playwright install --with-deps --only-shell chromium
       - name: Repository release gate
         run: bun run validate:release
+        env:
+          # The production build requires a hostname. CI only checks that the
+          # build works, so a placeholder keeps the real domain out of the repo.
+          LARAFEED_PRODUCTION_DOMAIN: feeds.example.com
