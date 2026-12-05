@@ -44,7 +44,7 @@ export class DevLoginRequest extends Schema.Class<DevLoginRequest>(
 )({
     username: Schema.String.check(
         Schema.isTrimmed(),
-        Schema.isLengthBetween(1, 100),
+        Schema.isBetweenLength(1, 100),
     ),
 }) {}
 

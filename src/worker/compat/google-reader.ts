@@ -99,7 +99,7 @@ const parseGoogleFeedStream = (value: string): GoogleFeedStream | null => {
 
 const GoogleFeedStreamId = Schema.String.pipe(
     Schema.decodeTo(GoogleFeedStream, {
-        decode: SchemaGetter.transformOrFail((value) => {
+        decode: SchemaGetter.transformEffect((value) => {
             const stream = parseGoogleFeedStream(value);
             return stream === null
                 ? Effect.fail(new SchemaIssue.InvalidValue())
@@ -117,7 +117,7 @@ const GoogleLabel = Schema.String.pipe(
     Schema.decodeTo(
         Schema.UndefinedOr(
             Schema.String.check(
-                Schema.isLengthBetween(1, MAX_CATEGORY_NAME_LENGTH),
+                Schema.isBetweenLength(1, MAX_CATEGORY_NAME_LENGTH),
             ),
         ),
         {
@@ -130,13 +130,13 @@ const GoogleLabel = Schema.String.pipe(
 );
 
 const ClientLoginForm = Schema.Struct({
-    Email: Schema.String.check(Schema.isLengthBetween(1, 100)),
-    Passwd: Schema.String.check(Schema.isLengthBetween(1, 2_048)),
+    Email: Schema.String.check(Schema.isBetweenLength(1, 100)),
+    Passwd: Schema.String.check(Schema.isBetweenLength(1, 2_048)),
 });
 
 const QuickAddForm = Schema.Struct({
     quickadd: Schema.String.check(
-        Schema.isLengthBetween(1, MAX_FEED_URL_LENGTH),
+        Schema.isBetweenLength(1, MAX_FEED_URL_LENGTH),
     ),
 });
 

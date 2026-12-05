@@ -47,7 +47,7 @@ const DEFAULT_PAGE_SIZE = 20;
 const Cursor = Schema.String.pipe(
     Schema.decodeTo(
         Schema.Struct({ orderValue: Schema.Number, id: Schema.Number }),
-        SchemaTransformation.transformOrFail({
+        SchemaTransformation.transformEffect({
             decode: (text) => {
                 const cursor = decodeCursor(text);
                 return cursor === null

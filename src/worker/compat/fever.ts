@@ -55,7 +55,7 @@ const feverRequestParameters = (
     });
 
 const FeverAuthForm = Schema.Struct({
-    api_key: Schema.String.check(Schema.isLengthBetween(1, 32)),
+    api_key: Schema.String.check(Schema.isBetweenLength(1, 32)),
 });
 
 const FeverItemsQuery = Schema.Struct({

@@ -24,13 +24,13 @@ const SubscribeInput = toolInput(
     Schema.Struct({
         url: Schema.String.check(
             Schema.isTrimmed(),
-            Schema.isLengthBetween(1, 2_048),
+            Schema.isBetweenLength(1, 2_048),
         ).annotate({ description: 'Feed or website URL.' }),
         categoryId: Schema.optionalKey(SafeId),
         categoryName: described(
             Schema.String.check(
                 Schema.isTrimmed(),
-                Schema.isLengthBetween(1, 255),
+                Schema.isBetweenLength(1, 255),
             ),
             'New category. Pass exactly one of categoryId or categoryName.',
         ),

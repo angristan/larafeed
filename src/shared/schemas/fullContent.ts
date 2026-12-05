@@ -6,17 +6,17 @@ const SafeId = Schema.Int.check(
 const Timestamp = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 export const EntryFullContentSummary = Schema.Struct({
-    html: Schema.String.check(Schema.isLengthBetween(1, 32_000)),
-    model: Schema.String.check(Schema.isLengthBetween(1, 100)),
-    promptVersion: Schema.String.check(Schema.isLengthBetween(1, 100)),
+    html: Schema.String.check(Schema.isBetweenLength(1, 32_000)),
+    model: Schema.String.check(Schema.isBetweenLength(1, 100)),
+    promptVersion: Schema.String.check(Schema.isBetweenLength(1, 100)),
     generatedAt: Timestamp,
 });
 export type EntryFullContentSummary = typeof EntryFullContentSummary.Type;
 
 export const EntryFullContent = Schema.Struct({
     entryId: SafeId,
-    html: Schema.String.check(Schema.isLengthBetween(1, 2_000_000)),
-    sourceUrl: Schema.String.check(Schema.isLengthBetween(1, 2_048)),
+    html: Schema.String.check(Schema.isBetweenLength(1, 2_000_000)),
+    sourceUrl: Schema.String.check(Schema.isBetweenLength(1, 2_048)),
     fetchedAt: Timestamp,
     summary: Schema.NullOr(EntryFullContentSummary),
 });

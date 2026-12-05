@@ -63,7 +63,7 @@ export class AuthConfigError extends Schema.TaggedError<AuthConfigError>()(
 ) {}
 
 const NonEmptyConfigString = Schema.String.check(
-    Schema.isLengthBetween(1, 2048),
+    Schema.isBetweenLength(1, 2048),
 );
 const ChallengeTtlSeconds = Schema.NumberFromString.check(
     Schema.isInt(),

@@ -8,9 +8,9 @@ const Timestamp = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 export const EntrySummary = Schema.Struct({
     id: SafeId,
     entryId: SafeId,
-    html: Schema.String.check(Schema.isLengthBetween(1, 32_000)),
-    model: Schema.String.check(Schema.isLengthBetween(1, 100)),
-    promptVersion: Schema.String.check(Schema.isLengthBetween(1, 100)),
+    html: Schema.String.check(Schema.isBetweenLength(1, 32_000)),
+    model: Schema.String.check(Schema.isBetweenLength(1, 100)),
+    promptVersion: Schema.String.check(Schema.isBetweenLength(1, 100)),
     generatedAt: Timestamp,
 });
 export type EntrySummary = typeof EntrySummary.Type;

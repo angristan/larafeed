@@ -68,7 +68,7 @@ const ListEntriesInput = toolInput(
 
 const SearchEntriesInput = toolInput(
     Schema.Struct({
-        query: Schema.String.check(Schema.isLengthBetween(1, 500)).annotate({
+        query: Schema.String.check(Schema.isBetweenLength(1, 500)).annotate({
             description:
                 'All words must match. Also "phrase", prefix*, a OR b, -excluded.',
         }),

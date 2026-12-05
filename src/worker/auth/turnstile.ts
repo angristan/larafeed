@@ -89,9 +89,9 @@ const VerificationInputSchema = Schema.Struct({
         Schema.isMaxLength(TURNSTILE_TOKEN_MAX_LENGTH),
     ),
     remoteIp: Schema.optionalKey(
-        Schema.String.check(Schema.isLengthBetween(1, 128)),
+        Schema.String.check(Schema.isBetweenLength(1, 128)),
     ),
-    expectedAction: Schema.String.check(Schema.isLengthBetween(1, 128)),
+    expectedAction: Schema.String.check(Schema.isBetweenLength(1, 128)),
 });
 
 const SiteverifyResponseSchema = Schema.Struct({

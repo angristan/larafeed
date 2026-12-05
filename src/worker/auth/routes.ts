@@ -54,15 +54,15 @@ const OperatorAccessRequest = Schema.Union([
         mode: Schema.Literal('initial-admin'),
         username: Schema.String.check(
             Schema.isTrimmed(),
-            Schema.isLengthBetween(1, 100),
+            Schema.isBetweenLength(1, 100),
         ),
         email: Schema.String.check(
             Schema.isTrimmed(),
-            Schema.isLengthBetween(1, 320),
+            Schema.isBetweenLength(1, 320),
         ),
         displayName: Schema.String.check(
             Schema.isTrimmed(),
-            Schema.isLengthBetween(1, 200),
+            Schema.isBetweenLength(1, 200),
         ),
     }),
     Schema.Struct({

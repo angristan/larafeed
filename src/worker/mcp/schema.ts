@@ -19,7 +19,8 @@ export const compactJsonSchema = (node: unknown): unknown => {
 
     let result: JsonObject = {};
     for (const [key, value] of Object.entries(node)) {
-        if (key === 'allOf') continue;
+        // The client knows the dialect; $schema only adds bytes.
+        if (key === 'allOf' || key === '$schema') continue;
         if (key === 'properties' && isObject(value)) {
             result.properties = Object.fromEntries(
                 Object.entries(value).map(([name, schema]) => [
