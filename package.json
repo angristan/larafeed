@@ -92,15 +92,15 @@
         "wrangler": "4.164.0"
     },
     "dependencies": {
-        "@cloudflare/workers-oauth-provider": "1.2.3",
+        "@cloudflare/workers-oauth-provider": "1.4.0",
         "@mantine/charts": "9.5.1",
         "@mantine/spotlight": "9.5.1",
         "@modelcontextprotocol/ext-apps": "2.0.4",
         "@modelcontextprotocol/server": "2.4.0",
         "@mozilla/readability": "^0.6.0",
         "@nodable/entities": "3.0.0",
-        "@simplewebauthn/browser": "13.3.0",
-        "@simplewebauthn/server": "13.3.2",
+        "@simplewebauthn/browser": "14.0.0",
+        "@simplewebauthn/server": "14.1.0",
         "@tanstack/react-query": "5.108.0",
         "@tanstack/react-virtual": "3.14.24",
         "drizzle-orm": "0.45.4",

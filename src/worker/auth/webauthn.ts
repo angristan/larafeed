@@ -1,6 +1,5 @@
 import type {
     AuthenticationResponseJSON,
-    AuthenticatorTransportFuture,
     RegistrationResponseJSON,
 } from '@simplewebauthn/server';
 import { Effect } from 'effect';
@@ -139,7 +138,16 @@ const challengeMatches =
         return timingSafeEqual(new Uint8Array(digest), expectedHash);
     };
 
-const transport = (value: string): value is AuthenticatorTransportFuture =>
+type Transport =
+    | 'ble'
+    | 'cable'
+    | 'hybrid'
+    | 'internal'
+    | 'nfc'
+    | 'smart-card'
+    | 'usb';
+
+const transport = (value: string): value is Transport =>
     value === 'ble' ||
     value === 'cable' ||
     value === 'hybrid' ||
