@@ -6,12 +6,20 @@ import {
     ReaderCountsResponse,
     ReaderEntryDetail,
     ReaderEntryListResponse,
+    ReaderFilter,
     ReaderInteractionResponse,
+    ReaderOrder,
     ReaderReadThroughListResponse,
     ReaderReadThroughResponse,
     ReaderSubscriptionListResponse,
 } from '@shared/http';
-import { Effect, Layer } from 'effect';
+import {
+    Effect,
+    Layer,
+    Schema,
+    SchemaIssue,
+    SchemaTransformation,
+} from 'effect';
 import type { Hono } from 'hono';
 
 import { ValidationError } from '../errors';
@@ -22,22 +30,7 @@ import {
     requestLayer,
 } from '../http/route';
 import { decodeCursor } from './entry-list';
-import {
-    Reader,
-    type ReaderEntryQuery,
-    type ReaderEntryScope,
-} from './service';
-
-const DEFAULT_PAGE_SIZE = 20;
-const allowedQueryKeys = new Set([
-    'feed_id',
-    'category_id',
-    'filter',
-    'order_by',
-    'cursor',
-    'page_size',
-    'created_from',
-]);
+import { Reader, type ReaderEntryQuery } from './service';
 
 export interface ReaderRouteDependencies {
     readonly services?: (env: Env) => Layer.Layer<Reader | Auth, unknown>;
@@ -48,98 +41,82 @@ const readerServices = (env: Env) =>
         Layer.provideMerge(requestLayer(env)),
     );
 
-const parsePositiveInt = (
-    value: string | null,
-    maximum: number,
-): Effect.Effect<number, ValidationError> => {
-    if (value === null || !/^[1-9]\d*$/.test(value)) {
-        return Effect.fail(new ValidationError());
-    }
-    const parsed = Number(value);
-    return Number.isSafeInteger(parsed) && parsed <= maximum
-        ? Effect.succeed(parsed)
-        : Effect.fail(new ValidationError());
-};
+const DEFAULT_PAGE_SIZE = 20;
+
+/** A decimal integer from 1 to `maximum`, with no sign or leading zero. */
+const PositiveInt = (maximum = Number.MAX_SAFE_INTEGER) =>
+    Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u)).pipe(
+        Schema.decodeTo(
+            Schema.FiniteFromString.check(Schema.isLessThanOrEqualTo(maximum)),
+        ),
+    );
+
+const Cursor = Schema.String.pipe(
+    Schema.decodeTo(
+        Schema.Struct({ orderValue: Schema.Number, id: Schema.Number }),
+        SchemaTransformation.transformOrFail({
+            decode: (text) => {
+                const cursor = decodeCursor(text);
+                return cursor === null
+                    ? Effect.fail(new SchemaIssue.InvalidValue())
+                    : Effect.succeed(cursor);
+            },
+            encode: (cursor) =>
+                Effect.succeed(`${cursor.orderValue}:${cursor.id}`),
+        }),
+    ),
+);
+
+const EntryListQuery = Schema.Struct({
+    feed_id: Schema.optionalKey(PositiveInt()),
+    category_id: Schema.optionalKey(PositiveInt()),
+    filter: Schema.optionalKey(ReaderFilter),
+    order_by: Schema.optionalKey(ReaderOrder),
+    cursor: Schema.optionalKey(Cursor),
+    page_size: Schema.optionalKey(PositiveInt(100)),
+    // Lower bound on ingestion time, in epoch milliseconds. The reader's
+    // new-entry check uses it so the total counts only new entries.
+    created_from: Schema.optionalKey(PositiveInt()),
+});
 
 export const parseReaderEntryQuery = (
     request: Request,
 ): Effect.Effect<ReaderEntryQuery, ValidationError> =>
     Effect.gen(function* () {
         const search = new URL(request.url).searchParams;
-        for (const key of search.keys()) {
-            if (!allowedQueryKeys.has(key) || search.getAll(key).length !== 1) {
-                return yield* new ValidationError();
-            }
-        }
-
-        const feedValue = search.get('feed_id');
-        const categoryValue = search.get('category_id');
-        if (feedValue !== null && categoryValue !== null) {
+        const keys = [...search.keys()];
+        // Object.fromEntries would keep only the last of a repeated key.
+        if (new Set(keys).size !== keys.length) {
             return yield* new ValidationError();
         }
-
-        let scope: ReaderEntryScope = { type: 'all' };
-        if (feedValue !== null) {
-            scope = {
-                type: 'feed',
-                id: yield* parsePositiveInt(feedValue, Number.MAX_SAFE_INTEGER),
-            };
-        } else if (categoryValue !== null) {
-            scope = {
-                type: 'category',
-                id: yield* parsePositiveInt(
-                    categoryValue,
-                    Number.MAX_SAFE_INTEGER,
-                ),
-            };
-        }
-
-        const filter = search.get('filter') ?? 'all';
+        const query = yield* Schema.decodeUnknownEffect(EntryListQuery, {
+            onExcessProperty: 'error',
+        })(Object.fromEntries(search)).pipe(
+            Effect.mapError(() => new ValidationError()),
+        );
+        const { feed_id: feedId, category_id: categoryId } = query;
+        const orderBy = query.order_by ?? 'published_at';
         if (
-            filter !== 'all' &&
-            filter !== 'unread' &&
-            filter !== 'read' &&
-            filter !== 'favorites'
+            (feedId !== undefined && categoryId !== undefined) ||
+            // The range applies to the order column.
+            (query.created_from !== undefined && orderBy !== 'created_at')
         ) {
             return yield* new ValidationError();
         }
-
-        const orderBy = search.get('order_by') ?? 'published_at';
-        if (orderBy !== 'published_at' && orderBy !== 'created_at') {
-            return yield* new ValidationError();
-        }
-
-        const cursorValue = search.get('cursor');
-        let cursor: ReaderEntryQuery['cursor'] = null;
-        if (cursorValue !== null) {
-            cursor = decodeCursor(cursorValue);
-            if (cursor === null) return yield* new ValidationError();
-        }
-        const pageSizeValue = search.get('page_size');
-        const pageSize =
-            pageSizeValue === null
-                ? DEFAULT_PAGE_SIZE
-                : yield* parsePositiveInt(pageSizeValue, 100);
-
-        // Lower bound on ingestion time, in epoch milliseconds. The reader's
-        // new-entry check uses it so the total counts only new entries
-        // instead of the whole scope. The range applies to the order column.
-        const createdFromValue = search.get('created_from');
-        if (createdFromValue === null) {
-            return { scope, filter, orderBy, cursor, pageSize };
-        }
-        if (orderBy !== 'created_at') return yield* new ValidationError();
-        const createdFrom = yield* parsePositiveInt(
-            createdFromValue,
-            Number.MAX_SAFE_INTEGER,
-        );
         return {
-            scope,
-            filter,
+            scope:
+                feedId !== undefined
+                    ? { type: 'feed', id: feedId }
+                    : categoryId !== undefined
+                      ? { type: 'category', id: categoryId }
+                      : { type: 'all' },
+            filter: query.filter ?? 'all',
             orderBy,
-            cursor,
-            pageSize,
-            range: { from: createdFrom },
+            cursor: query.cursor ?? null,
+            pageSize: query.page_size ?? DEFAULT_PAGE_SIZE,
+            ...(query.created_from === undefined
+                ? {}
+                : { range: { from: query.created_from } }),
         };
     });
 

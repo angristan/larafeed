@@ -266,6 +266,11 @@ describe('reader routes', () => {
             'cursor=-1%3A2',
             'page=1',
             'page_size=101',
+            'page_size=010',
+            'page_size=1e1',
+            'feed_id=9007199254740992',
+            'filter=',
+            'cursor=',
             'feed_id=1&feed_id=2',
             'unexpected=true',
             // The bound applies to the order column, so it needs created_at.
