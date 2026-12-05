@@ -67,6 +67,21 @@ export const decodeCursor = (text: string): ReaderEntryCursor | null => {
         : { orderValue: Number(match[1]), id: Number(match[2]) };
 };
 
+/** The scope of one feed, one category, or all entries; null for both. */
+export const entryScopeOf = (ids: {
+    readonly feedId?: number | undefined;
+    readonly categoryId?: number | undefined;
+}): ReaderEntryScope | null => {
+    if (ids.feedId === undefined) {
+        return ids.categoryId === undefined
+            ? { type: 'all' }
+            : { type: 'category', id: ids.categoryId };
+    }
+    return ids.categoryId === undefined
+        ? { type: 'feed', id: ids.feedId }
+        : null;
+};
+
 export interface ReaderEntryQuery {
     readonly scope: ReaderEntryScope;
     readonly filter: ReaderFilter;

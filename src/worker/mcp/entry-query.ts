@@ -1,6 +1,6 @@
 import { Effect, Schema } from 'effect';
 
-import { decodeCursor } from '../reader/entry-list';
+import { decodeCursor, entryScopeOf } from '../reader/entry-list';
 import type { ReaderEntryScope } from '../reader/service';
 import { described, SafeId } from './schema';
 import { ToolInputError } from './tool';
@@ -63,20 +63,14 @@ export const entryScope = (input: {
     readonly feedId?: number;
     readonly categoryId?: number;
 }): Effect.Effect<ReaderEntryScope, ToolInputError> => {
-    if (input.feedId !== undefined && input.categoryId !== undefined) {
-        return Effect.fail(
-            new ToolInputError({
-                message: 'Pass feedId or categoryId, not both.',
-            }),
-        );
-    }
-    return Effect.succeed(
-        input.feedId !== undefined
-            ? { type: 'feed', id: input.feedId }
-            : input.categoryId !== undefined
-              ? { type: 'category', id: input.categoryId }
-              : { type: 'all' },
-    );
+    const scope = entryScopeOf(input);
+    return scope === null
+        ? Effect.fail(
+              new ToolInputError({
+                  message: 'Pass feedId or categoryId, not both.',
+              }),
+          )
+        : Effect.succeed(scope);
 };
 
 export const dateRange = (input: {

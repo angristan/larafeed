@@ -23,13 +23,14 @@ import {
 import type { Hono } from 'hono';
 
 import { ValidationError } from '../errors';
+import { decodeSearchParams, PositiveInt } from '../http/query';
 import {
     type Auth,
     apiRoutes,
     EmptyJsonObject,
     requestLayer,
 } from '../http/route';
-import { decodeCursor } from './entry-list';
+import { decodeCursor, entryScopeOf } from './entry-list';
 import { Reader, type ReaderEntryQuery } from './service';
 
 export interface ReaderRouteDependencies {
@@ -42,14 +43,6 @@ const readerServices = (env: Env) =>
     );
 
 const DEFAULT_PAGE_SIZE = 20;
-
-/** A decimal integer from 1 to `maximum`, with no sign or leading zero. */
-const PositiveInt = (maximum = Number.MAX_SAFE_INTEGER) =>
-    Schema.String.check(Schema.isPattern(/^[1-9]\d*$/u)).pipe(
-        Schema.decodeTo(
-            Schema.FiniteFromString.check(Schema.isLessThanOrEqualTo(maximum)),
-        ),
-    );
 
 const Cursor = Schema.String.pipe(
     Schema.decodeTo(
@@ -83,33 +76,21 @@ export const parseReaderEntryQuery = (
     request: Request,
 ): Effect.Effect<ReaderEntryQuery, ValidationError> =>
     Effect.gen(function* () {
-        const search = new URL(request.url).searchParams;
-        const keys = [...search.keys()];
-        // Object.fromEntries would keep only the last of a repeated key.
-        if (new Set(keys).size !== keys.length) {
-            return yield* new ValidationError();
-        }
-        const query = yield* Schema.decodeUnknownEffect(EntryListQuery, {
-            onExcessProperty: 'error',
-        })(Object.fromEntries(search)).pipe(
-            Effect.mapError(() => new ValidationError()),
-        );
-        const { feed_id: feedId, category_id: categoryId } = query;
+        const query = yield* decodeSearchParams(request, EntryListQuery);
+        const scope = entryScopeOf({
+            feedId: query.feed_id,
+            categoryId: query.category_id,
+        });
         const orderBy = query.order_by ?? 'published_at';
         if (
-            (feedId !== undefined && categoryId !== undefined) ||
+            scope === null ||
             // The range applies to the order column.
             (query.created_from !== undefined && orderBy !== 'created_at')
         ) {
             return yield* new ValidationError();
         }
         return {
-            scope:
-                feedId !== undefined
-                    ? { type: 'feed', id: feedId }
-                    : categoryId !== undefined
-                      ? { type: 'category', id: categoryId }
-                      : { type: 'all' },
+            scope,
             filter: query.filter ?? 'all',
             orderBy,
             cursor: query.cursor ?? null,

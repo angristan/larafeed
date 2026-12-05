@@ -1,22 +1,16 @@
 import { ChartResponse } from '@shared/http';
-import { Clock, Effect, Layer } from 'effect';
+import { Clock, Effect, Layer, Schema, SchemaTransformation } from 'effect';
 import type { Hono } from 'hono';
 
 import { ValidationError } from '../errors';
+import { decodeSearchParams, PositiveInt } from '../http/query';
 import { type Auth, apiRoutes, requestLayer } from '../http/route';
+import { entryScopeOf } from '../reader/entry-list';
 import type { ReaderEntryScope } from '../reader/service';
 import { Charts } from './service';
 
 const DAY_MS = 24 * 60 * 60_000;
 const MAX_DAYS = 366;
-const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
-const allowedQueryKeys = new Set([
-    'range',
-    'feed_id',
-    'category_id',
-    'start_date',
-    'end_date',
-]);
 
 export interface ChartRouteDependencies {
     readonly services?: (env: Env) => Layer.Layer<Charts | Auth, unknown>;
@@ -31,25 +25,36 @@ export interface ParsedChartQuery {
     readonly scope: ReaderEntryScope;
 }
 
-const parseId = (value: string | null): number | null => {
-    if (value === null) return null;
-    if (!/^[1-9]\d*$/u.test(value)) throw new ValidationError();
-    const parsed = Number(value);
-    if (!Number.isSafeInteger(parsed)) throw new ValidationError();
-    return parsed;
-};
 const dateString = (timestamp: number): string =>
     new Date(timestamp).toISOString().slice(0, 10);
-const parseDate = (value: string | null): number => {
-    if (value === null || !DATE_PATTERN.test(value)) {
-        throw new ValidationError();
-    }
-    const parsed = Date.parse(`${value}T00:00:00.000Z`);
-    if (!Number.isFinite(parsed) || dateString(parsed) !== value) {
-        throw new ValidationError();
-    }
-    return parsed;
-};
+
+/** A calendar date such as 2026-07-01, decoded to its UTC midnight. */
+const UtcDate = Schema.String.check(
+    Schema.makeFilter((value: string) => {
+        if (!/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false;
+        // Date.parse accepts days past the end of the month; the round trip
+        // rejects them.
+        const parsed = Date.parse(`${value}T00:00:00.000Z`);
+        return Number.isFinite(parsed) && dateString(parsed) === value;
+    }),
+).pipe(
+    Schema.decodeTo(
+        Schema.Number,
+        SchemaTransformation.transform({
+            decode: (value) => Date.parse(`${value}T00:00:00.000Z`),
+            encode: dateString,
+        }),
+    ),
+);
+
+const ChartQuery = Schema.Struct({
+    range: Schema.optionalKey(Schema.Literals(['30', '90', '365', 'custom'])),
+    feed_id: Schema.optionalKey(PositiveInt()),
+    category_id: Schema.optionalKey(PositiveInt()),
+    start_date: Schema.optionalKey(UtcDate),
+    end_date: Schema.optionalKey(UtcDate),
+});
+
 const utcToday = (now: number): number => {
     const value = new Date(now);
     return Date.UTC(
@@ -65,58 +70,38 @@ export const parseChartQuery = (
 ): Effect.Effect<ParsedChartQuery, ValidationError> =>
     Effect.gen(function* () {
         const today = utcToday(yield* Clock.currentTimeMillis);
-        return yield* Effect.try({
-            try: () => {
-                const search = new URL(request.url).searchParams;
-                for (const key of search.keys()) {
-                    if (
-                        !allowedQueryKeys.has(key) ||
-                        search.getAll(key).length !== 1
-                    ) {
-                        throw new ValidationError();
-                    }
-                }
-                const feedId = parseId(search.get('feed_id'));
-                const categoryId = parseId(search.get('category_id'));
-                if (feedId !== null && categoryId !== null) {
-                    throw new ValidationError();
-                }
-                const scope: ReaderEntryScope =
-                    feedId !== null
-                        ? { type: 'feed', id: feedId }
-                        : categoryId !== null
-                          ? { type: 'category', id: categoryId }
-                          : { type: 'all' };
-                const range = search.get('range') ?? '30';
-                const startDate = search.get('start_date');
-                const endDate = search.get('end_date');
-                if (range === 'custom') {
-                    const startAt = parseDate(startDate);
-                    const inclusiveEnd = parseDate(endDate);
-                    if (inclusiveEnd < startAt || inclusiveEnd > today) {
-                        throw new ValidationError();
-                    }
-                    const endAt = inclusiveEnd + DAY_MS;
-                    if ((endAt - startAt) / DAY_MS > MAX_DAYS) {
-                        throw new ValidationError();
-                    }
-                    return { startAt, endAt, scope };
-                }
-                if (
-                    (range !== '30' && range !== '90' && range !== '365') ||
-                    startDate !== null ||
-                    endDate !== null
-                ) {
-                    throw new ValidationError();
-                }
-                return {
-                    startAt: today - (Number(range) - 1) * DAY_MS,
-                    endAt: today + DAY_MS,
-                    scope,
-                };
-            },
-            catch: () => new ValidationError(),
+        const query = yield* decodeSearchParams(request, ChartQuery);
+        const scope = entryScopeOf({
+            feedId: query.feed_id,
+            categoryId: query.category_id,
         });
+        if (scope === null) return yield* new ValidationError();
+
+        const range = query.range ?? '30';
+        const { start_date: startAt, end_date: inclusiveEnd } = query;
+        if (range !== 'custom') {
+            if (startAt !== undefined || inclusiveEnd !== undefined) {
+                return yield* new ValidationError();
+            }
+            return {
+                startAt: today - (Number(range) - 1) * DAY_MS,
+                endAt: today + DAY_MS,
+                scope,
+            };
+        }
+        if (
+            startAt === undefined ||
+            inclusiveEnd === undefined ||
+            inclusiveEnd < startAt ||
+            inclusiveEnd > today
+        ) {
+            return yield* new ValidationError();
+        }
+        const endAt = inclusiveEnd + DAY_MS;
+        if ((endAt - startAt) / DAY_MS > MAX_DAYS) {
+            return yield* new ValidationError();
+        }
+        return { startAt, endAt, scope };
     });
 
 export const registerChartRoutes = (

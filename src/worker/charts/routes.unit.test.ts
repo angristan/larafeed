@@ -152,6 +152,12 @@ describe('chart routes', () => {
             'range=30&feed_id=1&category_id=2',
             'range=30&feed_id=1&feed_id=2',
             'range=30&unknown=true',
+            'range=30&feed_id=01',
+            'range=custom&start_date=2026-02-30&end_date=2026-07-18',
+            'range=custom&start_date=2026-13-45&end_date=2026-07-18',
+            'range=custom&start_date=2026-07-10&end_date=2026-07-01',
+            'range=custom&start_date=2025-07-01&end_date=2026-07-18',
+            'range=custom&start_date=2026-7-1&end_date=2026-07-18',
         ]) {
             await expect(
                 parseAtNow(
