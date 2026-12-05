@@ -20,7 +20,7 @@ import {
     one,
     requireOneEach,
     userRow,
-} from './repository';
+} from './sql';
 
 export const OPERATOR_ACCESS_LINK_TTL_MS = 30 * 60 * 1_000;
 

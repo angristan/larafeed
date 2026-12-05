@@ -16,13 +16,7 @@ import {
 import { alias, type SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { Context, Effect, Layer } from 'effect';
 import { Forbidden } from '../auth/errors';
-import {
-    changedOne,
-    changes,
-    insertEvent,
-    noTable,
-    one,
-} from '../auth/repository';
+import { changedOne, changes, insertEvent, noTable, one } from '../auth/sql';
 import { Database } from '../db/database';
 import {
     feedSubscriptions,
