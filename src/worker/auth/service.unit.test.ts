@@ -2,9 +2,10 @@ import { Effect } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it, vi } from 'vitest';
 
+import { NotFound } from '../errors';
 import type { AuthConfig } from './config';
 import { md5Hex, sha256Bytes } from './crypto';
-import { CsrfInvalid } from './errors';
+import { AuthenticationFailed, CsrfInvalid } from './errors';
 import { AuthRepository } from './repository';
 import {
     ACCESS_LINK_RETENTION_MS,
@@ -295,5 +296,59 @@ describe('authentication service request guards', () => {
         expect(cleanupRetainedRecords.mock.invocationCallOrder[0]).toBeLessThan(
             issueAuthenticationChallenge.mock.invocationCallOrder[0] ?? 0,
         );
+    });
+});
+
+describe('authentication service ceremony guards', () => {
+    it('keeps the dev login closed when the config disables it', async () => {
+        const findDevLoginUser = vi.fn();
+        const listDevLoginUsernames = vi.fn();
+        const service = makeService({
+            findDevLoginUser,
+            listDevLoginUsernames,
+        });
+
+        await expect(
+            Effect.runPromise(service.devLogin({ username: 'dev' })),
+        ).rejects.toBeInstanceOf(NotFound);
+        await expect(
+            Effect.runPromise(service.devLoginUsernames()),
+        ).rejects.toBeInstanceOf(NotFound);
+        expect(findDevLoginUser).not.toHaveBeenCalled();
+        expect(listDevLoginUsernames).not.toHaveBeenCalled();
+    });
+
+    it('refuses a challenge issued for another deployment', async () => {
+        const verifyAuthentication = vi.fn();
+        const completeAuthentication = vi.fn();
+        const service = buildService(
+            {
+                webAuthn: {
+                    authenticationCredentialId: () =>
+                        Effect.succeed(new Uint8Array([1])),
+                    verifyAuthentication,
+                } as unknown as WebAuthn,
+                config: { ...config, turnstileSecretKey: null },
+            },
+            {
+                consumeAuthenticationChallenge: () =>
+                    Effect.succeed({
+                        challengeHash: new Uint8Array([2]),
+                        expectedRpId: 'reader.example',
+                        expectedOrigin: 'https://reader.example',
+                    }) as unknown as ReturnType<
+                        Repository['consumeAuthenticationChallenge']
+                    >,
+                completeAuthentication,
+            },
+        );
+
+        await expect(
+            Effect.runPromise(
+                service.verifyAuthentication({ challengeId: 1, response: {} }),
+            ),
+        ).rejects.toBeInstanceOf(AuthenticationFailed);
+        expect(verifyAuthentication).not.toHaveBeenCalled();
+        expect(completeAuthentication).not.toHaveBeenCalled();
     });
 });
