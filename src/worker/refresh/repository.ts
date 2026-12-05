@@ -16,9 +16,9 @@ import type { BatchItem } from 'drizzle-orm/batch';
 import { alias, type SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import { Context, Effect, Layer, Schema } from 'effect';
 
+import { countDailyRefresh } from '../charts/daily-refreshes';
 import { Database, insertRow, NULL, value } from '../db/database';
 import {
-    chartDailyRefreshes,
     entries,
     entryContents,
     entryIdSequence,
@@ -75,7 +75,6 @@ const ec = entryContents;
 const ei = entryInteractions;
 const fr = feedRefreshes;
 const fs = feedSubscriptions;
-const daily = chartDailyRefreshes;
 /** The feed row a statement checks before it writes. */
 const guard = alias(feeds, 'guard');
 const current = alias(feedSubscriptions, 'current_fs');
@@ -122,41 +121,6 @@ const offSlot = (target: RefreshTarget, next: SQL | number) =>
 
 const make = Effect.gen(function* () {
     const { db, query, batch } = yield* Database;
-
-    /**
-     * Adds the history row the previous statement inserted to the daily
-     * counters. `changes() = 1` skips it when that insert changed nothing.
-     */
-    const countDailyRefresh = (historyId: number, successful: boolean) =>
-        db
-            .insert(daily)
-            .select(
-                db
-                    .select(
-                        insertRow({
-                            feedId: fr.feedId,
-                            dayStart: sql<number>`${fr.refreshedAt} - (${fr.refreshedAt} % 86400000)`,
-                            attemptsCount: value(1),
-                            successesCount: value(successful ? 1 : 0),
-                            failuresCount: value(successful ? 0 : 1),
-                            entriesCreatedCount: fr.entriesCreated,
-                            createdAt: fr.refreshedAt,
-                            updatedAt: fr.refreshedAt,
-                        }),
-                    )
-                    .from(fr)
-                    .where(and(eq(fr.id, historyId), sql`changes() = 1`)),
-            )
-            .onConflictDoUpdate({
-                target: [daily.feedId, daily.dayStart],
-                set: {
-                    attemptsCount: sql`${daily.attemptsCount} + 1`,
-                    successesCount: sql`${daily.successesCount} + ${excluded('successes_count')}`,
-                    failuresCount: sql`${daily.failuresCount} + ${excluded('failures_count')}`,
-                    entriesCreatedCount: sql`${daily.entriesCreatedCount} + ${excluded('entries_created_count')}`,
-                    updatedAt: excluded('updated_at'),
-                },
-            });
 
     const listDueFeeds = (now: number, limit: number) =>
         query(
@@ -704,7 +668,13 @@ const make = Effect.gen(function* () {
             ),
             exactlyOne,
         );
-        add(countDailyRefresh(input.historyId, true), exactlyOne);
+        add(
+            countDailyRefresh(db, input.historyId, {
+                successful: true,
+                afterChange: true,
+            }),
+            exactlyOne,
+        );
 
         const createdEntries = exists(
             db
@@ -789,7 +759,10 @@ const make = Effect.gen(function* () {
                     .from(guard)
                     .where(atSlot(guard, target)),
             ),
-            countDailyRefresh(input.historyId, false),
+            countDailyRefresh(db, input.historyId, {
+                successful: false,
+                afterChange: true,
+            }),
             // Last: it moves the feed off the slot the insert checks.
             db
                 .update(f)

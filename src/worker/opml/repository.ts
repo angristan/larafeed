@@ -13,9 +13,9 @@ import {
 import { alias, type SQLiteColumn } from 'drizzle-orm/sqlite-core';
 import { Clock, Context, Effect, Layer } from 'effect';
 
+import { countDailyRefresh } from '../charts/daily-refreshes';
 import { Database, insertRow, NULL, statement, value } from '../db/database';
 import {
-    chartDailyRefreshes,
     entries,
     feedIdSequence,
     feedRefreshes,
@@ -618,38 +618,11 @@ const make = Effect.gen(function* () {
                     entriesUpdated: 0,
                 })
                 .where(eq(fr.id, historyId)),
-            db
-                .insert(chartDailyRefreshes)
-                .select(
-                    db
-                        .select(
-                            insertRow({
-                                feedId: fr.feedId,
-                                dayStart: sql<number>`${fr.refreshedAt} - (${fr.refreshedAt} % 86400000)`,
-                                attemptsCount: value(1),
-                                successesCount: value(1),
-                                failuresCount: value(0),
-                                entriesCreatedCount: fr.entriesCreated,
-                                createdAt: fr.refreshedAt,
-                                updatedAt: fr.refreshedAt,
-                            }),
-                        )
-                        .from(fr)
-                        // Only when the statement above updated the history.
-                        .where(and(eq(fr.id, historyId), sql`changes() = 1`)),
-                )
-                .onConflictDoUpdate({
-                    target: [
-                        chartDailyRefreshes.feedId,
-                        chartDailyRefreshes.dayStart,
-                    ],
-                    set: {
-                        attemptsCount: sql`${chartDailyRefreshes.attemptsCount} + 1`,
-                        successesCount: sql`${chartDailyRefreshes.successesCount} + 1`,
-                        entriesCreatedCount: sql`${chartDailyRefreshes.entriesCreatedCount} + excluded.entries_created_count`,
-                        updatedAt: sql`excluded.updated_at`,
-                    },
-                }),
+            // Only when the statement above updated the history.
+            countDailyRefresh(db, historyId, {
+                successful: true,
+                afterChange: true,
+            }),
             db
                 .insert(fs)
                 .select(

@@ -3,9 +3,9 @@
  */
 import { and, eq, type SQL, sql } from 'drizzle-orm';
 import { Clock, Effect } from 'effect';
-
+import { countDailyRefresh } from '../charts/daily-refreshes';
 import { Database, insertRow, NULL, value } from '../db/database';
-import { chartDailyRefreshes, feedIdSequence } from '../db/schema';
+import { feedIdSequence } from '../db/schema';
 import { InvariantError, NotFound } from '../errors';
 import type { ProcessedRefreshEntry } from '../refresh/types';
 import {
@@ -174,37 +174,10 @@ export const makeSubscribeQueries = Effect.gen(function* () {
                     entriesUpdated: 0,
                 })
                 .where(eq(fr.id, historyId)),
-            db
-                .insert(chartDailyRefreshes)
-                .select(
-                    db
-                        .select(
-                            insertRow({
-                                feedId: fr.feedId,
-                                dayStart: sql<number>`${fr.refreshedAt} - (${fr.refreshedAt} % 86400000)`,
-                                attemptsCount: value(1),
-                                successesCount: value(1),
-                                failuresCount: value(0),
-                                entriesCreatedCount: fr.entriesCreated,
-                                createdAt: fr.refreshedAt,
-                                updatedAt: fr.refreshedAt,
-                            }),
-                        )
-                        .from(fr)
-                        .where(eq(fr.id, historyId)),
-                )
-                .onConflictDoUpdate({
-                    target: [
-                        chartDailyRefreshes.feedId,
-                        chartDailyRefreshes.dayStart,
-                    ],
-                    set: {
-                        attemptsCount: sql`${chartDailyRefreshes.attemptsCount} + 1`,
-                        successesCount: sql`${chartDailyRefreshes.successesCount} + 1`,
-                        entriesCreatedCount: sql`${chartDailyRefreshes.entriesCreatedCount} + excluded.entries_created_count`,
-                        updatedAt: sql`excluded.updated_at`,
-                    },
-                }),
+            countDailyRefresh(db, historyId, {
+                successful: true,
+                afterChange: false,
+            }),
             db
                 .select({ id: f.id })
                 .from(f)

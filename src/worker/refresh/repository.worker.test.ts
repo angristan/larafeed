@@ -291,6 +291,24 @@ describe('feed refresh repository', () => {
         await expect(refreshState(feedId)).resolves.toEqual(committed);
     });
 
+    it('counts a refresh replayed with the same history ID once', async () => {
+        const now = 2_100_000_445_000;
+        const feedId = 313_741;
+        await insertFeed(feedId, now);
+        const target = await targetOf(feedId);
+
+        await commitApplied(success(target, 313_745, now + 1, 'Once'));
+        const committed = await refreshState(feedId);
+        expect(committed.daily).toMatchObject([{ attempts_count: 1 }]);
+
+        // The history row already exists, so only the insert's guard keeps
+        // the daily counters from adding it again.
+        await expect(
+            repository.commitRefresh(success(target, 313_745, now + 2, 'Once')),
+        ).resolves.toBe('stale');
+        await expect(refreshState(feedId)).resolves.toEqual(committed);
+    });
+
     it('moves the feed off the slot even when the next refresh falls on it', async () => {
         const now = 2_100_000_450_000;
         const feedId = 313_751;
