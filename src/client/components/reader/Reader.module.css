@@ -283,9 +283,9 @@
     scroll-margin-block-start: 57px;
     color: var(--ds-ink);
     text-decoration: none;
-    transition:
-        color var(--ds-motion-fast) var(--ds-motion-easing),
-        background-color var(--ds-motion-fast) var(--ds-motion-easing);
+    /* The background changes at once: a fade makes the hover highlight trail
+       the pointer when it moves down the list. */
+    transition: color var(--ds-motion-fast) var(--ds-motion-easing);
 }
 
 .entryList[data-density='compact'] .entry {
