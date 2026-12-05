@@ -92,9 +92,11 @@ export const toShowEntry = (
     excerpt,
 });
 
+const SHOW_DEFAULTS = { filter: 'unread', limit: DEFAULT_PAGE_SIZE } as const;
+
 const ShowEntriesInput = toolInput(
     Schema.Struct({
-        filter: described(ReaderFilter, 'Default unread.'),
+        filter: described(ReaderFilter, `Default ${SHOW_DEFAULTS.filter}.`),
         ...scopeFields,
         ...rangeFields,
         entryIds: described(
@@ -104,7 +106,7 @@ const ShowEntriesInput = toolInput(
             ),
             'Show these entries instead, e.g. search results.',
         ),
-        limit: described(intBetween(1, 50), 'Default 20.'),
+        limit: described(intBetween(1, 50), `Default ${SHOW_DEFAULTS.limit}.`),
         cursor: Schema.optionalKey(Schema.String),
     }),
 );
@@ -144,10 +146,10 @@ export const registerShowEntries = ({
                     } else {
                         const page = yield* reader.listEntries(userId, {
                             scope: yield* entryScope(input),
-                            filter: input.filter ?? 'unread',
+                            filter: input.filter ?? SHOW_DEFAULTS.filter,
                             orderBy: 'published_at',
                             cursor: yield* parseCursor(input.cursor),
-                            pageSize: input.limit ?? DEFAULT_PAGE_SIZE,
+                            pageSize: input.limit ?? SHOW_DEFAULTS.limit,
                             range: yield* dateRange(input),
                         });
                         found = page.entries;

@@ -36,18 +36,33 @@ const BATCH_ENTRY_CHARS = 4_000;
 // Caps one get_entries result at about 200,000 characters of bodies.
 const MAX_TOTAL_CHARS = 200_000;
 
+const LIST_DEFAULTS = {
+    filter: 'unread',
+    orderBy: 'published_at',
+    limit: DEFAULT_PAGE_SIZE,
+    excerptChars: DEFAULT_EXCERPT_CHARS,
+} as const;
+const SEARCH_DEFAULTS = { filter: 'all', limit: 10 } as const;
+const GET_DEFAULTS = { format: 'text' } as const;
+
 const ListEntriesInput = toolInput(
     Schema.Struct({
-        filter: described(ReaderFilter, 'Default unread. favorites = starred.'),
+        filter: described(
+            ReaderFilter,
+            `Default ${LIST_DEFAULTS.filter}. favorites = starred.`,
+        ),
         ...scopeFields,
         orderBy: described(
             ReaderOrder,
-            'Default published_at; created_at is fetch time. since/until use it too.',
+            `Default ${LIST_DEFAULTS.orderBy}; created_at is fetch time. since/until use it too.`,
         ),
         ...rangeFields,
         cursor: described(Schema.String, 'nextCursor of the previous page.'),
-        limit: described(intBetween(1, 100), 'Default 20.'),
-        excerptChars: described(intBetween(0, 1_000), 'Default 200; 0 omits.'),
+        limit: described(intBetween(1, 100), `Default ${LIST_DEFAULTS.limit}.`),
+        excerptChars: described(
+            intBetween(0, 1_000),
+            `Default ${LIST_DEFAULTS.excerptChars}; 0 omits.`,
+        ),
     }),
 );
 
@@ -57,10 +72,13 @@ const SearchEntriesInput = toolInput(
             description:
                 'All words must match. Also "phrase", prefix*, a OR b, -excluded.',
         }),
-        filter: described(ReaderFilter, 'Default all.'),
+        filter: described(ReaderFilter, `Default ${SEARCH_DEFAULTS.filter}.`),
         ...scopeFields,
         ...rangeFields,
-        limit: described(intBetween(1, 50), 'Default 10.'),
+        limit: described(
+            intBetween(1, 50),
+            `Default ${SEARCH_DEFAULTS.limit}.`,
+        ),
         offset: described(
             intBetween(0, 500),
             'nextOffset of the previous page.',
@@ -74,14 +92,17 @@ const GetEntriesInput = toolInput(
             Schema.isMinLength(1),
             Schema.isMaxLength(MAX_READ_IDS),
         ),
-        format: described(Schema.Literals(['text', 'html']), 'Default text.'),
+        format: described(
+            Schema.Literals(['text', 'html']),
+            `Default ${GET_DEFAULTS.format}.`,
+        ),
         fullContent: described(
             Schema.Boolean,
             'Fetch the article from its website, for feeds with only a teaser.',
         ),
         maxChars: described(
             intBetween(500, 100_000),
-            'Per entry. Default 20000 for one entry, 4000 for several.',
+            `Per entry. Default ${SINGLE_ENTRY_CHARS} for one entry, ${BATCH_ENTRY_CHARS} for several.`,
         ),
     }),
 );
@@ -123,14 +144,14 @@ export const registerListEntries = ({
                 Effect.gen(function* () {
                     const page = yield* reader.listEntries(userId, {
                         scope: yield* entryScope(input),
-                        filter: input.filter ?? 'unread',
-                        orderBy: input.orderBy ?? 'published_at',
+                        filter: input.filter ?? LIST_DEFAULTS.filter,
+                        orderBy: input.orderBy ?? LIST_DEFAULTS.orderBy,
                         cursor: yield* parseCursor(input.cursor),
-                        pageSize: input.limit ?? DEFAULT_PAGE_SIZE,
+                        pageSize: input.limit ?? LIST_DEFAULTS.limit,
                         range: yield* dateRange(input),
                     });
                     const excerptChars =
-                        input.excerptChars ?? DEFAULT_EXCERPT_CHARS;
+                        input.excerptChars ?? LIST_DEFAULTS.excerptChars;
                     const excerpts = yield* excerptsFor(
                         services,
                         userId,
@@ -202,12 +223,12 @@ export const registerSearchEntries = ({
                                         : 'Invalid search query.',
                             }),
                     });
-                    const limit = input.limit ?? 10;
+                    const limit = input.limit ?? SEARCH_DEFAULTS.limit;
                     const offset = input.offset ?? 0;
                     const page = yield* reader.searchEntries(userId, {
                         match,
                         scope: yield* entryScope(input),
-                        filter: input.filter ?? 'all',
+                        filter: input.filter ?? SEARCH_DEFAULTS.filter,
                         range: yield* dateRange(input),
                         limit,
                         offset,
@@ -269,7 +290,7 @@ export const registerGetEntries = ({
                             ? SINGLE_ENTRY_CHARS
                             : BATCH_ENTRY_CHARS);
                     const options = {
-                        format: input.format ?? 'text',
+                        format: input.format ?? GET_DEFAULTS.format,
                         maxChars: Math.min(
                             requested,
                             Math.floor(MAX_TOTAL_CHARS / ids.length),
