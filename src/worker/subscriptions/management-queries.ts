@@ -15,7 +15,7 @@ import {
 import { feedRefreshes } from '../db/schema';
 import { NotFound } from '../errors';
 import { feedFaviconUrl } from '../favicons/assets';
-import { parseStoredFilterRules } from './filter';
+import { parseStoredFilterRules } from './filter-rules';
 import { c, categories, categoryJoin, f, fr, fs, ownedBy } from './sql';
 
 const history = alias(feedRefreshes, 'history');

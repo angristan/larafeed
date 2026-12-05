@@ -20,7 +20,7 @@ import { Clock, Effect } from 'effect';
 import { Database, inIds, insertRow, NULL, value } from '../db/database';
 import { InvariantError, NotFound } from '../errors';
 import { SubscriptionConflict } from './errors';
-import { serializeFilterRules } from './filter';
+import { serializeFilterRules } from './filter-rules';
 import { c, categoryExists, e, ec, ei, fs, n, ofs, one, ownedBy } from './sql';
 
 export const makeFilterQueries = Effect.gen(function* () {

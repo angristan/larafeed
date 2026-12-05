@@ -29,7 +29,7 @@ import {
 } from '../db/schema';
 import { InvariantError } from '../errors';
 import { MAX_PUBLISHER_REFRESH_INTERVAL_MS } from '../feeds/limits';
-import { parseStoredFilterRules } from '../subscriptions/filter';
+import { parseStoredFilterRules } from '../subscriptions/filter-rules';
 import {
     type CommitRefreshInput,
     DEFAULT_REFRESH_INTERVAL_MS,

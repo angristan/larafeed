@@ -16,8 +16,8 @@ import {
     ValidationError,
 } from '../errors';
 import { SubscriptionConflict } from './errors';
-import { sameRules, validateFilterRules } from './filter';
 import { makeFilterRebuild } from './filter-rebuild';
+import { sameRules, validateFilterRules } from './filter-rules';
 import { SubscriptionRepository } from './repository';
 import { makeSubscribe, type SubscriptionOptions } from './subscribe';
 

@@ -17,8 +17,8 @@ import { sanitizeArticleHtml } from '../../src/worker/feeds/sanitize';
 import {
     compileFilterRules,
     matchesSubscriptionFilter,
-    serializeFilterRules,
 } from '../../src/worker/subscriptions/filter';
+import { serializeFilterRules } from '../../src/worker/subscriptions/filter-rules';
 import {
     APP_TOKENS,
     type ArticleStyle,
