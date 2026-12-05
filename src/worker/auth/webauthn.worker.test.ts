@@ -6,7 +6,7 @@ import { makeWebAuthn } from './webauthn';
 
 const webAuthn = makeWebAuthn();
 
-const rpId = 'larafeed-test.stanislas.cloud';
+const rpId = 'larafeed-test.example.com';
 const origin = `https://${rpId}`;
 const userHandle = new Uint8Array(32).fill(7);
 const credentialId = new Uint8Array(16).fill(9);

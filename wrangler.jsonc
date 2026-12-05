@@ -115,7 +115,7 @@
             "secrets": { "required": ["AUTH_OPERATOR_SECRET"] },
             "vars": {
                 "AUTH_ENVIRONMENT": "production",
-                "AUTH_ORIGIN": "https://larafeed.stanislas.cloud",
+                "AUTH_ORIGIN": "",
                 "AUTH_RP_NAME": "Larafeed",
                 "AUTH_CHALLENGE_TTL_SECONDS": "300",
                 "AUTH_SESSION_TTL_SECONDS": "2592000",
@@ -130,12 +130,6 @@
                 "FAVICON_REFRESH_ENABLED": "true",
                 "IMAGES_ENABLED": "true"
             },
-            "routes": [
-                {
-                    "pattern": "larafeed.stanislas.cloud",
-                    "custom_domain": true
-                }
-            ],
             "images": { "binding": "IMAGES" },
             "ai": { "binding": "AI" },
             "kv_namespaces": [
@@ -211,7 +205,7 @@
             "secrets": { "required": ["AUTH_OPERATOR_SECRET"] },
             "vars": {
                 "AUTH_ENVIRONMENT": "test",
-                "AUTH_ORIGIN": "https://larafeedcf.stanislas.cloud",
+                "AUTH_ORIGIN": "https://larafeed.example.com",
                 "AUTH_RP_NAME": "Larafeed Test",
                 "AUTH_CHALLENGE_TTL_SECONDS": "300",
                 "AUTH_SESSION_TTL_SECONDS": "2592000",

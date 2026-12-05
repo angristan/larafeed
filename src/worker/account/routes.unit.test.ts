@@ -25,10 +25,10 @@ import {
     FRESH_AUTHENTICATION_WINDOW_MS,
 } from './service';
 
-const origin = 'https://larafeed-test.stanislas.cloud';
+const origin = 'https://larafeed-test.example.com';
 const config = {
     environment: 'test',
-    rpId: 'larafeed-test.stanislas.cloud',
+    rpId: 'larafeed-test.example.com',
     origin,
     rpName: 'Larafeed test',
     challengeTtlMs: 120_000,

@@ -24,8 +24,8 @@ import type { WebAuthn } from './webauthn';
 
 const config: AuthConfig = {
     environment: 'test',
-    rpId: 'larafeed-test.stanislas.cloud',
-    origin: 'https://larafeed-test.stanislas.cloud',
+    rpId: 'larafeed-test.example.com',
+    origin: 'https://larafeed-test.example.com',
     rpName: 'Larafeed Test',
     challengeTtlMs: 300_000,
     sessionTtlMs: 30 * 24 * 60 * 60 * 1_000,

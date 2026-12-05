@@ -26,10 +26,10 @@ import { Auth } from '../http/route';
 import { registerReaderRoutes } from './routes';
 import { Reader, type ReaderEntryQuery, type ReaderService } from './service';
 
-const origin = 'https://larafeed-test.stanislas.cloud';
+const origin = 'https://larafeed-test.example.com';
 const config: AuthConfig = {
     environment: 'test',
-    rpId: 'larafeed-test.stanislas.cloud',
+    rpId: 'larafeed-test.example.com',
     origin,
     rpName: 'Larafeed test',
     challengeTtlMs: 120_000,

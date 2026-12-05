@@ -117,7 +117,7 @@ describe('local development seed', () => {
                 )?.[1];
             expect(hash, subscription.feedName).toBeDefined();
             const response = await createApp().request(
-                `https://larafeedcf.stanislas.cloud${subscription.faviconUrl}`,
+                `https://larafeed.example.com${subscription.faviconUrl}`,
                 {},
                 env,
             );

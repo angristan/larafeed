@@ -14,10 +14,10 @@ import { type FaviconAsset, FaviconAssets } from './assets';
 import { FaviconRefreshLimiter, registerFaviconRoutes } from './routes';
 import { Favicons } from './service';
 
-const origin = 'https://larafeed-test.stanislas.cloud';
+const origin = 'https://larafeed-test.example.com';
 const config = {
     environment: 'test',
-    rpId: 'larafeed-test.stanislas.cloud',
+    rpId: 'larafeed-test.example.com',
     origin,
     rpName: 'Larafeed test',
     challengeTtlMs: 120_000,

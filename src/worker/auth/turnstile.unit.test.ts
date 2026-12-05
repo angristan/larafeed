@@ -10,7 +10,7 @@ import {
     TurnstileResponseError,
 } from './turnstile';
 
-const expectedHostname = 'larafeed.stanislas.cloud';
+const expectedHostname = 'feeds.example.com';
 const secretKey = 'private-turnstile-secret';
 const token = 'client-turnstile-token';
 

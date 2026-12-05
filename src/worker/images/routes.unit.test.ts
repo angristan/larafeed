@@ -22,8 +22,8 @@ import { type ImageService, makeImageService } from './service';
 
 const config: AuthConfig = {
     environment: 'test',
-    rpId: 'larafeed-test.stanislas.cloud',
-    origin: 'https://larafeed-test.stanislas.cloud',
+    rpId: 'larafeed-test.example.com',
+    origin: 'https://larafeed-test.example.com',
     rpName: 'Larafeed test',
     challengeTtlMs: 120_000,
     sessionTtlMs: 3_600_000,

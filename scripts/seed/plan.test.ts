@@ -396,7 +396,7 @@ describe('local development seed', () => {
             'https://localhost:5173',
             'http://example.com',
             'http://localhost.example.com',
-            'http://larafeedcf.stanislas.cloud',
+            'http://larafeed.example.com',
             'http://10.0.0.1:5173',
             'http://0.0.0.0:5173',
             'http://user:secret@localhost:5173',

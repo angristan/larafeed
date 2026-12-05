@@ -18,7 +18,7 @@ After the first deployment, open the D1 database settings and enable Read Replic
 
 ## Manual deployment
 
-Requirements: Node.js 24, Bun 1.3.14, and an authenticated Wrangler session. The portable environment is the default, unnamed environment in `wrangler.jsonc`. The `production` named environment belongs to this repository's maintainer. A fork must not use it without replacing every route and resource binding.
+Requirements: Node.js 24, Bun 1.3.14, and an authenticated Wrangler session. The portable environment is the default, unnamed environment in `wrangler.jsonc`. The `production` named environment belongs to this repository's maintainer. A fork must not use it without replacing every resource binding. Its custom domain is not in the repository: `bun run build:production` reads it from `LARAFEED_PRODUCTION_DOMAIN`, such as `feeds.example.com`, and sets the route and `AUTH_ORIGIN` from it. The build fails when the variable is missing. For Workers Builds, set it as a build variable.
 
 ### Provision a fresh portable environment
 

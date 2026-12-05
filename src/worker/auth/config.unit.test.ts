@@ -7,7 +7,7 @@ import {
     parseAuthConfig,
 } from './config';
 
-const PRODUCTION_RP_ID = 'larafeed.stanislas.cloud';
+const PRODUCTION_RP_ID = 'feeds.example.com';
 const PRODUCTION_ORIGIN = `https://${PRODUCTION_RP_ID}`;
 
 const productionBindings = (
@@ -302,7 +302,7 @@ describe('local development login configuration', () => {
     });
 
     it.each([
-        'https://larafeed.stanislas.cloud',
+        'https://feeds.example.com',
         'https://localhost.example.com',
         'https://127.0.0.1.nip.io',
         'https://dev.localhost',

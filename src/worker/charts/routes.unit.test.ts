@@ -15,10 +15,10 @@ import { parseChartQuery, registerChartRoutes } from './routes';
 import { Charts } from './service';
 
 const now = Date.parse('2026-07-18T12:00:00.000Z');
-const origin = 'https://larafeed-test.stanislas.cloud';
+const origin = 'https://larafeed-test.example.com';
 const config = {
     environment: 'test',
-    rpId: 'larafeed-test.stanislas.cloud',
+    rpId: 'larafeed-test.example.com',
     origin,
     rpName: 'Larafeed test',
     challengeTtlMs: 120_000,

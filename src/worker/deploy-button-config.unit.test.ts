@@ -66,8 +66,11 @@ describe('Deploy-to-Cloudflare configuration', () => {
             name: 'larafeed',
             workers_dev: false,
             preview_urls: false,
-            routes: [{ pattern: 'larafeed.stanislas.cloud' }],
         });
+        // The build adds the route and AUTH_ORIGIN from
+        // LARAFEED_PRODUCTION_DOMAIN; see scripts/production-domain.ts.
+        expect(wrangler.env?.production?.routes).toBeUndefined();
+        expect(wrangler.env?.production?.vars?.AUTH_ORIGIN).toBe('');
         expect(wrangler.env?.test).toBeUndefined();
         expect(wrangler.env?.production?.placement).toEqual({ mode: 'smart' });
         expect(wrangler.env?.production?.vars).toMatchObject({

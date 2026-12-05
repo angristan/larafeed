@@ -163,7 +163,7 @@ describe('favicon D1 assets', () => {
         ).resolves.toBe(0);
 
         const response = await createApp().request(
-            `https://larafeedcf.stanislas.cloud/api/public/favicons/v1/${asset.hash}.png`,
+            `https://larafeed.example.com/api/public/favicons/v1/${asset.hash}.png`,
             {},
             env,
         );
@@ -194,14 +194,14 @@ describe('favicon D1 assets', () => {
             }),
         );
         const mismatched = await createApp().request(
-            `https://larafeedcf.stanislas.cloud/api/public/favicons/v1/${wrongHash}.png`,
+            `https://larafeed.example.com/api/public/favicons/v1/${wrongHash}.png`,
             {},
             env,
         );
         expect(mismatched.status).toBe(503);
 
         const response = await createApp().request(
-            `https://larafeedcf.stanislas.cloud/api/public/favicons/v1/${hash}.png`,
+            `https://larafeed.example.com/api/public/favicons/v1/${hash}.png`,
             {},
             env,
         );
@@ -243,7 +243,7 @@ describe('favicon D1 assets', () => {
         });
 
         const response = await app.request(
-            `https://larafeedcf.stanislas.cloud/api/public/favicons/v1/${hash}.png`,
+            `https://larafeed.example.com/api/public/favicons/v1/${hash}.png`,
             {},
             { ...env, DB },
         );

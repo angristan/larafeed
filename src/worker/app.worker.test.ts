@@ -22,7 +22,7 @@ describe('Worker integration', () => {
 
     it('serves isolated public authentication configuration', async () => {
         const response = await SELF.fetch(
-            'https://larafeed-test.stanislas.cloud/api/auth/config',
+            'https://larafeed-test.example.com/api/auth/config',
         );
 
         expect(response.status).toBe(200);
@@ -55,7 +55,7 @@ describe('Worker integration', () => {
 
     it('protects registered reader API routes', async () => {
         const response = await SELF.fetch(
-            'https://larafeed-test.stanislas.cloud/api/categories',
+            'https://larafeed-test.example.com/api/categories',
         );
 
         expect(response.status).toBe(401);
@@ -70,13 +70,13 @@ describe('Worker integration', () => {
 
     it('registers protected summary and fixed image routes', async () => {
         const summary = await SELF.fetch(
-            'https://larafeed-test.stanislas.cloud/api/entries/1/summary',
+            'https://larafeed-test.example.com/api/entries/1/summary',
         );
         expect(summary.status).toBe(401);
         expect(summary.headers.get('cache-control')).toBe('no-store');
 
         const arbitraryImage = await SELF.fetch(
-            'https://larafeed-test.stanislas.cloud/api/images/feeds/1/arbitrary',
+            'https://larafeed-test.example.com/api/images/feeds/1/arbitrary',
         );
         expect(arbitraryImage.status).toBe(404);
         expect(arbitraryImage.headers.get('cache-control')).toBe(
@@ -86,7 +86,7 @@ describe('Worker integration', () => {
 
     it('serves protocol-specific compatibility failures', async () => {
         const login = await SELF.fetch(
-            'https://larafeed-test.stanislas.cloud/api/reader/accounts/ClientLogin',
+            'https://larafeed-test.example.com/api/reader/accounts/ClientLogin',
             {
                 method: 'POST',
                 headers: {
@@ -103,7 +103,7 @@ describe('Worker integration', () => {
         expect(login.headers.get('cache-control')).toBe('no-store');
 
         const fever = await SELF.fetch(
-            'https://larafeed-test.stanislas.cloud/api/fever/?feeds',
+            'https://larafeed-test.example.com/api/fever/?feeds',
         );
         expect(fever.status).toBe(200);
         await expect(fever.json()).resolves.toEqual({
@@ -116,7 +116,7 @@ describe('Worker integration', () => {
     it('protects OPML progress and export routes', async () => {
         for (const path of ['/api/opml/imports', '/api/opml/export']) {
             const response = await SELF.fetch(
-                `https://larafeed-test.stanislas.cloud${path}`,
+                `https://larafeed-test.example.com${path}`,
             );
             expect(response.status).toBe(401);
             expect(response.headers.get('cache-control')).toBe('no-store');
@@ -125,11 +125,11 @@ describe('Worker integration', () => {
 
     it('protects manual feed refresh commands', async () => {
         const response = await SELF.fetch(
-            'https://larafeed-test.stanislas.cloud/api/feeds/1/refresh',
+            'https://larafeed-test.example.com/api/feeds/1/refresh',
             {
                 method: 'POST',
                 headers: {
-                    Origin: 'https://larafeed-test.stanislas.cloud',
+                    Origin: 'https://larafeed-test.example.com',
                     'Content-Type': 'application/json',
                 },
                 body: '{}',

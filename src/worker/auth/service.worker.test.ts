@@ -17,7 +17,7 @@ import type { TurnstileValidator } from './turnstile';
 import type { WebAuthn } from './webauthn';
 
 const now = 2_100_100_000_000;
-const rpId = 'larafeed-test.stanislas.cloud';
+const rpId = 'larafeed-test.example.com';
 const origin = `https://${rpId}`;
 
 const config: AuthConfig = {

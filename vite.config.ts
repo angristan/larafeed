@@ -4,9 +4,20 @@ import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 import { mcpAppView } from './scripts/mcp-app-view-plugin';
+import { productionDomainConfig } from './scripts/production-domain';
 
 export default defineConfig({
-    plugins: [react(), cloudflare(), mcpAppView()],
+    plugins: [
+        react(),
+        cloudflare({
+            config: () =>
+                productionDomainConfig(
+                    process.env.CLOUDFLARE_ENV,
+                    process.env.LARAFEED_PRODUCTION_DOMAIN,
+                ),
+        }),
+        mcpAppView(),
+    ],
     environments: {
         // The Worker environment, named after `name` in wrangler.jsonc. Vite
         // does not minify server environments by default; a smaller bundle

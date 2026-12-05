@@ -9,10 +9,10 @@ import { OpmlRepository } from './repository';
 import { registerOpmlRoutes } from './routes';
 import { Opml, opmlImportEnabled } from './service';
 
-const origin = 'https://larafeed-test.stanislas.cloud';
+const origin = 'https://larafeed-test.example.com';
 const config: AuthConfig = {
     environment: 'test',
-    rpId: 'larafeed-test.stanislas.cloud',
+    rpId: 'larafeed-test.example.com',
     origin,
     rpName: 'Larafeed Test',
     challengeTtlMs: 300_000,
