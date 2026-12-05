@@ -5,8 +5,13 @@ import { Context, Effect, Layer } from 'effect';
 
 import { StorageError } from '../errors';
 
-const make = (d1: D1Database) => {
-    const db = drizzle(d1, { casing: 'snake_case' });
+/** The D1 database, or a session on it that may read from replicas. */
+type D1Client = D1Database | D1DatabaseSession;
+
+const make = (d1: D1Client) => {
+    // Drizzle types its client as D1Database but only calls prepare and
+    // batch, which a session has too.
+    const db = drizzle(d1 as D1Database, { casing: 'snake_case' });
     const attempt = <A>(evaluate: () => PromiseLike<A>) =>
         Effect.tryPromise({
             try: evaluate,
@@ -200,6 +205,6 @@ export class Database extends Context.Service<
     Database,
     ReturnType<typeof make>
 >()('larafeed/Database') {
-    static readonly layer = (d1: D1Database) =>
+    static readonly layer = (d1: D1Client) =>
         Layer.sync(Database, () => make(d1));
 }

@@ -10,7 +10,6 @@ import {
     apiErrorResponse,
     apiRoutes,
     requestLayer,
-    servicesPerEnv,
 } from '../http/route';
 import {
     FAVICON_ASSET_CACHE_CONTROL,
@@ -44,18 +43,14 @@ const faviconServices = (env: Env) =>
     );
 
 /**
- * A D1 client whose every statement starts an unconstrained session, so it
- * may read from a replica. An asset never changes once stored.
+ * Built per request on a new unconstrained session, so the read may come
+ * from a replica. An asset never changes once stored.
  */
-const replicaReads = (d1: D1Database) =>
-    ({
-        prepare: (query: string) =>
-            d1.withSession('first-unconstrained').prepare(query),
-    }) as D1Database;
-
 const assetServices = (env: Env) =>
     FaviconAssets.layer.pipe(
-        Layer.provide(Database.layer(replicaReads(env.DB))),
+        Layer.provide(
+            Database.layer(env.DB.withSession('first-unconstrained')),
+        ),
     );
 
 export interface FaviconRouteDependencies {
@@ -101,7 +96,7 @@ export const registerFaviconRoutes = (
         dependencies.enabled ??
         ((env: Env) =>
             faviconRefreshEnabled(env) && faviconDarknessEnabled(env));
-    const provideAssets = servicesPerEnv(dependencies.assets ?? assetServices);
+    const assets = dependencies.assets ?? assetServices;
 
     app.get('/api/public/favicons/v1/:filename', async (context) => {
         const filename = context.req.param('filename') ?? '';
@@ -133,7 +128,7 @@ export const registerFaviconRoutes = (
         try {
             const asset = await Effect.runPromise(
                 FaviconAssets.use((assets) => assets.find(hash)).pipe(
-                    provideAssets(context.env),
+                    Effect.provide(assets(context.env)),
                 ),
             );
             if (asset === null) return noStore(404);
