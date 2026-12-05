@@ -3,7 +3,15 @@ import {
     type OAuthResourceContext,
     OAuthResourceServer,
 } from '@cloudflare/workers-oauth-provider';
-import type { McpScope } from '@shared/schemas/mcp';
+
+import {
+    AUTHORIZE_PATH,
+    MCP_PATH,
+    MCP_READ_SCOPE,
+    MCP_SCOPES,
+    REGISTER_PATH,
+    TOKEN_PATH,
+} from './protocol';
 
 /*
  * Larafeed is both the OAuth authorization server and the only protected
@@ -24,18 +32,6 @@ import type { McpScope } from '@shared/schemas/mcp';
  * D1, and checks both on every request. Revocation writes D1 first, so it
  * takes effect at once even if a racing refresh rewrites the KV grant.
  */
-
-export const MCP_PATH = '/mcp';
-export const AUTHORIZE_PATH = '/authorize';
-export const TOKEN_PATH = '/oauth/token';
-export const REGISTER_PATH = '/oauth/register';
-
-export const MCP_READ_SCOPE = 'mcp:read' satisfies McpScope;
-export const MCP_WRITE_SCOPE = 'mcp:write' satisfies McpScope;
-export const MCP_SCOPES: readonly McpScope[] = [
-    MCP_READ_SCOPE,
-    MCP_WRITE_SCOPE,
-];
 
 const DAY_SECONDS = 24 * 60 * 60;
 // A grant stays alive while its client keeps refreshing and expires after 30

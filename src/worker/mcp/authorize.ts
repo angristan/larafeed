@@ -10,7 +10,7 @@ import { Effect } from 'effect';
 import type { AuthenticatedSession } from '../auth/service';
 import { readBoundedTextBody } from '../http/request-body';
 import type { McpGrantMetadata } from './grants';
-import { MCP_READ_SCOPE, MCP_WRITE_SCOPE } from './oauth';
+import { MCP_READ_SCOPE, MCP_WRITE_SCOPE } from './protocol';
 
 /*
  * The OAuth authorization endpoint. The library validates the request and

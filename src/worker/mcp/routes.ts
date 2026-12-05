@@ -1,4 +1,3 @@
-import { createMcpHandler } from '@modelcontextprotocol/server';
 import { McpSettingsResponse, UpdateMcpSettingsRequest } from '@shared/http';
 import { Cause, Effect, Layer } from 'effect';
 import type { Context, Hono } from 'hono';
@@ -9,28 +8,22 @@ import type { Database } from '../db/database';
 import { NotFound, ValidationError } from '../errors';
 import { Auth, apiRoutes, requestLayer, servicesPerEnv } from '../http/route';
 import { safeErrorClass } from '../observability';
-import {
-    type AuthorizeDependencies,
-    handleAuthorizeGet,
-    handleAuthorizePost,
-} from './authorize';
+import type { AuthorizeDependencies } from './authorize';
 import {
     deleteAllGrants,
     deleteGrant,
     findConnectedClient,
     listConnectedClients,
 } from './grants';
+import type { McpOAuth } from './oauth';
 import {
     AUTHORIZE_PATH,
     MCP_PATH,
-    type McpOAuth,
-    type McpResourceContext,
-    makeMcpOAuth,
     REGISTER_PATH,
     TOKEN_PATH,
-} from './oauth';
+} from './protocol';
 import { McpRepository } from './repository';
-import { type McpToolServices, McpTools, makeMcpServer } from './server';
+import { McpTools } from './services';
 
 type McpContext = Context<{ Bindings: Env }>;
 type McpServices = Auth | McpRepository;
@@ -62,42 +55,6 @@ const NO_STORE_HEADERS = {
     'content-type': 'application/json; charset=UTF-8',
 } as const;
 const GRANT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/u;
-
-/** Serves one authenticated MCP request with a fresh, stateless server. */
-const serveMcp = (
-    tools: McpToolServices,
-    request: Request,
-    ctx: McpResourceContext,
-): Promise<Response> => {
-    const handler = createMcpHandler(
-        () => makeMcpServer(tools, ctx.props.userId),
-        {
-            // Tools return one result and never stream progress.
-            responseMode: 'json',
-            onerror: (error) => {
-                console.warn({
-                    event: 'mcp.protocol.error',
-                    errorClass: safeErrorClass(error),
-                });
-            },
-        },
-    );
-    return handler.fetch(request, {
-        authInfo: {
-            token: ctx.auth.token,
-            clientId: ctx.auth.clientId ?? '',
-            scopes: ctx.auth.scope,
-            ...(ctx.auth.expiresAt === undefined
-                ? {}
-                : { expiresAt: ctx.auth.expiresAt }),
-            resource: new URL(ctx.auth.audience),
-            resourceMetadataUrl: new URL(
-                `/.well-known/oauth-protected-resource${MCP_PATH}`,
-                ctx.auth.audience,
-            ).href,
-        },
-    });
-};
 
 const fallbackExecutionContext = {
     waitUntil: () => {},
@@ -156,38 +113,41 @@ export const registerMcpRoutes = (
         );
 
     // The OAuth servers are pure configuration, so build them once per
-    // origin instead of on every request.
-    const oauthByOrigin = new Map<string, McpOAuth>();
-    const oauthFor = (origin: string): McpOAuth => {
-        let oauth = oauthByOrigin.get(origin);
-        if (oauth === undefined) {
-            oauth = makeMcpOAuth({
-                origin,
-                hasAccess: (env, props) =>
-                    run(
-                        env,
-                        McpRepository.use((mcp) =>
-                            mcp.isConnectionActive(
-                                props.userId,
-                                props.connectionId,
-                            ),
+    // origin instead of on every request. The OAuth library loads with the
+    // first one, not at Worker startup.
+    const oauthByOrigin = new Map<string, Promise<McpOAuth>>();
+    const makeOAuth = async (origin: string): Promise<McpOAuth> => {
+        const { makeMcpOAuth } = await import('./oauth');
+        return makeMcpOAuth({
+            origin,
+            hasAccess: (env, props) =>
+                run(
+                    env,
+                    McpRepository.use((mcp) =>
+                        mcp.isConnectionActive(
+                            props.userId,
+                            props.connectionId,
                         ),
                     ),
-                handleMcp: async (request, env, ctx) => {
-                    const tools = await orNull(
-                        McpTools.pipe(provideTools(env)),
-                    );
-                    return tools === null
-                        ? serviceUnavailable()
-                        : serveMcp(tools, request, ctx);
-                },
-            });
+                ),
+            handleMcp: async (request, env, ctx) => {
+                const tools = await orNull(McpTools.pipe(provideTools(env)));
+                if (tools === null) return serviceUnavailable();
+                const { serveMcp } = await import('./serve');
+                return serveMcp(tools, request, ctx);
+            },
+        });
+    };
+    const oauthFor = (origin: string): Promise<McpOAuth> => {
+        let oauth = oauthByOrigin.get(origin);
+        if (oauth === undefined) {
+            oauth = makeOAuth(origin);
             oauthByOrigin.set(origin, oauth);
         }
         return oauth;
     };
-    const currentOAuth = Effect.map(Auth, (auth) =>
-        oauthFor(auth.config.origin),
+    const currentOAuth = Effect.flatMap(Auth, (auth) =>
+        Effect.promise(() => oauthFor(auth.config.origin)),
     );
     const oauthOrNull = (env: Env) => orNull(currentOAuth.pipe(provide(env)));
 
@@ -280,6 +240,7 @@ export const registerMcpRoutes = (
     app.get(AUTHORIZE_PATH, async (context) => {
         const oauth = await oauthOrNull(context.env);
         if (oauth === null) return serviceUnavailable();
+        const { handleAuthorizeGet } = await import('./authorize');
         return handleAuthorizeGet(
             context.req.raw,
             authorizeDependencies(context, oauth),
@@ -288,6 +249,7 @@ export const registerMcpRoutes = (
     app.post(AUTHORIZE_PATH, async (context) => {
         const oauth = await oauthOrNull(context.env);
         if (oauth === null) return serviceUnavailable();
+        const { handleAuthorizePost } = await import('./authorize');
         return handleAuthorizePost(
             context.req.raw,
             authorizeDependencies(context, oauth),

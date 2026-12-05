@@ -25,7 +25,6 @@ import {
     FullContentTooLarge,
     FullContentUnavailable,
 } from './errors';
-import { extractArticle } from './extract';
 import { type ArticlePageFetcher, makeArticlePageFetcher } from './fetch';
 import {
     type FullContentStore,
@@ -107,22 +106,26 @@ const fs = feedSubscriptions;
 const ei = entryInteractions;
 const utf8 = new TextEncoder();
 
+// Readability and linkedom load on the first extraction, not at Worker startup.
+const extractArticle = (html: string) =>
+    Effect.promise(() => import('./extract')).pipe(
+        Effect.map((module) => module.extractArticle(html)),
+    );
+
 /** The article's main content, sanitized, or why there is none. */
-const articleHtml = (page: {
-    readonly html: string;
-    readonly finalUrl: URL;
-}) => {
-    const extracted = extractArticle(page.html);
-    if (extracted === null) return Effect.fail(new FullContentExtractError());
-    const html = sanitizeArticleHtml(extracted.html, page.finalUrl);
-    if (html.trim().length === 0) {
-        return Effect.fail(new FullContentExtractError());
-    }
-    if (utf8.encode(html).byteLength > MAX_CONTENT_BYTES) {
-        return Effect.fail(new FullContentTooLarge());
-    }
-    return Effect.succeed(html);
-};
+const articleHtml = (page: { readonly html: string; readonly finalUrl: URL }) =>
+    Effect.gen(function* () {
+        const extracted = yield* extractArticle(page.html);
+        if (extracted === null) return yield* new FullContentExtractError();
+        const html = sanitizeArticleHtml(extracted.html, page.finalUrl);
+        if (html.trim().length === 0) {
+            return yield* new FullContentExtractError();
+        }
+        if (utf8.encode(html).byteLength > MAX_CONTENT_BYTES) {
+            return yield* new FullContentTooLarge();
+        }
+        return html;
+    });
 
 const make = (options: FullContentOptions) =>
     Effect.gen(function* () {

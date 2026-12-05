@@ -3,12 +3,6 @@ import type {
     AuthenticatorTransportFuture,
     RegistrationResponseJSON,
 } from '@simplewebauthn/server';
-import {
-    generateAuthenticationOptions,
-    generateRegistrationOptions,
-    verifyAuthenticationResponse,
-    verifyRegistrationResponse,
-} from '@simplewebauthn/server';
 import { Effect } from 'effect';
 
 import { timingSafeEqual } from './crypto';
@@ -154,6 +148,10 @@ const transport = (value: string): value is AuthenticatorTransportFuture =>
     value === 'smart-card' ||
     value === 'usb';
 
+// Only passkey ceremonies need the library and its X.509 and ASN.1 code, so
+// it loads on first use instead of at Worker startup.
+const simpleWebAuthn = () => import('@simplewebauthn/server');
+
 export const makeWebAuthn = (
     webCrypto: Crypto = globalThis.crypto,
 ): WebAuthn => ({
@@ -169,7 +167,9 @@ export const makeWebAuthn = (
     authenticationOptions: ({ rpId }) =>
         Effect.tryPromise({
             try: async () => ({
-                ...(await generateAuthenticationOptions({
+                ...(await (
+                    await simpleWebAuthn()
+                ).generateAuthenticationOptions({
                     rpID: rpId,
                     userVerification: 'required',
                 })),
@@ -180,7 +180,9 @@ export const makeWebAuthn = (
     registrationOptions: ({ rpId, rpName, user, excludeCredentials }) =>
         Effect.tryPromise({
             try: async () => ({
-                ...(await generateRegistrationOptions({
+                ...(await (
+                    await simpleWebAuthn()
+                ).generateRegistrationOptions({
                     rpID: rpId,
                     rpName,
                     userID: copyBytes(user.handle),
@@ -220,7 +222,9 @@ export const makeWebAuthn = (
                     throw new Error('Unexpected user handle');
                 }
 
-                const verification = await verifyAuthenticationResponse({
+                const verification = await (
+                    await simpleWebAuthn()
+                ).verifyAuthenticationResponse({
                     response: response as unknown as AuthenticationResponseJSON,
                     expectedChallenge: challengeMatches(
                         expectedChallengeHash,
@@ -259,7 +263,9 @@ export const makeWebAuthn = (
     }) =>
         Effect.tryPromise({
             try: async () => {
-                const verification = await verifyRegistrationResponse({
+                const verification = await (
+                    await simpleWebAuthn()
+                ).verifyRegistrationResponse({
                     response: response as unknown as RegistrationResponseJSON,
                     expectedChallenge: challengeMatches(
                         expectedChallengeHash,

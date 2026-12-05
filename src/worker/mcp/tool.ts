@@ -7,7 +7,7 @@ import { Cause, Effect, Exit, Schema } from 'effect';
 
 import { errorTag } from '../errors';
 import { safeErrorClass, spanNames, traceAsync } from '../observability';
-import { MCP_READ_SCOPE, MCP_WRITE_SCOPE } from './oauth';
+import { MCP_READ_SCOPE, MCP_WRITE_SCOPE } from './protocol';
 import type { McpToolServices } from './services';
 
 /** What a tool registration closes over: one server per request and user. */

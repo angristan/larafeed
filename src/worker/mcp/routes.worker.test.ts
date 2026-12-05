@@ -18,7 +18,7 @@ import { d1 } from '../test/d1';
 import { buildService } from '../test/services';
 import { McpRepository } from './repository';
 import { mcpServices, mcpToolServices, registerMcpRoutes } from './routes';
-import { McpTools } from './server';
+import { McpTools } from './services';
 
 /*
  * Drives the real OAuth library, KV, D1, and MCP SDK the way an MCP client
