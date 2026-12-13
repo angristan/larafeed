@@ -17,7 +17,7 @@ The maintainer mode (`prod`) uses the matching `:production` scripts. Each deplo
 build -> deployment dry run -> remote D1 migration -> deploy the same build output
 ```
 
-The Vite build selects the environment and writes the flattened deployment configuration. Both cf deploy commands use `--prebuilt` to consume the same `.cloudflare/output/v1` artifact. Nothing rebuilds between the dry run and deployment.
+The Vite build selects the environment and writes the flattened deployment configuration. Both cf deploy commands use `--prebuilt` to consume the same `.cloudflare/output/v1` artifact. The final command pins the Worker by name. Do not change resource IDs between build and deployment; rebuild if they change. Nothing rebuilds between the dry run and deployment.
 
 Cloudflare Workers Builds watches `main` and deploys production automatically. Keep its two fields in step with this repository:
 
@@ -142,13 +142,13 @@ An in-place Time Travel restore is destructive. Disable background work with the
 Inspect a recovery point without changing data:
 
 ```bash
-node node_modules/cf/bin/cf d1 time-travel get-bookmark "$LARAFEED_D1_ID" --timestamp RFC3339_TIMESTAMP
+bun run cf d1 time-travel get-bookmark "$LARAFEED_D1_ID" --timestamp RFC3339_TIMESTAMP
 ```
 
 After explicit approval, restore the reviewed bookmark:
 
 ```bash
-node node_modules/cf/bin/cf d1 time-travel restore "$LARAFEED_D1_ID" --bookmark BOOKMARK
+bun run cf d1 time-travel restore "$LARAFEED_D1_ID" --bookmark BOOKMARK
 ```
 
 For production, use `"$LARAFEED_PRODUCTION_D1_ID"` instead. Verify the target UUID before running either command. Confirm Cloudflare's current Time Travel retention before relying on a recovery point.

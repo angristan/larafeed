@@ -8,13 +8,13 @@ Use Node.js 24.22+ (24.x), Bun 1.3.14 and a Cloudflare account with a workers.de
 
 ```bash
 bun install --frozen-lockfile
-node node_modules/cf/bin/cf login
-node node_modules/cf/bin/cf d1 create --name larafeed-template
-node node_modules/cf/bin/cf kv namespaces create --title larafeed-template-full-content
-node node_modules/cf/bin/cf kv namespaces create --title larafeed-template-oauth
+bun run cf login
+bun run cf d1 create --name larafeed-template
+bun run cf kv namespaces create --title larafeed-template-full-content
+bun run cf kv namespaces create --title larafeed-template-oauth
 ```
 
-Export the IDs returned above and the exact public hostname, without scheme or trailing slash. Save these settings outside Git and export them again for upgrades. Existing installations must reuse their original database, namespaces, Worker name and passkey hostname. If you have renamed the Worker or Workflows, match those names in `cloudflare.config.ts` before building.
+Export the IDs returned above and the exact public hostname, without scheme or trailing slash. Save these settings outside Git and export them again for upgrades. Existing installations must reuse their original database, namespaces, Worker name and passkey hostname. If you have renamed the Worker or Workflows, match those names in `cloudflare.config.ts` and the portable `--worker` argument in `package.json` before building.
 
 ```bash
 export LARAFEED_DOMAIN=larafeed-template.your-subdomain.workers.dev
@@ -31,11 +31,11 @@ For the first deployment only, create an ignored secret file without overwriting
 (umask 077; set -C; printf 'AUTH_OPERATOR_SECRET=%s\n' "$(openssl rand -hex 32)" > .dev.vars.deploy)
 ```
 
-Store the value in a password manager for administrator enrollment and recovery. Do not copy development credentials into this file. The portable deploy passes it to cf with `--secrets-file` if present; remove the file after successful upload and backup. Existing installations should retain their current Worker secret.
+Store the value in a password manager for administrator enrollment and recovery. Do not copy development credentials into this file. Pass the file explicitly on first deploy only, then remove it after successful upload and backup. Existing installations should retain their current Worker secret.
 
 ```bash
 bun run deploy:check
-bun run deploy
+bun run deploy --secrets-file .dev.vars.deploy
 ```
 
 The deploy builds the portable Worker, dry-runs it, applies remote migrations from `./migrations` and deploys the same artifact. Do not use bare `cf deploy`: it skips the migration step. After initial deployment enable Read Replication in the D1 database settings. To upgrade, pull the new revision, run `bun install --frozen-lockfile`, re-export your settings and run `bun run deploy`.

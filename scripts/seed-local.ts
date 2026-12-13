@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { localResources } from './cloudflare-resources';
+import { localResources } from '../cloudflare.config';
 import {
     backdateRealFeedsSql,
     isFailed,

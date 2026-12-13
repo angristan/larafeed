@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { workerConfig } from '../cloudflare.config';
-import { resources } from './cloudflare-resources';
 
 const env = {
     LARAFEED_PRODUCTION_DOMAIN: 'feeds.example.com',
@@ -17,9 +16,7 @@ describe('Cloudflare Worker modes', () => {
         expect(worker.env.AUTH_DEV_LOGIN_ENABLED?.value).toBe('false');
         expect(worker.env.DB.id).not.toBe(env.LARAFEED_PRODUCTION_D1_ID);
         expect(worker.env.AI).toBeUndefined();
-        expect(() => resources('production', env, true)).toThrow(
-            /LARAFEED_DOMAIN/u,
-        );
+        expect(() => workerConfig('portable', env)).toThrow(/LARAFEED_DOMAIN/u);
     });
     it('uses only portable resources for a self-hosted build', () => {
         const portable = Object.fromEntries(
@@ -28,7 +25,7 @@ describe('Cloudflare Worker modes', () => {
                 v,
             ]),
         );
-        const worker = workerConfig('production', portable);
+        const worker = workerConfig('portable', portable);
         expect(worker.env.DB.id).toBe(portable.LARAFEED_D1_ID);
         expect(worker.env.AUTH_ORIGIN.value).toBe('https://feeds.example.com');
         expect(worker.env.OAUTH_KV.id).toBe(portable.LARAFEED_OAUTH_KV_ID);
