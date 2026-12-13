@@ -20,8 +20,6 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -37,10 +35,10 @@ import {
     scheduledUrl,
 } from './seed/fetch';
 import { buildSeedPlan, MINUTE } from './seed/plan';
-import { seedSqlFile } from './seed/sql';
+import { seedBatches, seedStatements } from './seed/sql';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const WRANGLER = join(ROOT, 'node_modules', '.bin', 'wrangler');
+const CF = join(ROOT, 'node_modules', '.bin', 'cf');
 
 export interface SeedOptions {
     readonly user: string | undefined;
@@ -87,82 +85,67 @@ export const parseSeedOptions = (
     };
 };
 
-const wrangler = (args: readonly string[], options: SeedOptions): string => {
-    const env: Record<string, string | undefined> = {
-        ...process.env,
-        CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: 'false',
-    };
-    delete env.CLOUDFLARE_ENV;
-    // cf d1 query --local does not support SQL file imports. Give Wrangler
-    // only the local bindings, never the active deployment configuration.
-    const directory = mkdtempSync(join(tmpdir(), 'larafeed-local-'));
-    const config = join(directory, 'wrangler.json');
-    writeFileSync(
-        config,
-        JSON.stringify({
-            name: 'larafeed-template',
-            compatibility_date: '2026-07-18',
-            d1_databases: [
-                {
-                    binding: 'DB',
-                    database_name: 'larafeed-template',
-                    database_id: localResources.database,
-                },
-            ],
-            kv_namespaces: [{ binding: 'OAUTH_KV', id: localResources.oauth }],
-        }),
+const localCf = (args: readonly string[], options: SeedOptions): string => {
+    const result = spawnSync(
+        CF,
+        [
+            ...args,
+            '--local',
+            '--persist-to',
+            options.persistTo ?? join(ROOT, '.cloudflare', 'state'),
+        ],
+        { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     );
-    try {
-        const result = spawnSync(
-            WRANGLER,
-            [
-                ...args,
-                '--local',
-                '--config',
-                config,
-                '--persist-to',
-                options.persistTo ?? join(ROOT, '.cloudflare', 'state'),
-            ],
-            {
-                cwd: ROOT,
-                env: env as NodeJS.ProcessEnv,
-                encoding: 'utf8',
-                maxBuffer: 64 * 1024 * 1024,
-            },
+    if (result.error !== undefined) throw result.error;
+    if (result.status !== 0) {
+        throw new Error(
+            `cf ${args.slice(0, 2).join(' ')} failed:\n${result.stderr}${result.stdout}`,
         );
-        if (result.error !== undefined) throw result.error;
-        if (result.status !== 0) {
-            throw new Error(
-                `wrangler ${args.slice(0, 3).join(' ')} failed:\n${result.stderr}${result.stdout}`,
-            );
-        }
-        return result.stdout;
-    } finally {
-        rmSync(directory, { recursive: true, force: true });
     }
+    return result.stdout;
 };
 
-interface QueryResult {
-    readonly results: readonly Record<string, unknown>[];
+interface RawResult {
+    readonly success: boolean;
+    readonly results: { columns: string[]; rows: unknown[][] };
 }
 
-const query = (sql: string, options: SeedOptions): QueryResult[] => {
+const query = (statements: readonly string[], options: SeedOptions) => {
     let output: string;
     try {
-        output = wrangler(
-            ['d1', 'execute', 'DB', '--json', '--command', sql],
+        output = localCf(
+            [
+                'd1',
+                'raw',
+                localResources.database,
+                '--batch',
+                JSON.stringify(statements.map((sql) => ({ sql }))),
+            ],
             options,
         );
     } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('no such table')) {
+        if (error instanceof Error && error.message.includes('no such table')) {
             throw new Error(
                 'The local D1 database has no schema. Run `bun run d1:migrate:local` first.',
             );
         }
         throw error;
     }
-    return JSON.parse(output) as QueryResult[];
+    const batch = JSON.parse(output) as RawResult[];
+    if (
+        batch.length !== statements.length ||
+        batch.some((item) => !item.success)
+    ) {
+        throw new Error('Local D1 batch failed or returned incomplete results');
+    }
+    return batch.map(({ results: { columns, rows } }) =>
+        rows.map(
+            (row) =>
+                Object.fromEntries(
+                    columns.map((name, i) => [name, row[i]]),
+                ) as Record<string, unknown>,
+        ),
+    );
 };
 
 interface Target {
@@ -178,12 +161,14 @@ and register a passkey with the printed link (see docs/deployment.md).`;
 
 const findTarget = (options: SeedOptions): Target => {
     const [users, feedSequence, entrySequence] = query(
-        `SELECT id, username FROM users ORDER BY id;
-         SELECT next_id FROM feed_id_sequence;
-         SELECT next_id FROM entry_id_sequence;`,
+        [
+            'SELECT id, username FROM users ORDER BY id',
+            'SELECT next_id FROM feed_id_sequence',
+            'SELECT next_id FROM entry_id_sequence',
+        ],
         options,
     );
-    const rows = (users?.results ?? []).map((row) => ({
+    const rows = users.map((row) => ({
         id: Number(row.id),
         username: String(row.username),
     }));
@@ -206,8 +191,8 @@ const findTarget = (options: SeedOptions): Target => {
     } else {
         user = rows[0];
     }
-    const next = (result: QueryResult | undefined, name: string): number => {
-        const value = Number(result?.results[0]?.next_id);
+    const next = (result: Record<string, unknown>[], name: string): number => {
+        const value = Number(result[0]?.next_id);
         if (!Number.isSafeInteger(value) || value < 1) {
             throw new Error(`Could not read ${name}.next_id`);
         }
@@ -232,9 +217,7 @@ const readRealFeeds = (
     feedUrls: readonly string[],
     options: SeedOptions,
 ): RealFeedStatus[] =>
-    parseRealFeedStatus(
-        query(realFeedStatusSql(feedUrls), options)[0]?.results ?? [],
-    );
+    parseRealFeedStatus(query([realFeedStatusSql(feedUrls)], options)[0] ?? []);
 
 const runCron = async (origin: string): Promise<void> => {
     let response: Response;
@@ -281,7 +264,7 @@ const fetchRealFeeds = async (
 
     // Spread the first fetch over the days the posts came out, so the
     // charts do not show one tall bar for today.
-    query(backdateRealFeedsSql(feedUrls, Date.now()), options);
+    query([backdateRealFeedsSql(feedUrls, Date.now())], options);
 
     const withEntries = statuses.filter((status) => status.entries > 0);
     const total = withEntries.reduce((sum, status) => sum + status.entries, 0);
@@ -313,31 +296,25 @@ const main = async (): Promise<void> => {
     const anchor = Math.floor(Date.now() / MINUTE) * MINUTE;
     const plan = buildSeedPlan({ anchor, ...target });
 
-    const directory = mkdtempSync(join(tmpdir(), 'larafeed-seed-'));
-    const file = join(directory, 'seed.sql');
-    writeFileSync(file, seedSqlFile(plan));
     console.log(
         `Seeding local D1 for ${target.user.username} (user ${target.user.id})...`,
     );
-    try {
-        wrangler(['d1', 'execute', 'DB', '--file', file], options);
-    } catch (error) {
-        console.error(`The SQL file is kept at ${file}`);
-        throw error;
+    for (const batch of seedBatches(seedStatements(plan))) {
+        query(batch, options);
     }
-    rmSync(directory, { recursive: true, force: true });
 
     // The MCP settings page lists OAuth grants from OAUTH_KV, filtered by
     // their active mcp_connections row.
-    wrangler(
+    localCf(
         [
             'kv',
-            'key',
+            'keys',
             'put',
             plan.mcpGrant.key,
+            '--namespace-id',
+            localResources.oauth,
+            '--body',
             plan.mcpGrant.value,
-            '--binding',
-            'OAUTH_KV',
         ],
         options,
     );

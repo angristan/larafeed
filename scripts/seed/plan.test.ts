@@ -19,7 +19,7 @@ import {
     type SeedInput,
     type SeedPlan,
 } from './plan';
-import { seedSqlFile, seedStatements } from './sql';
+import { seedBatches, seedStatements } from './sql';
 
 const INPUT: SeedInput = {
     anchor: Date.UTC(2026, 6, 15, 9, 41),
@@ -84,7 +84,7 @@ describe('local development seed', () => {
     it('is deterministic for the same input', () => {
         const again = buildSeedPlan(INPUT);
         expect(again).toEqual(plan);
-        expect(seedSqlFile(again)).toBe(seedSqlFile(plan));
+        expect(seedStatements(again)).toEqual(seedStatements(plan));
     });
 
     it('shifts the same content when the anchor moves by a week', () => {
@@ -313,6 +313,21 @@ describe('local development seed', () => {
         expect(plan.entrySearch.some((row) => /sqlite/iu.test(row.body))).toBe(
             true,
         );
+    });
+
+    it('keeps the full seed in ordered, argument-sized cf batches', () => {
+        const statements = seedStatements(plan);
+        const batches = seedBatches(statements);
+        expect(batches.length).toBeGreaterThan(1);
+        expect(batches.flat()).toEqual(statements);
+        for (const batch of batches) {
+            expect(
+                Buffer.byteLength(
+                    JSON.stringify(batch.map((sql) => ({ sql }))),
+                ),
+            ).toBeLessThan(131072);
+        }
+        expect(() => seedBatches(['界'.repeat(50000)])).toThrow(/too large/u);
     });
 
     it('fits D1 statement limits and never writes protected tables', () => {
