@@ -2,58 +2,45 @@
 
 Larafeed runs as one Cloudflare Worker with Static Assets, D1, two Workers KV namespaces, three Workflows, Cron, three rate-limit bindings, and an optional Images binding. Image routes use their own `IMAGE_RATE_LIMITER`, which only counts images that miss the transform cache.
 
-## Deploy button
+## CLI deployment
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/angristan/larafeed)
-
-During setup:
-
-1. Set `AUTH_ORIGIN` to the exact public HTTPS origin, without a trailing slash.
-2. Generate `AUTH_OPERATOR_SECRET` with `openssl rand -hex 32` and save it securely.
-3. Deploy.
-
-The deployment builds the application, applies every D1 migration, and deploys the Worker with Smart Placement. The WebAuthn RP ID is derived from `AUTH_ORIGIN`; it never comes from the request `Host` header.
-
-After the first deployment, open the D1 database settings and enable Read Replication. Larafeed uses D1 Sessions so authenticated requests start with current primary state and later reads can use sequentially consistent replicas.
-
-## Manual deployment
-
-Requirements: Node.js 24, Bun 1.3.14, and an authenticated Wrangler session. The portable environment is the default, unnamed environment in `wrangler.jsonc`. The `production` named environment belongs to this repository's maintainer. A fork must not use it without replacing every resource binding. Its custom domain is not in the repository: `bun run build:production` reads it from `LARAFEED_PRODUCTION_DOMAIN`, such as `feeds.example.com`, and sets the route and `AUTH_ORIGIN` from it. The build fails when the variable is missing. For Workers Builds, set it as a build variable.
-
-### Provision a fresh portable environment
-
-Install dependencies, then create the D1 database and both KV namespaces. These commands create remote resources. Workflows are created by the first deployment:
+Use Node.js 24.22+ (24.x), Bun 1.3.14 and a Cloudflare account with a workers.dev subdomain. The portable Worker is named `larafeed-template`. Make sure that name and the associated Workflow names are available in your account. The separate `prod` mode is for the maintainer only.
 
 ```bash
 bun install --frozen-lockfile
-bunx --no-install wrangler d1 create larafeed-template
-bunx --no-install wrangler kv namespace create larafeed-template-full-content
-bunx --no-install wrangler kv namespace create larafeed-template-oauth
+bun run cf login
+bun run cf d1 create --name larafeed-template
+bun run cf kv namespaces create --title larafeed-template-full-content
+bun run cf kv namespaces create --title larafeed-template-oauth
 ```
 
-Before deployment, edit the default environment in `wrangler.jsonc`:
-
-1. Replace D1 `database_id` value `00000000-0000-0000-0000-000000000010` with the ID returned by `wrangler d1 create`.
-2. Replace the `FULL_CONTENT_KV` `id` value `00000000000000000000000000000010` with the ID returned by `wrangler kv namespace create`.
-3. Replace the `OAUTH_KV` `id` value `00000000000000000000000000000020` with the ID returned for `larafeed-template-oauth`. It stores MCP OAuth clients, grants, and token hashes.
-4. Set `AUTH_ORIGIN` to the exact public HTTPS origin, without a path or trailing slash.
-5. Change the Worker `name` if `larafeed-template` is already in use in the account.
-6. If you change the D1 name, update `database_name` as well as the ID.
-
-Set the required operator secret through Wrangler's hidden prompt. Generate and store a private value in a password manager first. Do not put the value on the command line.
+Export the IDs returned above and the exact public hostname, without scheme or trailing slash. Save these settings outside Git and export them again for upgrades. Existing installations must reuse their original database, namespaces, Worker name and passkey hostname. If you have renamed the Worker or Workflows, match those names in `cloudflare.config.ts` and the portable `--worker` argument in `package.json` before building.
 
 ```bash
-bunx --no-install wrangler secret put AUTH_OPERATOR_SECRET --config wrangler.jsonc
+export LARAFEED_DOMAIN=larafeed-template.your-subdomain.workers.dev
+export LARAFEED_D1_ID=YOUR_DATABASE_UUID
+export LARAFEED_FULL_CONTENT_KV_ID=YOUR_FULL_CONTENT_NAMESPACE_ID
+export LARAFEED_OAUTH_KV_ID=YOUR_OAUTH_NAMESPACE_ID
 ```
 
-Then run the repository release validation and deploy:
+Use a lowercase hostname. The Worker derives its WebAuthn RP ID from this configured origin, never from the request Host header. A custom hostname must already be routed to the portable Worker.
+
+For the first deployment only, create an ignored secret file without overwriting an existing one:
 
 ```bash
-bun run validate:release
-bun run deploy
+(umask 077; set -C; printf 'AUTH_OPERATOR_SECRET=%s\n' "$(openssl rand -hex 32)" > .dev.vars.deploy)
 ```
 
-`bun run deploy` builds the portable environment, dry-runs that generated artifact, applies remote D1 migrations, and deploys the same artifact without rebuilding it. Existing manual environments can start at the secret or validation step after confirming that all configured resources already exist.
+Store the value in a password manager for administrator enrollment and recovery. Do not copy development credentials into this file. Pass the file explicitly on first deploy only, then remove it after successful upload and backup. Existing installations should retain their current Worker secret.
+
+```bash
+bun run deploy:check
+bun run deploy --secrets-file .dev.vars.deploy
+```
+
+The deploy builds the portable Worker, dry-runs it, applies remote migrations from `./migrations` and deploys the same artifact. Do not use bare `cf deploy`: it skips the migration step. After initial deployment enable Read Replication in the D1 database settings. To upgrade, pull the new revision, run `bun install --frozen-lockfile`, re-export your settings and run `bun run deploy`.
+
+Local dev and seed commands now use `.cloudflare/state`, not `.wrangler/state`. Run `bun run d1:migrate:local` and create a fresh local user before seeding. This does not touch remote data.
 
 ## Create the first administrator
 
@@ -83,7 +70,7 @@ Administrators can invite and recover other users from `/admin/users`. Non-inter
 
 ### Local development login
 
-For local development only, `AUTH_DEV_LOGIN_ENABLED="true"` adds **Sign in without passkey** to the login page. It calls `POST /api/auth/dev-login` with a username and creates a normal session. If the database has no users, signing in as `dev` creates the first admin, `Developer`. Each sign-in records an `authentication.dev_login_succeeded` security event. `.dev.vars.local.example` sets the flag. Never set it in `wrangler.jsonc`: the Worker rejects its auth configuration when the flag is `"true"` and `AUTH_ENVIRONMENT` is not `development` or the `AUTH_ORIGIN` host is not `localhost`, `127.0.0.1`, or `[::1]`. When the flag is absent or `"false"`, the endpoint returns 404 like an unknown route.
+For local development only, `AUTH_DEV_LOGIN_ENABLED="true"` adds **Sign in without passkey** to the login page. It calls `POST /api/auth/dev-login` with a username and creates a normal session. If the database has no users, signing in as `dev` creates the first admin, `Developer`. Each sign-in records an `authentication.dev_login_succeeded` security event. `.dev.vars.local.example` sets the flag. Never set it in `cloudflare.config.ts`: the Worker rejects its auth configuration when the flag is `"true"` and `AUTH_ENVIRONMENT` is not `development` or the `AUTH_ORIGIN` host is not `localhost`, `127.0.0.1`, or `[::1]`. When the flag is absent or `"false"`, the endpoint returns 404 like an unknown route.
 
 ## Import subscriptions
 

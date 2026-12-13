@@ -9,6 +9,10 @@ node_modules/
 dist/
 tmp/
 .wrangler/
+.cloudflare/*
+!.cloudflare/types/
+.cloudflare/types/*
+!.cloudflare/types/index.d.ts
 .dev.vars
 .dev.vars.*
 !.dev.vars.example

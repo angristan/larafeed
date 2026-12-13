@@ -11,7 +11,7 @@
 
 import { sqlValue } from './sql';
 
-/** The cron expression of the refresh trigger in wrangler.jsonc. */
+/** The cron expression of the refresh trigger in cloudflare.config.ts. */
 export const REFRESH_CRON = '*/10 * * * *';
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);

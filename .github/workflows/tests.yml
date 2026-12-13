@@ -29,6 +29,7 @@ jobs:
       - name: Repository release gate
         run: bun run validate:release
         env:
-          # The production build requires a hostname. CI only checks that the
-          # build works, so a placeholder keeps the real domain out of the repo.
-          LARAFEED_PRODUCTION_DOMAIN: feeds.example.com
+          LARAFEED_PRODUCTION_DOMAIN: "feeds.example.com"
+          LARAFEED_PRODUCTION_D1_ID: "00000000-0000-4000-8000-000000000001"
+          LARAFEED_PRODUCTION_FULL_CONTENT_KV_ID: "00000000000000000000000000000001"
+          LARAFEED_PRODUCTION_OAUTH_KV_ID: "00000000000000000000000000000002"
