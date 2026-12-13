@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-
+import { localResources } from './cloudflare-resources';
 import {
     backdateRealFeedsSql,
     isFailed,
@@ -93,34 +93,53 @@ const wrangler = (args: readonly string[], options: SeedOptions): string => {
         CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: 'false',
     };
     delete env.CLOUDFLARE_ENV;
-    const result = spawnSync(
-        WRANGLER,
-        [
-            ...args,
-            '--local',
-            '--config',
-            'wrangler.jsonc',
-            '--env=',
-            '--env-file',
-            '.dev.vars.local.example',
-            ...(options.persistTo === undefined
-                ? []
-                : ['--persist-to', options.persistTo]),
-        ],
-        {
-            cwd: ROOT,
-            env: env as NodeJS.ProcessEnv,
-            encoding: 'utf8',
-            maxBuffer: 64 * 1024 * 1024,
-        },
+    // cf d1 query --local does not support SQL file imports. Give Wrangler
+    // only the local bindings, never the active deployment configuration.
+    const directory = mkdtempSync(join(tmpdir(), 'larafeed-local-'));
+    const config = join(directory, 'wrangler.json');
+    writeFileSync(
+        config,
+        JSON.stringify({
+            name: 'larafeed-template',
+            compatibility_date: '2026-07-18',
+            d1_databases: [
+                {
+                    binding: 'DB',
+                    database_name: 'larafeed-template',
+                    database_id: localResources.database,
+                },
+            ],
+            kv_namespaces: [{ binding: 'OAUTH_KV', id: localResources.oauth }],
+        }),
     );
-    if (result.error !== undefined) throw result.error;
-    if (result.status !== 0) {
-        throw new Error(
-            `wrangler ${args.slice(0, 3).join(' ')} failed:\n${result.stderr}${result.stdout}`,
+    try {
+        const result = spawnSync(
+            WRANGLER,
+            [
+                ...args,
+                '--local',
+                '--config',
+                config,
+                '--persist-to',
+                options.persistTo ?? join(ROOT, '.cloudflare', 'state'),
+            ],
+            {
+                cwd: ROOT,
+                env: env as NodeJS.ProcessEnv,
+                encoding: 'utf8',
+                maxBuffer: 64 * 1024 * 1024,
+            },
         );
+        if (result.error !== undefined) throw result.error;
+        if (result.status !== 0) {
+            throw new Error(
+                `wrangler ${args.slice(0, 3).join(' ')} failed:\n${result.stderr}${result.stdout}`,
+            );
+        }
+        return result.stdout;
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
     }
-    return result.stdout;
 };
 
 interface QueryResult {

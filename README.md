@@ -66,17 +66,15 @@ flowchart LR
   - I relied heavily on the implementations in [FreshRSS](https://github.com/FreshRSS/FreshRSS/tree/edge/p/api) and [Miniflux](https://github.com/miniflux/v2/tree/main/internal).
   - Using [Reeder Classic](https://reederapp.com/classic/) with Miniflux as a backend, I inspected the API calls with [mitmproxy](https://mitmproxy.org/) to reverse-engineer the protocols.
 
-## Deploy to Cloudflare
+## Self-host on Cloudflare
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/angristan/larafeed)
+Follow the [CLI deployment guide](docs/deployment.md) to create a D1 database and two KV namespaces, deploy the Worker and enroll your first administrator. Upgrades use the same `bun run deploy` command, which applies pending migrations before uploading the checked build.
 
-The installer provisions the Worker, D1 database, KV namespaces, and Workflows, then applies all D1 migrations. It asks for the public HTTPS origin and a private operator secret used to create the first administrator enrollment link.
-
-See the [deployment guide](docs/deployment.md) for administrator enrollment and optional integrations. Operational and reader-client details are in the [operations](docs/operations.md), [compatibility API](docs/compatibility-apis.md), and [MCP](docs/mcp.md) guides.
+See the [operations](docs/operations.md), [compatibility API](docs/compatibility-apis.md), and [MCP](docs/mcp.md) guides.
 
 ## Development
 
-Requirements: Node.js 24 and Bun 1.3.14.
+Requirements: Node.js 24.22+ (24.x) and Bun 1.3.14.
 
 ```bash
 bun install --frozen-lockfile

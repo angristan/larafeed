@@ -1,11 +1,8 @@
 import { fileURLToPath, URL } from 'node:url';
-import {
-    cloudflareTest,
-    readD1Migrations,
-} from '@cloudflare/vitest-pool-workers';
+import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 
-import { mcpAppView } from './scripts/mcp-app-view-plugin';
+import { mcpAppView } from './scripts/mcp-app-view-plugin.ts';
 
 const migrationsPath = fileURLToPath(new URL('./migrations', import.meta.url));
 
@@ -25,10 +22,7 @@ export default defineConfig({
                             : 'ci',
                 },
             },
-            wrangler: {
-                configPath: './wrangler.jsonc',
-                environment: 'vitest',
-            },
+            config: './cloudflare.config.ts',
         })),
     ],
     resolve: {

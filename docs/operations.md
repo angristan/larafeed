@@ -11,13 +11,13 @@ bun run deploy:check      # portable deployment dry run
 bun run deploy            # checked migration and deployment of the portable environment
 ```
 
-The named maintainer environment uses the matching `:production` scripts. Each deployment script runs this fixed sequence:
+The maintainer mode (`prod`) uses the matching `:production` scripts. Each deployment script runs this fixed sequence:
 
 ```text
 build -> deployment dry run -> remote D1 migration -> deploy the same build output
 ```
 
-The Vite build selects the environment and writes the flattened deployment configuration. The dry run and final config-less Wrangler command use that generated artifact. Nothing rebuilds between the dry run and deployment.
+The Vite build selects the environment and writes the flattened deployment configuration. Both cf deploy commands use `--prebuilt` to consume the same `.cloudflare/output/v1` artifact. Nothing rebuilds between the dry run and deployment.
 
 Cloudflare Workers Builds watches `main` and deploys production automatically. Keep its two fields in step with this repository:
 
@@ -28,7 +28,14 @@ Cloudflare Workers Builds watches `main` and deploys production automatically. K
 
 Workers Builds installs dependencies before running the build command, using the package manager named in `packageManager` (`bun@1.3.14`) and the matching `bun.lock`. Leave `BUN_VERSION` and `NODE_VERSION` unset: they override the pinned toolchain.
 
-Workers Builds reads none of `build.command`, `build.cwd`, or `watch_dir` from `wrangler.jsonc`. The dashboard fields are the whole build configuration there, so a command that works locally proves nothing about the build.
+Before merging, set these **build variables** on the production trigger, using the existing resources, not new ones:
+
+- `LARAFEED_PRODUCTION_DOMAIN` — public hostname without scheme or path
+- `LARAFEED_PRODUCTION_D1_ID` — UUID of the existing larafeed database
+- `LARAFEED_PRODUCTION_FULL_CONTENT_KV_ID` — existing FULL_CONTENT_KV namespace ID
+- `LARAFEED_PRODUCTION_OAUTH_KV_ID` — existing OAUTH_KV namespace ID
+
+Keep AUTH_OPERATOR_SECRET on the Worker, not in the build environment. The build script selects `--mode prod`; Vite's normal `production` mode is intentionally portable. Use Node 24.22 or later in the 24.x line. The validation workflow uses synthetic resource IDs only.
 
 Validation belongs to CI, not to the deploy. `.github/workflows/tests.yml` runs `bun run validate:release` for every pull request, browser tests included. Running it again inside the build added a Chromium download to each production deploy and held the deploy on any browser test failure. The deploy command here runs only the remote migration and the deployment of the artifact the build step produced, in that order, with nothing rebuilding in between.
 
@@ -126,15 +133,7 @@ For an authentication incident, revoke affected sessions and app tokens. Use ope
 
 ## Worker rollback
 
-Build the correct environment, inspect recent deployments, then select a known-good version:
-
-```bash
-bun run build
-bunx --no-install wrangler deployments list
-bunx --no-install wrangler rollback VERSION_ID --message "rollback"
-```
-
-Use `build:production` for the named production environment. A Worker rollback does not reverse D1 migrations, data changes, started Workflow instances, Images transformations, or AI calls.
+In Workers & Pages, open the target Worker (`larafeed` for production, `larafeed-template` for portable), then Deployments. Inspect recent deployments and roll back to a known-good version. A Worker rollback does not reverse D1 migrations, data changes, started Workflow instances, Images transformations, or AI calls.
 
 ## D1 recovery
 
@@ -143,20 +142,16 @@ An in-place Time Travel restore is destructive. Disable background work with the
 Inspect a recovery point without changing data:
 
 ```bash
-bunx --no-install wrangler d1 time-travel info DB \
-  --timestamp RFC3339_TIMESTAMP \
-  --config wrangler.jsonc
+node node_modules/cf/bin/cf d1 time-travel get-bookmark "$LARAFEED_D1_ID" --timestamp RFC3339_TIMESTAMP
 ```
 
 After explicit approval, restore the reviewed bookmark:
 
 ```bash
-bunx --no-install wrangler d1 time-travel restore DB \
-  --bookmark BOOKMARK \
-  --config wrangler.jsonc
+node node_modules/cf/bin/cf d1 time-travel restore "$LARAFEED_D1_ID" --bookmark BOOKMARK
 ```
 
-Add `--env production` only for the named production environment. Confirm Cloudflare's current Time Travel retention before relying on a recovery point.
+For production, use `"$LARAFEED_PRODUCTION_D1_ID"` instead. Verify the target UUID before running either command. Confirm Cloudflare's current Time Travel retention before relying on a recovery point.
 
 After restore:
 

@@ -12,25 +12,27 @@
         "forceConsistentCasingInFileNames": true,
         "skipLibCheck": true,
         "noEmit": true,
+        "allowImportingTsExtensions": true,
         "paths": {
             "@/*": ["./src/client/*"],
             "@shared/*": ["./src/shared/*"]
         },
         "types": [
-            "./worker-configuration.d.ts",
-            "@cloudflare/vitest-pool-workers/types"
+            "./.cloudflare/types/index.d.ts",
+            "@cloudflare/vitest-plugin/types"
         ]
     },
     "include": [
         "src/**/*.ts",
         "src/**/*.tsx",
         "validation/**/*.ts",
-        "worker-configuration.d.ts",
+        ".cloudflare/types/index.d.ts",
         "vite.config.ts",
         "vitest.config.ts",
         "vitest.worker.config.ts",
         "scripts/mcp-app-view-plugin.ts",
-        "scripts/production-domain.ts",
+        "cloudflare.config.ts",
+        "scripts/cloudflare-cli.ts",
         "scripts/seed-local.ts",
         "scripts/seed/**/*.ts"
     ]

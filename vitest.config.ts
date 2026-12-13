@@ -1,7 +1,7 @@
 import { fileURLToPath, URL } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
-import { mcpAppView } from './scripts/mcp-app-view-plugin';
+import { mcpAppView } from './scripts/mcp-app-view-plugin.ts';
 
 export default defineConfig({
     plugins: [mcpAppView()],

@@ -38,4 +38,4 @@ validate:
 	bun run validate
 
 clean:
-	rm -rf dist .wrangler scripts/cloudflare-validation/output/report.json scripts/cloudflare-validation/output/report.md
+	rm -rf dist .wrangler .cloudflare/state .cloudflare/output scripts/cloudflare-validation/output/report.json scripts/cloudflare-validation/output/report.md
