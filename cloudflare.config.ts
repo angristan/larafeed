@@ -108,6 +108,9 @@ export function workerConfig(mode: string | undefined, env: NodeJS.ProcessEnv) {
         triggers: test
             ? []
             : [
+                  ...(prod
+                      ? [triggers.fetch({ pattern: `${ids.domain}/*` })]
+                      : []),
                   triggers.scheduled({
                       schedule: prod ? '*/5 * * * *' : '*/10 * * * *',
                   }),
