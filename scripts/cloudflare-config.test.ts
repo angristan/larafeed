@@ -44,15 +44,18 @@ describe('Cloudflare Worker modes', () => {
         );
         expect(test.triggers).toEqual([]);
     });
-    it('retains the production origin, schedules and rate limits', () => {
+    it('configures the production route, origin, schedule and rate limits', () => {
         const worker = workerConfig('prod', env);
         expect(worker).toMatchObject({
             name: 'larafeed',
             workersDev: false,
             previewUrls: false,
-            domains: ['feeds.example.com'],
+            domains: [],
             placement: { mode: 'smart' },
-            triggers: [{ schedule: '*/5 * * * *' }],
+            triggers: [
+                { type: 'fetch', pattern: 'feeds.example.com/*' },
+                { type: 'scheduled', schedule: '*/5 * * * *' },
+            ],
             observability: { issues: { enabled: true } },
         });
         expect(worker.env).toMatchObject({

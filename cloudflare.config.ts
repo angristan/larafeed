@@ -80,7 +80,7 @@ export function workerConfig(mode: string | undefined, env: NodeJS.ProcessEnv) {
         entrypoint: './src/worker/index.ts',
         workersDev: !prod,
         previewUrls: !prod,
-        domains: prod ? [ids.domain] : [],
+        domains: [],
         placement: { mode: 'smart' as const },
         observability: {
             enabled: true,
