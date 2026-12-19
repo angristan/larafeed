@@ -22,19 +22,24 @@ export function useEntryActions(
     const markEntryStarred = mutations.star.mutate;
     const markEntryArchived = mutations.archive.mutate;
 
-    const openedReadAttempt = useRef<number | null>(null);
+    const openedEntry = useRef<number | null>(null);
     useEffect(() => {
-        if (
-            entryId === null ||
-            entry === undefined ||
-            entry.id !== entryId ||
-            entry.read ||
-            openedReadAttempt.current === entry.id
-        ) {
+        if (openedEntry.current === entryId) {
+            return;
+        }
+        // Closing or switching ends the visit, even while the next entry loads.
+        if (entry?.id !== entryId) {
+            openedEntry.current = null;
             return;
         }
 
-        openedReadAttempt.current = entry.id;
+        // Record the visit even if there's nothing to mark. A manual unread
+        // should stick until the next visit.
+        openedEntry.current = entryId;
+        if (entry.read) {
+            return;
+        }
+
         markEntryRead(true, {
             onError: (mutationError) =>
                 notifyActionError(
@@ -43,10 +48,6 @@ export function useEntryActions(
                 ),
         });
     }, [entry, markEntryRead, entryId]);
-    // Reopening the same entry after closing it marks it read again.
-    const forgetOpenedEntry = useCallback(() => {
-        openedReadAttempt.current = null;
-    }, []);
 
     // Read and favorite changes show in the toolbar and list, so only
     // failures get a toast. Archive has no visible marker, so it is
@@ -97,7 +98,6 @@ export function useEntryActions(
         setRead,
         setStarred,
         setArchived,
-        forgetOpenedEntry,
         readPending: mutations.read.isPending,
         starPending: mutations.star.isPending,
         archivePending: mutations.archive.isPending,
