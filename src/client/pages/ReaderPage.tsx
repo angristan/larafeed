@@ -206,12 +206,10 @@ export function ReaderPage() {
         void refetchCounts();
     }, [refetchCategories, refetchCounts, refetchSubscriptions]);
 
-    const { forgetOpenedEntry } = entryActions;
     const backToList = useCallback(() => {
         setReturnFocusEntryId(state.entryId);
-        forgetOpenedEntry();
         void navigate(readerHref(state, { entryId: null }));
-    }, [forgetOpenedEntry, navigate, state]);
+    }, [navigate, state]);
     const setSummarize = useCallback(
         (summarize: boolean) => void navigate(readerHref(state, { summarize })),
         [navigate, state],

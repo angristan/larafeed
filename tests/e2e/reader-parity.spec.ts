@@ -24,7 +24,8 @@ interface ApiState {
     entryListRequests: number;
     entryDetailRequests: number[];
     summaryPosts: number;
-    readPuts: number;
+    entries: (typeof entry)[];
+    readPuts: [number, boolean][];
     unsubscribeDeletes: number;
     subscriptionCreateBodies: unknown[];
 }
@@ -65,7 +66,7 @@ async function mockReaderApi(
 ): Promise<ApiState> {
     const listEntries =
         entryCount === 1
-            ? [entry]
+            ? [{ ...entry }]
             : Array.from({ length: entryCount }, (_, index) => ({
                   ...entry,
                   id: 41 + index,
@@ -77,7 +78,8 @@ async function mockReaderApi(
         entryListRequests: 0,
         entryDetailRequests: [],
         summaryPosts: 0,
-        readPuts: 0,
+        entries: listEntries,
+        readPuts: [],
         unsubscribeDeletes: 0,
         subscriptionCreateBodies: [],
     };
@@ -335,10 +337,10 @@ async function mockReaderApi(
             state.entryDetailRequests.push(41);
             await route.fulfill(
                 json({
-                    ...entry,
+                    ...listEntries[0],
                     contentHtml:
                         '<p>Article text with a <a href="https://publisher.example.test/linked">linked page</a>.</p><img src="/api/images/entries/41/1"><figure><pre><code>const answer = 42;</code></pre></figure>',
-                    readChangedAt: null,
+                    readChangedAt: listEntries[0].read ? now : null,
                     starredAt: null,
                     archivedAt: null,
                 }),
@@ -360,7 +362,7 @@ async function mockReaderApi(
                     json({
                         ...listEntry,
                         contentHtml: `<p>Article text for entry ${entryId}.</p>`,
-                        readChangedAt: null,
+                        readChangedAt: listEntry.read ? now : null,
                         starredAt: null,
                         archivedAt: null,
                     }),
@@ -368,13 +370,22 @@ async function mockReaderApi(
                 return;
             }
         }
-        if (pathname === '/api/entries/41/read') {
-            state.readPuts += 1;
+        const readMatch = /^\/api\/entries\/(\d+)\/read$/u.exec(pathname);
+        if (readMatch !== null && request.method() === 'PUT') {
+            const entryId = Number(readMatch[1]);
+            const item = listEntries.find((item) => item.id === entryId);
+            if (!item) {
+                throw new Error(`Unknown entry ${entryId}`);
+            }
+            const { read } = request.postDataJSON();
+            expect(typeof read).toBe('boolean');
+            item.read = read;
+            state.readPuts.push([entryId, read]);
             await route.fulfill(
                 json({
-                    entryId: 41,
-                    feedId: 21,
-                    read: true,
+                    entryId,
+                    feedId: item.feedId,
+                    read,
                     readChangedAt: now,
                     starred: false,
                     starredAt: null,
@@ -438,7 +449,7 @@ test('keeps the unread page stable and generates a summary from entry actions', 
     await entryLink.click();
     await expect(page.locator('h1')).toHaveText('First unread entry');
     await expect(page.locator('h1')).not.toBeFocused();
-    await expect.poll(() => state.readPuts).toBe(1);
+    await expect.poll(() => state.readPuts).toEqual([[41, true]]);
     await expect(entryRow).toHaveAttribute('data-read', 'true');
     await expect(entryRow.locator('.tabler-icon-check')).toBeVisible();
 
@@ -897,6 +908,48 @@ test('keeps virtual rows stacked while scrolling during the enter animation', as
             stacked[i - 1].top + stacked[i - 1].height - 2,
         );
     }
+});
+
+async function setupReadVisits(page: Page) {
+    const state = await mockReaderApi(page, 'Example feed', 0, 2);
+    state.entries[1].read = true;
+    await page.goto('/feeds?filter=all&order_by=published_at');
+
+    const open = async (id: number) => {
+        await page.locator(`#reader-entry-${id}`).click();
+        await expect(page.locator('h1')).toHaveText(id === 41 ? 'Entry 1' : 'Entry 2');
+        await expect(page.getByRole('button', { name: 'Mark entry as unread' })).toBeEnabled();
+    };
+    const markUnread = async (id: number) => {
+        await page.getByRole('button', { name: 'Mark entry as unread' }).click();
+        await expect(page.getByRole('button', { name: 'Mark entry as read' })).toBeEnabled();
+        await expect(page.locator(`#reader-entry-${id}`)).toHaveAttribute('data-read', 'false');
+    };
+    return { open, markUnread, writes: state.readPuts };
+}
+
+test('keeps an already-read entry unread after a manual change', async ({ page }) => {
+    const { open, markUnread, writes } = await setupReadVisits(page);
+    await open(42);
+    await markUnread(42);
+    expect(writes).toEqual([[42, false]]);
+});
+
+test('keeps an auto-read entry unread after a manual change', async ({ page }) => {
+    const { open, markUnread, writes } = await setupReadVisits(page);
+    await open(41);
+    await markUnread(41);
+    expect(writes).toEqual([[41, true], [41, false]]);
+});
+
+test('auto-reads again after visiting an already-read entry', async ({ page }) => {
+    const { open, markUnread, writes } = await setupReadVisits(page);
+    await open(41);
+    await markUnread(41);
+    await open(42);
+    await open(41);
+    await expect(page.locator('#reader-entry-41')).toHaveAttribute('data-read', 'true');
+    expect(writes).toEqual([[41, true], [41, false], [41, true]]);
 });
 
 test('paints the entry header before the article arrives', async ({ page }) => {
